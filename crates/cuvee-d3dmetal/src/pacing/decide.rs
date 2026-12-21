@@ -186,7 +186,7 @@ impl Pacer {
     pub fn asked(&mut self, ask: Ask) -> bool {
         let taken = self.meter.ask(ask);
         if taken {
-            self.drain.taken();
+            self.drain.taken(ask);
         } else {
             self.drain.refused();
         }
@@ -222,9 +222,23 @@ impl Pacer {
         self.meter.encoded();
     }
 
-    /// A present at `now` that bypasses the ring.
+    /// The current batch's extra frame is not there to present after its
+    /// last generated frame ([`Meter::extra_lost`]): the batch ends on its
+    /// real frame, and its refill is owed again.
+    pub fn extra_lost(&mut self) {
+        if self.meter.extra_lost() {
+            self.drain.cancelled();
+        }
+    }
+
+    /// A present that bypasses the ring. At a drained batch's dropped
+    /// place it is shown all the same, and the drain is told its batch is
+    /// done: a round that waited for a drop that never came would never
+    /// end, and nothing would be drained after it.
     pub fn skip(&mut self) {
-        self.meter.skip();
+        if self.meter.pass().what == What::Dropped {
+            self.drain.dropped(self.meter.last());
+        }
     }
 
     /// Tells the drain where a refilled batch's extra frame went, once the

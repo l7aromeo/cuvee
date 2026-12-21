@@ -82,6 +82,7 @@ mod apple {
 }
 
 use cuvee_d3dmetal::pacing::decide::PACING_ENV;
+use cuvee_d3dmetal::pacing::drain::Ask;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{msg_send, sel};
@@ -980,6 +981,262 @@ fn an_extra_frame_passes_over_a_slot_whose_copy_out_still_runs() {
         .filter(|l| LOST.iter().any(|lost| l.contains(lost)))
         .collect();
     assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// Takes `layer`'s next drawable, guards it on `queue` and presents it, as
+/// D3DMetal does a frame.
+fn draw(layer: &CAMetalLayer, queue: &ProtocolObject<dyn MTL4CommandQueue>) {
+    autoreleasepool(|_| {
+        let Some(drawable) = layer.nextDrawable() else {
+            panic!("no drawable");
+        };
+        let drawable: &AnyObject = drawable.as_ref();
+        guard(drawable, queue);
+        present(drawable);
+    });
+}
+
+/// Pacing's key for `layer`: its address.
+fn key(layer: &CAMetalLayer) -> usize {
+    std::ptr::from_ref(layer) as usize
+}
+
+/// The place and the count of generated frames the pacer gave each present
+/// since the last batch began, in order.
+fn places(events: &std::path::Path) -> Vec<String> {
+    let text = std::fs::read_to_string(events).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    let from = lines.iter().rposition(|l| l.starts_with("G ")).unwrap_or(0);
+    lines[from..]
+        .iter()
+        .map(|l| l.split(' ').collect::<Vec<_>>())
+        .filter(|f| f[0] == "R")
+        .map(|f| f[4..6].join(" of "))
+        .collect()
+}
+
+/// Copies nothing into the kept extra frame, as the generator copies its
+/// phase with the batch's last index.
+fn copy_extra() {
+    let copied = pacing::copy_extra(|_, _| Ok::<(), ()>(()));
+    assert_eq!(copied, Some(Ok(())), "{:#?}", log::lines());
+}
+
+/// Reports a batch of three generated frames, refilled, as the generator
+/// does up to its last index: its extra frame's slot kept, its encodes,
+/// and the extra frame copied.
+fn refilled_batch() {
+    pacing::record_start(BATCH_FRAME);
+    pacing::batch(pacing::started(), 3);
+    assert!(pacing::testing::keep_extra(), "{:#?}", log::lines());
+    assert!(pacing::testing::refilled());
+    pacing::encoded();
+    pacing::encoded();
+    copy_extra();
+}
+
+/// A game's first layer is replaced as it starts. A refilled batch's extra
+/// frame is kept on the layer drawn on and presented there after the
+/// batch's last generated frame, so the batch's real frame is its fifth
+/// present: kept on the first layer, the layer in use would wait for a
+/// present that never comes and count every batch after a present late.
+#[test]
+fn a_refills_extra_frame_is_presented_on_the_layer_drawn_on() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    start_with_events(&events);
+    let (first, second) = (layer(&device), layer(&device));
+    // The first layer shows a frame and is drawn on no more.
+    draw(&first, &queue);
+    draw(&second, &queue);
+    refilled_batch();
+    assert_eq!(pacing::testing::extra_layer(), Some(key(&second)));
+    // D3DMetal's four presents: three generated frames, then the real one.
+    for _ in 0..4 {
+        draw(&second, &queue);
+    }
+    assert_eq!(
+        places(&events),
+        ["1 of 4", "2 of 4", "3 of 4", "4 of 4", "5 of 4"],
+        "{:#?}",
+        log::lines()
+    );
+    let done = copies_completed(&events, 7, COPIED_SOON);
+    assert_eq!(done, 7, "the extra frame is copied out too");
+}
+
+/// An extra frame let go before its turn does not come: the batch ends on
+/// its real frame, its fourth present, and the batch after is counted from
+/// its own first present.
+#[test]
+fn a_refill_whose_extra_frame_is_let_go_ends_on_its_real_frame() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    start_with_events(&events);
+    let layer = layer(&device);
+    draw(&layer, &queue);
+    refilled_batch();
+    pacing::testing::drop_extra();
+    for _ in 0..4 {
+        draw(&layer, &queue);
+    }
+    assert_eq!(
+        places(&events),
+        ["1 of 4", "2 of 4", "3 of 4", "4 of 3"],
+        "{:#?}",
+        log::lines()
+    );
+    let said = |line: &str| log::lines().iter().any(|l| l.contains(line));
+    assert!(
+        said("a refill's extra frame was not there to present"),
+        "{:#?}",
+        log::lines()
+    );
+    pacing::batch(pacing::started(), 3);
+    pacing::encoded();
+    pacing::encoded();
+    for _ in 0..4 {
+        draw(&layer, &queue);
+    }
+    assert_eq!(places(&events), ["1 of 3", "2 of 3", "3 of 3", "4 of 3"]);
+}
+
+/// An extra frame kept for a layer drawn on no longer is not presented in
+/// a batch of the layer that took over, which ends on its real frame.
+#[test]
+fn another_layers_extra_frame_is_not_presented() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    start_with_events(&events);
+    let (first, second) = (layer(&device), layer(&device));
+    draw(&first, &queue);
+    assert!(pacing::testing::keep_extra(), "{:#?}", log::lines());
+    copy_extra();
+    draw(&second, &queue);
+    // The second layer's batch is told refilled, and the extra frame at
+    // hand is the first layer's.
+    pacing::record_start(BATCH_FRAME);
+    pacing::batch(pacing::started(), 3);
+    assert!(pacing::testing::refilled());
+    for _ in 0..3 {
+        pacing::encoded();
+    }
+    assert_eq!(pacing::testing::extra_layer(), Some(key(&first)));
+    for _ in 0..4 {
+        draw(&second, &queue);
+    }
+    assert_eq!(
+        places(&events),
+        ["1 of 4", "2 of 4", "3 of 4", "4 of 3"],
+        "{:#?}",
+        log::lines()
+    );
+    let said = |line: &str| log::lines().iter().any(|l| l.contains(line));
+    assert!(
+        said("a refill's extra frame was another layer's to present"),
+        "{:#?}",
+        log::lines()
+    );
+}
+
+/// The batches are the layer's D3DMetal draws on: another layer is told
+/// nothing of them, and a layer left is told its batch ended.
+#[test]
+fn batches_go_to_the_layer_drawn_on_alone() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    start_with_events(&events);
+    let (first, second) = (layer(&device), layer(&device));
+    draw(&first, &queue);
+    draw(&second, &queue);
+    pacing::record_start(BATCH_FRAME);
+    pacing::batch(pacing::started(), 3);
+    // The batch's first frame; then the first layer, which knows of no
+    // batch; then the second again, whose batch ended when it was left.
+    draw(&second, &queue);
+    draw(&first, &queue);
+    draw(&second, &queue);
+    assert_eq!(
+        places(&events),
+        ["1 of 3", "1 of 0", "1 of 0"],
+        "{:#?}",
+        log::lines()
+    );
+    let said = |line: &str| log::lines().iter().any(|l| l.contains(line));
+    assert!(
+        said("D3DMetal draws on another layer"),
+        "{:#?}",
+        log::lines()
+    );
+}
+
+/// What a layer's pacer asked of the next batch is asked no longer once
+/// another layer is drawn on: the batch is that layer's.
+#[test]
+fn a_layer_left_asks_nothing_of_the_next_batch() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    start(None);
+    let (first, second) = (layer(&device), layer(&device));
+    draw(&first, &queue);
+    pacing::testing::ask(Ask::Drain);
+    draw(&first, &queue);
+    assert_eq!(pacing::asked(), Ask::Drain, "the same layer's ask stands");
+    pacing::testing::ask(Ask::Drain);
+    draw(&second, &queue);
+    assert_eq!(pacing::asked(), Ask::Nothing);
+}
+
+/// How long a layer let go may take to be forgotten, in seconds: its last
+/// frames' copy-outs hold it until the GPU has done them.
+const FORGOTTEN_SOON: f64 = 5.0;
+
+/// Layers made and let go in [`a_layer_the_game_lets_go_is_forgotten`]:
+/// several, so one held elsewhere does not hide the others.
+const LAYERS_LET_GO: usize = 6;
+
+/// A layer the game lets go is let go by pacing too, with its ring: a
+/// game that remakes its window's layer at every change of mode would
+/// otherwise keep every ring it ever had.
+#[test]
+fn a_layer_the_game_lets_go_is_forgotten() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    start(None);
+    // Core Animation holds a layer changed on this thread until its
+    // transaction is flushed, which a run loop does in a game.
+    let flush = || {
+        // SAFETY: CATransaction's class method flush takes no argument.
+        let () = unsafe { msg_send![objc2::class!(CATransaction), flush] };
+    };
+    for _ in 0..LAYERS_LET_GO {
+        autoreleasepool(|_| draw(&layer(&device), &queue));
+    }
+    let kept = layer(&device);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs_f64(FORGOTTEN_SOON);
+    // The look at one layer's screen waits on the main queue, which no
+    // test runs, and holds that layer: the layer kept, and at most it.
+    let most = 2;
+    loop {
+        flush();
+        draw(&kept, &queue);
+        if pacing::testing::layers() <= most || std::time::Instant::now() > until {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let layers = pacing::testing::layers();
+    assert!(layers <= most, "{layers} layers kept: {:#?}", log::lines());
 }
 
 /// A Metal 4 command buffer of `device`, begun and ended, as D3DMetal's

@@ -410,6 +410,23 @@ impl Meter {
         self.ask == Ask::Refill
     }
 
+    /// The current batch's extra frame will not be presented (it was not
+    /// kept for this layer, or was let go since): the batch counts its own
+    /// frames alone again, so the present after its last generated frame
+    /// is its real one. A batch that waited one present more than comes
+    /// would take the next batch's first frame for its real one, and every
+    /// batch after it would be counted a present late. Whether the batch
+    /// was refilled.
+    pub fn extra_lost(&mut self) -> bool {
+        if self.ask != Ask::Refill {
+            return false;
+        }
+        self.ask = Ask::Nothing;
+        self.generated -= 1;
+        self.encoded = self.encoded.min(self.generated);
+        true
+    }
+
     /// The refresh the last scheduled frame was placed at.
     pub fn last(&self) -> Option<f64> {
         self.last
@@ -517,14 +534,9 @@ impl Meter {
         MOST_BATCHES * f64::from(self.lead_count + 1) * self.pace()
     }
 
-    /// A present that bypasses the ring (it had no slot): it takes its
-    /// place in the batch, and nothing is scheduled.
-    pub fn skip(&mut self) {
-        self.pass();
-    }
-
-    /// A present passed through without the meter's schedule: it takes its
-    /// place in the batch.
+    /// A present passed through without the meter's schedule, or one that
+    /// bypasses the ring (it had no slot): it takes its place in the
+    /// batch, and nothing is scheduled.
     pub fn pass(&mut self) -> Decision {
         self.advance();
         self.seen += 1;

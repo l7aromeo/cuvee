@@ -544,7 +544,7 @@ fn a_full_ring_drops_nothing_and_counts_the_frames_that_found_it_full() {
 #[test]
 fn a_skipped_present_takes_its_place_in_the_batch() {
     let mut m = begun(Some(1));
-    m.skip();
+    m.pass();
     let d = m.present(1.025);
     assert!(d.real, "{d:?}");
     assert_eq!(d.index, 2);
@@ -1317,4 +1317,69 @@ fn a_refilled_batch_begun_after_waiting_keeps_l() {
     m.present(1.055);
     assert!(m.refilled(), "batch 3 begun");
     assert!(m.delay() > 0.0, "a refill is no new count");
+}
+
+/// The place, whether it is the real frame, and the real frame named, of
+/// each decision.
+fn places(batch: &[Decision]) -> Vec<(u32, bool, u64)> {
+    batch.iter().map(|d| (d.index, d.real, d.frame)).collect()
+}
+
+#[test]
+fn a_refilled_batch_whose_extra_frame_is_lost_keeps_the_later_batches_in_step() {
+    let mut m = after_a_4x_batch();
+    assert!(m.ask(Ask::Refill));
+    // The extra frame is encoded with the last generated frame.
+    m.encoded();
+    let generated = batch_3_of(&mut m, 3);
+    assert!(
+        generated.iter().all(|d| !d.real && d.generated == 4),
+        "{generated:?}"
+    );
+    // Its turn comes, and it is not there to present.
+    assert!(m.extra_lost());
+    assert!(!m.refilled());
+    assert_eq!(m.generated(), 3);
+    let real = m.present(1.053);
+    assert!(real.real, "the present after is the batch's real frame");
+    assert_eq!((real.index, real.generated, real.frame), (4, 3, 3));
+    // Every batch after is counted from its own first present.
+    for (n, frame) in (4..7).enumerate() {
+        m.content(frame, 1.02 + (8.0 + 4.0 * n as f64) * REFRESH);
+        report(&mut m, frame, Some(3));
+        let batch: Vec<Decision> = (0..4)
+            .map(|k| m.present(1.08 + 0.03 * n as f64 + 0.001 * f64::from(k)))
+            .collect();
+        assert_eq!(
+            places(&batch),
+            [
+                (1, false, frame),
+                (2, false, frame),
+                (3, false, frame),
+                (4, true, frame)
+            ]
+        );
+    }
+}
+
+#[test]
+fn an_extra_frame_lost_before_it_was_encoded_leaves_the_batchs_own_frames() {
+    let mut m = after_a_4x_batch();
+    assert!(m.ask(Ask::Refill));
+    batch_3_of(&mut m, 3);
+    assert!(m.extra_lost());
+    assert!(m.present(1.053).real);
+}
+
+#[test]
+fn only_a_refilled_batch_loses_an_extra_frame() {
+    let mut plain = after_a_4x_batch();
+    let mut m = plain.clone();
+    assert!(!m.extra_lost());
+    assert_eq!(batch_3(&mut m), batch_3(&mut plain));
+    let mut drained = after_a_4x_batch();
+    assert!(drained.ask(Ask::Drain));
+    assert!(!drained.extra_lost());
+    assert!(drained.drained(), "a drained batch stays drained");
+    assert_eq!(batch_3(&mut drained)[2].what, What::Dropped);
 }

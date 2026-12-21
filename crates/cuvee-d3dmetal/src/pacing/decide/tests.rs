@@ -1508,6 +1508,109 @@ fn a_refills_round_ends_once_a_frame_after_its_extra_frame_is_shown() {
     assert_eq!(p.drain_signal(), Some(Ask::Refill));
 }
 
+/// Batch 4 of [`pacing_4x`] reported and asked to be refilled, its extra
+/// frame encoded, and its three generated frames of D3DMetal's presented:
+/// the time of its presents.
+fn refilled_up_to_its_extra_frame(p: &mut Pacer, t: f64) -> f64 {
+    let t = t + 1.0 / 36.0;
+    p.content(4, t);
+    report(p, 4, Some(3));
+    assert!(p.asked(Ask::Refill));
+    p.encoded();
+    for _ in 0..3 {
+        assert!(!p.present(t + GAME_WORK).1.real);
+    }
+    t + GAME_WORK
+}
+
+#[test]
+fn a_refill_whose_extra_frame_is_lost_is_owed_again_and_the_batch_ends_on_its_real_frame() {
+    let (mut p, t) = pacing_4x(Depth::Spare);
+    reached(&mut p, t, crate::pacing::drain::FLOOR);
+    assert_eq!(p.drain_signal(), Some(Ask::Refill));
+    let now = refilled_up_to_its_extra_frame(&mut p, t);
+    assert_eq!(p.drain().refills(), 1);
+    assert_eq!(p.drain_signal(), None, "the refill is under way");
+    p.extra_lost();
+    assert!(!p.meter().refilled());
+    assert_eq!(p.drain().refills(), 0, "the refill did not happen");
+    assert!(p.present(now).1.real);
+    assert_eq!(p.drain_signal(), Some(Ask::Refill), "asked again");
+}
+
+#[test]
+fn a_batch_that_is_not_refilled_loses_no_extra_frame() {
+    let (mut p, t) = pacing_4x(Depth::Full);
+    reached(&mut p, t, crate::pacing::drain::FLOOR + 1);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    let t = t + 1.0 / 36.0;
+    p.content(4, t);
+    report(&mut p, 4, Some(3));
+    assert!(p.asked(Ask::Drain));
+    p.extra_lost();
+    assert!(p.meter().drained());
+    assert_eq!(p.drain().drains(), 1, "the drain stands");
+}
+
+#[test]
+fn a_dropped_frame_that_bypasses_the_ring_still_ends_the_drains_round() {
+    let late = crate::pacing::drain::FLOOR + 1;
+    let (mut p, t) = pacing_4x(Depth::Full);
+    reached(&mut p, t, late);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    let t = t + 1.0 / 36.0;
+    p.content(4, t);
+    report(&mut p, 4, Some(3));
+    assert!(p.asked(Ask::Drain));
+    for _ in 0..2 {
+        p.present(t + GAME_WORK);
+    }
+    // The frame to drop comes on a drawable outside the ring.
+    p.skip();
+    let (fate, real) = p.present(t + GAME_WORK);
+    assert!(real.real);
+    let Fate::CopyAt { slot, .. } = fate else {
+        panic!("{fate:?}");
+    };
+    reached(&mut p, slot, late);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain), "the next round begins");
+}
+
+#[test]
+fn a_batch_drained_for_anothers_ask_is_none_of_this_drains_round() {
+    let late = crate::pacing::drain::FLOOR + 1;
+    let (mut p, t) = pacing_4x(Depth::Full);
+    // The generator drained batch 4, and this pacer asked for nothing.
+    let batch = asked_batch(&mut p, t, Ask::Drain);
+    assert!(batch.iter().any(|(d, _)| d.what == What::Dropped));
+    assert_eq!(p.drain().drains(), 0, "not this drain's");
+    // Its own rounds go on as ever: asked, drained, and asked again once
+    // a frame after the drop is shown.
+    let last = batch
+        .iter()
+        .filter_map(|&(_, slot)| slot)
+        .next_back()
+        .unwrap();
+    reached(&mut p, last, late);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    // Frames are seen shown, so the window counts as visible.
+    p.shown(last + f64::from(late) * HZ144, true);
+    let t = t + 2.0 / 36.0;
+    p.content(5, t);
+    report(&mut p, 5, Some(3));
+    assert!(p.asked(Ask::Drain));
+    assert_eq!(p.drain().drains(), 1);
+    let shown: Vec<f64> = (0..4)
+        .filter_map(|_| match p.present(t + GAME_WORK).0 {
+            Fate::CopyAt { slot, .. } => Some(slot),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown.len(), 3, "one dropped");
+    reached(&mut p, shown[2], late);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain), "the next round begins");
+}
+
 #[test]
 fn a_drains_round_ends_once_a_frame_after_its_drop_is_shown() {
     let late = crate::pacing::drain::FLOOR + 1;

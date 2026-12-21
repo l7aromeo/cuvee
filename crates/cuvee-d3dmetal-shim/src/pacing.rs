@@ -19,6 +19,12 @@
 //! the batch's last index, D3DMetal's queue signals it with the next
 //! drawable it signals, and it is presented right after D3DMetal's last
 //! generated frame, as that frame's own present would be.
+//!
+//! The batches, what the drain asks of them and the extra frame are the
+//! layer's D3DMetal last took a drawable of
+//! ([`cuvee_d3dmetal::pacing::layers`]): a game's first layer is replaced
+//! as it starts, and a layer drawn on no longer takes no part. A layer the
+//! game lets go is let go here too, with its ring.
 
 mod clock;
 mod commits;
@@ -37,13 +43,14 @@ use std::sync::{Mutex, OnceLock};
 use cuvee_d3dmetal::pacing::decide::{Mode, PACING_ENV};
 use cuvee_d3dmetal::pacing::drain::{Ask, DRAIN_ENV, Depth, SPACING_ENV, Spacing};
 use cuvee_d3dmetal::pacing::handoff::{Batch, Handoff};
+use cuvee_d3dmetal::pacing::layers::{Drawn, Turn};
 use cuvee_d3dmetal::pacing::meter::Decision;
 use cuvee_d3dmetal::pacing::presenter::{self, RING_WAKE_EARLY, SHORT_SLEEP, Wake};
 use cuvee_d3dmetal::pacing::reflex::batch_start;
 use cuvee_d3dmetal::pacing::ring::{Need, Refused, Ring, Use, Why};
 use cuvee_d3dmetal::pacing::{Fate, Pacer};
 use cuvee_d3dmetal::tally::Tally;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, Message};
 use objc2_metal::{
@@ -128,8 +135,10 @@ const WORSE_BY: f64 = 0.001;
 struct Layer {
     /// The layer, by address.
     key: usize,
-    /// The layer itself, for a frame pacing makes of its own.
-    object: Retained<CAMetalLayer>,
+    /// The layer itself, for a frame pacing makes of its own. Held
+    /// weakly: the game owns the layer, and one it lets go is forgotten
+    /// with its ring ([`take`]). A frame holds its layer while it lives.
+    object: Weak<CAMetalLayer>,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     /// Cuvee's own queue for the layer's copy-outs.
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
@@ -217,6 +226,8 @@ fn own_drawable(l: &mut Layer, now: f64, waited: f64) {
 
 struct State {
     layers: Vec<Layer>,
+    /// The layer frame generation's frames come out on.
+    drawn: Drawn,
     mode: Mode,
     /// The game's frame cap through Reflex, for layers made later too.
     target: Option<f64>,
@@ -238,6 +249,7 @@ fn shared() -> &'static Shared {
     SHARED.get_or_init(|| Shared {
         state: Lock::new(State {
             layers: Vec::new(),
+            drawn: Drawn::default(),
             mode: Mode::default(),
             target: None,
         }),
@@ -250,9 +262,28 @@ impl State {
         self.layers.iter_mut().find(|l| l.key == key)
     }
 
-    /// Takes the batches the game's thread handed over into every layer's
-    /// pacer. A gap (refused pushes) makes the batch unknown until the
-    /// next one.
+    /// D3DMetal takes a drawable of layer `key`. When that is another
+    /// layer than the last, frame generation ended for the layer left, and
+    /// what its pacer asked of the next batch is asked no longer.
+    fn draw(&mut self, key: usize) {
+        let Turn::Moved { left } = self.drawn.draw(key) else {
+            return;
+        };
+        ASK.store(ask_code(Ask::Nothing), Ordering::Relaxed);
+        if let Some(left) = left.and_then(|left| self.layer(left)) {
+            left.pacer.batch(0, None);
+            log::count(
+                &MOVED,
+                format_args!(
+                    "pacing: D3DMetal draws on another layer; frame generation starts over there"
+                ),
+            );
+        }
+    }
+
+    /// Takes what the game's thread handed over: its markers into every
+    /// layer's pacer, its batches into the pacer of the layer drawn on. A
+    /// gap (refused pushes) makes the batch unknown until the next one.
     fn drain(&mut self) {
         if BATCHES.refused() > 0 {
             for layer in &mut self.layers {
@@ -276,24 +307,33 @@ impl State {
                 layer.pacer.start(number, frame);
             }
         }
+        let drawn = self.drawn;
+        let mut layer = self.layers.iter_mut().find(|l| drawn.is(l.key));
         while let Some(batch) = BATCHES.take() {
-            for layer in &mut self.layers {
-                match batch {
-                    Batch::Begins { start, generated } => layer.pacer.batch(start, Some(generated)),
-                    Batch::Encoded => layer.pacer.encoded(),
-                    Batch::Drained => {
-                        let _ = layer.pacer.asked(Ask::Drain);
-                    }
-                    Batch::Refilled => {
-                        let _ = layer.pacer.asked(Ask::Refill);
-                    }
-                    Batch::CalledOff => layer.pacer.called_off(),
-                    Batch::Ended => layer.pacer.batch(0, None),
+            // Before any layer is drawn on there is no frame to pace.
+            let Some(layer) = layer.as_deref_mut() else {
+                continue;
+            };
+            match batch {
+                Batch::Begins { start, generated } => layer.pacer.batch(start, Some(generated)),
+                Batch::Encoded => layer.pacer.encoded(),
+                Batch::Drained => {
+                    let _ = layer.pacer.asked(Ask::Drain);
                 }
+                Batch::Refilled => {
+                    let _ = layer.pacer.asked(Ask::Refill);
+                }
+                Batch::CalledOff => layer.pacer.called_off(),
+                Batch::Ended => layer.pacer.batch(0, None),
             }
         }
     }
 }
+
+/// How often frame generation moved to another layer, told now and then:
+/// once as a game starts is its window's layer replaced; over and over is
+/// a game drawing on two layers in turn, which is not paced.
+static MOVED: Tally = Tally::new();
 
 /// The start that named the last batch: 0 for none. Read and written by
 /// [`batch`] alone, on D3DMetal's encode thread.
@@ -373,8 +413,8 @@ pub(crate) fn called_off() {
     }
 }
 
-/// Keeps a ring slot of the paced layer for a refilled batch's extra
-/// frame: a free one whose last copy-out the GPU has finished, as
+/// Keeps a ring slot of the layer drawn on, when it is paced, for a
+/// refilled batch's extra frame: a free one whose last copy-out the GPU has finished, as
 /// D3DMetal's own frame would wait for. A slot kept and then not used is
 /// given back, never freed: nothing was committed for it, so freeing it
 /// would hand its next use a value nothing signals. Each frame not kept
@@ -383,11 +423,22 @@ fn keep_extra() -> bool {
     keep_extra_of(|l| l.pacer.holds())
 }
 
-/// Keeps a slot for the extra frame on the first layer `paced` picks.
+/// Keeps a slot for the extra frame on the layer drawn on, when `paced`
+/// says it is paced: the batch's other frames are presented there, and the
+/// extra frame goes between them.
 fn keep_extra_of(paced: impl Fn(&Layer) -> bool) -> bool {
     let mut state = shared().state.lock();
     state.drain();
-    let Some(l) = state.layers.iter_mut().find(|l| paced(l)) else {
+    let drawn = state.drawn;
+    let Some(l) = state
+        .layers
+        .iter_mut()
+        .find(|l| drawn.is(l.key) && paced(l))
+    else {
+        return false;
+    };
+    // Let go between its last drawable and this encode: nothing to refill.
+    let Some(object) = l.object.load() else {
         return false;
     };
     let slots = &l.slots;
@@ -422,8 +473,8 @@ fn keep_extra_of(paced: impl Fn(&Layer) -> bool) -> bool {
             return false;
         }
     };
-    let shape = copy::shape_of(&l.object);
-    let Some(drawable) = slot_drawable(l, &l.object, used, shape, 0.0) else {
+    let shape = copy::shape_of(&object);
+    let Some(drawable) = slot_drawable(l, &object, used, shape, 0.0) else {
         l.ring.give_back(used);
         log::say(format_args!(
             "pacing: ring slot {} has no texture for a refill's extra frame; the next batch is asked",
@@ -608,15 +659,14 @@ pub(crate) fn start() {
 }
 
 /// The game asked in Reflex's `Sleep` at `now`, before its next frame:
-/// held until each pacing layer lets that frame begin.
+/// held until the layer drawn on lets that frame begin.
 fn sleep(now: f64) {
-    let wake = shared()
-        .state
-        .lock()
-        .layers
-        .iter_mut()
-        .map(|l| l.pacer.wake_at(now))
-        .fold(now, f64::max);
+    let mut state = shared().state.lock();
+    let drawn = state.drawn.key();
+    let wake = drawn
+        .and_then(|key| state.layer(key))
+        .map_or(now, |l| l.pacer.wake_at(now));
+    drop(state);
     if wake <= now {
         return;
     }
@@ -645,13 +695,18 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
     let key = std::ptr::from_ref(layer) as usize;
     let shared = shared();
     let mut state = shared.state.lock();
-    state.drain();
+    // A layer the game let go is let go here, its ring with it; one made
+    // since at the address of a layer let go is a new layer.
+    state.layers.retain(|l| l.object.load().is_some());
     let mode = state.mode;
     if state.layer(key).is_none() {
         let mut added = add(layer, key, mode)?;
         added.pacer.set_target(state.target);
         state.layers.push(added);
     }
+    // The batches handed over since are this layer's from here on.
+    state.draw(key);
+    state.drain();
     let now = clock::now();
     let screen = screen::refresh();
     let l = state.layer(key)?;
@@ -816,7 +871,7 @@ fn add(layer: &CAMetalLayer, key: usize, mode: Mode) -> Option<Layer> {
     });
     Some(Layer {
         key,
-        object: layer.retain(),
+        object: Weak::new(layer),
         device,
         queue,
         usage,
@@ -870,7 +925,9 @@ fn slot_drawable(
 /// (0 without vsync): its fate and the pacer's decision, or None when the
 /// ring no longer holds it (a second present, or a ring rebuilt since).
 /// The fate is followed by a refilled batch's extra frame, when this was
-/// the batch's last frame of D3DMetal's.
+/// the batch's last frame of D3DMetal's and the extra frame is this
+/// layer's. One that is not there, or is another layer's, will not come:
+/// the pacer is told, so the batch does not wait for it.
 fn presented(
     frame: &Frame,
     now: f64,
@@ -878,6 +935,7 @@ fn presented(
 ) -> Option<(Fate, Decision, Option<Retained<Drawable>>)> {
     let mut state = shared().state.lock();
     state.drain();
+    let drawn = state.drawn.is(frame.key);
     let l = state.layer(frame.key)?;
     if !l.ring.presented(frame.used) {
         return None;
@@ -885,9 +943,22 @@ fn presented(
     l.pacer.set_interval(interval);
     l.pacer.held(frame.held);
     let (fate, decision) = l.pacer.present(now);
-    ask(l.pacer.drain_signal());
     let extra_next =
         l.pacer.meter().refilled() && !decision.real && decision.index + 1 == decision.generated;
+    // Taken under the state lock, so no present of this layer's comes
+    // between the batch's last generated frame and what became of its
+    // extra frame.
+    let (extra, stray) = match extra_next.then(take_extra) {
+        None => (None, None),
+        Some(Some(extra)) if extra.ivars().key == frame.key => (Some(extra), None),
+        Some(other) => {
+            l.pacer.extra_lost();
+            (None, Some(other))
+        }
+    };
+    if drawn {
+        ask(l.pacer.drain_signal());
+    }
     if decision.real
         && let Some(content) = l.pacer.meter().current()
     {
@@ -897,7 +968,18 @@ fn presented(
     if decision.real && decision.frame != 0 {
         commits::presented(decision.frame);
     }
-    let extra = if extra_next { take_extra() } else { None };
+    if let Some(stray) = stray {
+        log::say(format_args!(
+            "pacing: a refill's extra frame was {} to present; its batch is shown without it, and the next is asked",
+            if stray.is_some() {
+                "another layer's"
+            } else {
+                "not there"
+            }
+        ));
+        // Dropped outside the lock: an unpresented frame frees its slot.
+        drop(stray);
+    }
     Some((fate, decision, extra))
 }
 
@@ -906,6 +988,7 @@ fn presented(
 /// content time when it was one.
 fn shown(key: usize, at: f64, slot: Option<f64>, content: Option<f64>) {
     let mut state = shared().state.lock();
+    let drawn = state.drawn.is(key);
     let Some(l) = state.layer(key) else {
         return;
     };
@@ -913,7 +996,10 @@ fn shown(key: usize, at: f64, slot: Option<f64>, content: Option<f64>) {
     if let Some(slot) = slot {
         l.pacer.reached(slot, at);
     }
-    ask(l.pacer.drain_signal());
+    // Only the layer drawn on asks anything of the next batch.
+    if drawn {
+        ask(l.pacer.drain_signal());
+    }
     let refresh = l.pacer.meter().refresh();
     let off = slot
         .map(|slot| at - slot)
@@ -1049,10 +1135,34 @@ pub(crate) mod testing {
         super::commits::own(commit);
     }
 
-    /// Keeps a slot for a refill's extra frame on the first layer, which
-    /// off screen pacing does not hold to a display.
+    /// Keeps a slot for a refill's extra frame on the layer drawn on,
+    /// which off screen pacing does not hold to a display.
     pub(crate) fn keep_extra() -> bool {
         super::keep_extra_of(|_| true)
+    }
+
+    /// Tells the pacer the batch just reported is refilled, as
+    /// [`super::asked`] does once the extra frame's slot is kept.
+    pub(crate) fn refilled() -> bool {
+        super::BATCHES.push(super::Batch::Refilled)
+    }
+
+    /// Sets what is asked of the next batch, as a layer's pacer does.
+    pub(crate) fn ask(ask: super::Ask) {
+        super::ask(Some(ask));
+    }
+
+    /// The layer the kept extra frame is of, by its key.
+    pub(crate) fn extra_layer() -> Option<usize> {
+        use objc2::DefinedClass;
+        let extra = super::EXTRA.lock().ok()?;
+        let drawable = extra.as_ref()?.drawable.as_ref()?;
+        Some(drawable.ivars().key)
+    }
+
+    /// How many layers pacing keeps.
+    pub(crate) fn layers() -> usize {
+        super::shared().state.lock().layers.len()
     }
 
     /// Lets the kept extra frame go, unshown.

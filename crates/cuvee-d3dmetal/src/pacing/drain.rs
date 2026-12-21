@@ -375,9 +375,16 @@ impl Drain {
         self.told = false;
     }
 
-    /// A batch was drained or refilled, as this round asks: one fewer
-    /// owed, its drop or extra frame awaited.
-    pub fn taken(&mut self) {
+    /// A batch was retimed as `ask`ed. When that is what this round asks,
+    /// one fewer is owed and its drop or extra frame is awaited. A batch
+    /// retimed another way is none of the round's (its ask was a round's
+    /// before this one, or a layer's drawn on before): counted, the round
+    /// would wait for a drop or an extra frame that never comes, and
+    /// nothing would be drained or refilled after it.
+    pub fn taken(&mut self, ask: Ask) {
+        if ask != self.kind {
+            return;
+        }
         self.told = false;
         self.owed = self.owed.saturating_sub(1);
         // Counted from the next batch's beginning: this one's has come.
