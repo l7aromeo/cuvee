@@ -66,18 +66,34 @@ mod interpolator {
 
 mod apple {
     use std::ffi::c_void;
+    use std::sync::atomic::{AtomicI32, Ordering};
 
     use cuvee_d3dmetal::nvapi::Status;
+    use cuvee_d3dmetal::pacing::reflex::SLEEP;
+
+    /// What D3DMetal's stand-ins answer: OK, unless a test says otherwise.
+    pub(crate) static ANSWER: AtomicI32 = AtomicI32::new(Status::OK.0);
 
     windows! {
-        /// D3DMetal's stand-in for a call pacing reads: it answers OK.
+        /// D3DMetal's stand-in for a call pacing reads.
         fn answered(_device: *mut c_void, _params: *const u8) -> Status {
-            Status::OK
+            Status(ANSWER.load(Ordering::Relaxed))
         }
     }
 
-    pub(crate) fn look_up(_id: u32) -> *mut c_void {
-        (answered as *const ()).cast_mut().cast()
+    windows! {
+        /// D3DMetal's stand-in for `Sleep`, which returns at once.
+        fn slept(_device: *mut c_void) -> Status {
+            Status(ANSWER.load(Ordering::Relaxed))
+        }
+    }
+
+    pub(crate) fn look_up(id: u32) -> *mut c_void {
+        if id == SLEEP {
+            (slept as *const ()).cast_mut().cast()
+        } else {
+            (answered as *const ()).cast_mut().cast()
+        }
     }
 }
 
@@ -1328,4 +1344,97 @@ fn the_generators_first_encode_wraps_the_commits_without_pacing_or_reflex() {
         !pacing::testing::watching(),
         "the wrapper saw both buffers committed"
     );
+}
+
+windows! {
+    /// The type of NVAPI's `Sleep`: the game's device.
+    type Sleep = fn(*mut std::ffi::c_void) -> cuvee_d3dmetal::nvapi::Status;
+}
+
+/// The longest a `Sleep` with nothing to hold the game for may take.
+const SLEEP_AT_ONCE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Reflex's `Sleep` as the game gets it, once pacing runs.
+fn reflex_sleep() -> Sleep {
+    let Some(function) = pacing::function(cuvee_d3dmetal::pacing::reflex::SLEEP) else {
+        panic!("pacing does not answer Sleep");
+    };
+    // SAFETY: pacing's `Sleep`, which has NVAPI's type.
+    unsafe { std::mem::transmute::<*mut std::ffi::c_void, Sleep>(function) }
+}
+
+/// Calls `sleep` as a game does, with a device pacing only passes on.
+fn call(sleep: Sleep) -> cuvee_d3dmetal::nvapi::Status {
+    // SAFETY: NVAPI's `Sleep` takes the game's device, which pacing and
+    // D3DMetal's stand-in do not read.
+    unsafe { sleep(std::ptr::null_mut()) }
+}
+
+/// Before pacing starts, as with frame generation off, where it never
+/// does, the game gets D3DMetal's own `Sleep`.
+#[test]
+fn sleep_is_d3dmetals_own_while_pacing_is_off() {
+    assert!(pacing::function(cuvee_d3dmetal::pacing::reflex::SLEEP).is_none());
+}
+
+/// Before the game's first frame there is nothing to hold it for: `Sleep`
+/// answers OK at once.
+#[test]
+fn sleep_answers_ok_at_once_before_the_first_frame() {
+    start(Some("paced"));
+    let asked = std::time::Instant::now();
+    assert_eq!(call(reflex_sleep()), cuvee_d3dmetal::nvapi::Status::OK);
+    assert!(asked.elapsed() < SLEEP_AT_ONCE, "{:?}", asked.elapsed());
+}
+
+/// `Sleep` answers OK when D3DMetal's fails: Streamline turns Reflex off
+/// for good after one failed `Sleep`.
+#[test]
+fn sleep_answers_ok_when_d3dmetals_fails() {
+    apple::ANSWER.store(
+        cuvee_d3dmetal::nvapi::Status::ERROR.0,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    start(Some("paced"));
+    assert_eq!(call(reflex_sleep()), cuvee_d3dmetal::nvapi::Status::OK);
+}
+
+/// Plays `FRAMES` frames in `mode`, calling `Sleep` before each as a
+/// Reflex game does, and checks every `Sleep` answers OK.
+fn sleep_between_frames(mode: &str) {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    start(Some(mode));
+    let layer = layer(&device);
+    let sleep = reflex_sleep();
+    for frame in 0..FRAMES {
+        assert_eq!(
+            call(sleep),
+            cuvee_d3dmetal::nvapi::Status::OK,
+            "{mode} frame {frame}"
+        );
+        autoreleasepool(|_| {
+            let Some(drawable) = layer.nextDrawable() else {
+                panic!("{mode} frame {frame}: no drawable");
+            };
+            let drawable: &AnyObject = drawable.as_ref();
+            if class(drawable) == PACED {
+                guard(drawable, &queue);
+            }
+            present(drawable);
+        });
+    }
+}
+
+/// `Sleep` answers OK between paced frames, where it may hold the game.
+#[test]
+fn sleep_answers_ok_between_paced_frames() {
+    sleep_between_frames("paced");
+}
+
+/// `Sleep` answers OK between frames generated uncapped.
+#[test]
+fn sleep_answers_ok_between_uncapped_frames() {
+    sleep_between_frames("uncapped");
 }

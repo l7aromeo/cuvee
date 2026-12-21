@@ -1,9 +1,9 @@
 //! `SetLatencyMarker` and `SetSleepMode`, read on their way to D3DMetal:
 //! each real frame's content time and the game's Reflex mode and frame
 //! cap, for pacing. `Sleep` after D3DMetal's, which returns at once: the
-//! game is held there until its next frame may begin. `GetSleepStatus`
-//! and `GetLatency` are answered here, from what the game set and the
-//! markers it sent.
+//! game is held there until its next frame may begin, and it answers OK.
+//! `GetSleepStatus` and `GetLatency` are answered here, from what the game
+//! set and the markers it sent.
 //!
 //! Both run on the game's thread, so they only add to a short list under
 //! a lock of their own; D3DMetal's thread takes it into the pacers.
@@ -253,20 +253,21 @@ windows! {
 
 windows! {
     /// D3DMetal's `Sleep`, which returns at once, then the game held until
-    /// its next frame may begin.
+    /// its next frame may begin. Answers OK whatever D3DMetal's says: the
+    /// game is held here, and Streamline turns Reflex's low latency off for
+    /// good after a single failed `Sleep`, which would end pacing's hold.
     ///
     /// # Safety
     ///
     /// As for NVAPI's `D3D_Sleep`.
     fn sleep(device: *mut c_void) -> Status {
-        let status = match WAIT.get() {
+        if let Some(theirs) = WAIT.get() {
             // SAFETY: D3DMetal's function, with the game's argument.
-            Some(theirs) => unsafe { theirs(device) },
-            None => Status::ERROR,
-        };
+            let _ = unsafe { theirs(device) };
+        }
         SLEPT.store(true, Ordering::Relaxed);
         super::sleep(clock::now());
-        status
+        Status::OK
     }
 }
 

@@ -3,13 +3,13 @@
 //! `SetLatencyMarker`, and the game's Reflex mode and frame cap from
 //! `SetSleepMode`. Both calls still go to D3DMetal; pacing only reads
 //! their arguments. `Sleep` goes to D3DMetal too, which returns at once,
-//! and then holds the game ([`sleep`](super::sleep)). `GetSleepStatus`
-//! is answered here, from what the game set.
+//! and then holds the game ([`sleep`](super::sleep)), answering OK.
+//! `GetSleepStatus` is answered here, from what the game set.
 //!
-//! `SetReflexSync`, which Streamline also calls with frame generation,
-//! is not read: D3DMetal does not have it, and of its private struct only
-//! the frames per batch (byte 20) are known, which the NGX layer already
-//! tells pacing.
+//! `SetReflexSync`, which Streamline calls with frame generation once the
+//! driver claims flip metering, is not answered: D3DMetal does not have
+//! it, and pacing takes the frames per batch it carries (byte 20 of
+//! `NV_SET_REFLEX_SYNC_PARAMS`) from the NGX layer instead.
 
 use std::collections::VecDeque;
 
@@ -142,7 +142,10 @@ pub fn sleep_mode(bytes: &[u8; SLEEP_BYTES]) -> Option<SleepMode> {
     })
 }
 
-/// `NV_GET_SLEEP_STATUS_PARAMS_V1`, laid out as NVIDIA's `nvapi.h` has it.
+/// `NV_GET_SLEEP_STATUS_PARAMS_V1`, laid out as NVIDIA's `nvapi.h` has it,
+/// with the bytes from 13 on as one: newer headers name some of them (full
+/// screen iFlip, frame generation's multiplier, and dynamic frame
+/// generation's control and target), which are left as the game gave them.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct SleepStatusParams {
