@@ -60,8 +60,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/mxcl/Version",
       "state" : {
-        "revision" : "21e1814ddf9ab8aa5cc44ff1eb5cfb55e0e384ab",
-        "version" : "2.2.2"
+        "revision" : "1e7e6f818221788f7eaaefb677343ce4d8f4f5e2",
+        "version" : "2.2.4"
       }
     },
     {
