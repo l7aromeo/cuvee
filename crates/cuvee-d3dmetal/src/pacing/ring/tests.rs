@@ -367,6 +367,103 @@ fn an_old_use_of_a_slot_reused_since_frees_nothing() {
 }
 
 #[test]
+fn a_use_given_back_unused_leaves_the_next_to_start_where_the_last_copy_out_ends() {
+    let mut r = built(0);
+    let Some(first) = r.take() else {
+        panic!("a slot was free");
+    };
+    r.free(first);
+    let Some(unused) = r.take() else {
+        panic!("a slot was free");
+    };
+    assert_eq!(unused.slot, first.slot);
+    assert!(r.give_back(unused));
+    assert_eq!(r.state(unused.slot), Some(State::Free));
+    let Some(next) = r.take() else {
+        panic!("a slot was free");
+    };
+    assert_eq!(next.slot, first.slot);
+    assert_eq!(
+        next.render_after(),
+        first.copied(),
+        "the next use waits for what the committed copy-out signals"
+    );
+    assert_eq!(next, unused, "the given-back use is handed out again");
+}
+
+#[test]
+fn only_the_latest_use_still_rendering_is_given_back() {
+    let mut r = built(0);
+    let Some(old) = r.take() else {
+        panic!("a slot was free");
+    };
+    r.free(old);
+    let Some(presented) = r.take() else {
+        panic!("a slot was free");
+    };
+    assert!(!r.give_back(old), "a use reused since is not taken back");
+    assert!(r.presented(presented));
+    assert!(
+        !r.give_back(presented),
+        "a presented frame awaits its copy-out"
+    );
+    assert_eq!(r.state(presented.slot), Some(State::Waiting));
+    r.free(presented);
+    assert_eq!(
+        r.take().map(|u| u.render_after()),
+        Some(presented.copied()),
+        "the refused give-backs changed nothing"
+    );
+}
+
+#[test]
+fn a_use_of_a_ring_rebuilt_since_is_not_given_back() {
+    let mut r = built(1);
+    let Some(old) = r.take() else {
+        panic!("a slot was free");
+    };
+    let wide = Shape { width: 3840, ..QHD };
+    assert!(matches!(
+        r.fit(wide, need(1), 0.0),
+        Ok(Change::Rebuilt { .. })
+    ));
+    let Some(new) = r.take() else {
+        panic!("a slot was free");
+    };
+    assert_eq!(new.slot, old.slot);
+    assert!(!r.give_back(old));
+    assert_eq!(r.state(new.slot), Some(State::Rendering));
+}
+
+#[test]
+fn a_ready_slot_is_taken_over_an_earlier_busy_one() {
+    let mut r = built(1);
+    let (Some(a), Some(b)) = (r.take(), r.take()) else {
+        panic!("two slots were free");
+    };
+    r.free(a);
+    r.free(b);
+    // Slot 0's copy-out still runs on the GPU; slot 1's is done.
+    let ready = |u: Use| u.slot == 1;
+    let Some(taken) = r.take_where(ready) else {
+        panic!("slot 1 was ready");
+    };
+    assert_eq!((taken.slot, taken.render_after()), (1, b.copied()));
+    assert_eq!(r.state(0), Some(State::Free), "the busy slot is left free");
+    assert_eq!(
+        r.take_where(ready),
+        None,
+        "no other free slot is ready, and none is taken"
+    );
+    assert_eq!(r.in_use(), 1);
+    assert_eq!(
+        r.take().map(|u| (u.slot, u.render_after())),
+        Some((0, a.copied())),
+        "a slot passed over keeps its next use"
+    );
+}
+
+#[test]
 fn a_frame_of_another_size_or_format_is_stale() {
     assert!(!stale(QHD, QHD));
     assert!(stale(QHD, Shape { width: 1920, ..QHD }));

@@ -824,3 +824,160 @@ fn commit_wrapper_costs_nothing_without_reflex_and_its_budget_with() {
     assert!(four_on - four_bare < COST_BUDGET, "{said}");
     assert!(old_on - old_bare < COST_BUDGET, "{said}");
 }
+
+/// About how long Metal holds a Metal 4 queue's wait for an event value
+/// nothing signals before giving it up, in seconds: 3.99 to 4.00 in every
+/// freeze of a game's trace. Measured, not documented by Apple.
+const METAL_GIVES_UP: f64 = 4.0;
+/// How far from [`METAL_GIVES_UP`] a measured give-up may land: a loaded
+/// GPU or a slow wake adds tens of milliseconds, never a second.
+const GIVE_UP_SLACK: f64 = 0.5;
+/// The longest the frames after a passed-over slot may take to be copied
+/// out, in seconds: far under [`METAL_GIVES_UP`], so a wait Metal gave up
+/// fails the test, and far over a copy-out's milliseconds.
+const COPIED_SOON: f64 = 1.5;
+
+/// Commits one empty Metal 4 command buffer on `queue` and returns how
+/// long the queue took to reach it, waiting up to `most` seconds.
+fn time_to_commit(
+    device: &ProtocolObject<dyn MTLDevice>,
+    queue: &ProtocolObject<dyn MTL4CommandQueue>,
+    most: f64,
+) -> Option<f64> {
+    use objc2_metal::{MTL4CommandBuffer, MTLSharedEvent};
+    let (Some(allocator), Some(buffer), Some(done)) = (
+        device.newCommandAllocator(),
+        device.newCommandBuffer(),
+        device.newSharedEvent(),
+    ) else {
+        panic!("no Metal 4 command buffer");
+    };
+    buffer.beginCommandBufferWithAllocator(&allocator);
+    buffer.endCommandBuffer();
+    let buffers = [std::ptr::NonNull::from(&*buffer)];
+    let start = std::time::Instant::now();
+    // SAFETY: one ended command buffer, alive for the call.
+    unsafe { queue.commit_count(std::ptr::NonNull::from(&buffers).cast(), 1) };
+    queue.signalEvent_value(ProtocolObject::from_ref(&*done), 1);
+    let ms = (most * 1e3) as u64;
+    done.waitUntilSignaledValue_timeoutMS(1, ms)
+        .then(|| start.elapsed().as_secs_f64())
+}
+
+/// Metal gives up a Metal 4 queue's wait for a value nothing signals after
+/// about 4 s and runs what was committed behind it: the length of the
+/// freezes a ring slot handed out with such a value made.
+#[test]
+fn metal_gives_up_a_wait_nothing_signals_after_about_four_seconds() {
+    use objc2_metal::MTLSharedEvent;
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let Some(never) = device.newSharedEvent() else {
+        panic!("no shared event");
+    };
+    queue.waitForEvent_value(ProtocolObject::from_ref(&*never), 1);
+    let waited = time_to_commit(&device, &queue, 2.0 * METAL_GIVES_UP);
+    let Some(waited) = waited else {
+        panic!("Metal held the wait past {} s", 2.0 * METAL_GIVES_UP);
+    };
+    assert!(
+        (waited - METAL_GIVES_UP).abs() < GIVE_UP_SLACK,
+        "the queue went on after {waited:.3} s"
+    );
+    assert_eq!(never.signaledValue(), 0, "nothing signalled the value");
+}
+
+/// How many copy-outs completed (`B` events), once `count` have or
+/// `most` seconds passed.
+fn copies_completed(events: &std::path::Path, count: usize, most: f64) -> usize {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs_f64(most);
+    loop {
+        let text = std::fs::read_to_string(events).unwrap_or_default();
+        let done = text.lines().filter(|l| l.starts_with("B ")).count();
+        if done >= count || std::time::Instant::now() > until {
+            return done;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// A refill's extra frame takes a slot whose last copy-out is done and
+/// passes over one whose copy-out still runs on the GPU, which keeps its
+/// next use: the frames after render at once, not after Metal gives up a
+/// wait for a value nothing signals.
+#[test]
+fn an_extra_frame_passes_over_a_slot_whose_copy_out_still_runs() {
+    use objc2_metal::MTLSharedEvent;
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    start_with_events(&events);
+    let layer = layer(&device);
+    // D3DMetal's queue held at a gate: the first frame's render, and so
+    // its copy-out, committed at its present, wait for it.
+    let (Some(held), Some(gate)) = (device.newMTL4CommandQueue(), device.newSharedEvent()) else {
+        panic!("no Metal 4 queue");
+    };
+    held.waitForEvent_value(ProtocolObject::from_ref(&*gate), 1);
+    let next = |queue: &ProtocolObject<dyn MTL4CommandQueue>| {
+        autoreleasepool(|_| {
+            let Some(drawable) = layer.nextDrawable() else {
+                panic!("no drawable");
+            };
+            let drawable: &AnyObject = drawable.as_ref();
+            assert_eq!(class(drawable), PACED);
+            guard(drawable, queue);
+            present(drawable);
+        });
+    };
+    next(&held);
+    let kept = pacing::testing::keep_extra();
+    let kept_slot = pacing::testing::extra_slot();
+    // Slot 0 is free but its copy-out still runs: none is ready.
+    let unready = pacing::testing::keep_extra();
+    // Slot 0 handed out too, rendered behind the gate: none is free.
+    let taken = autoreleasepool(|_| layer.nextDrawable());
+    let Some(taken) = taken else {
+        panic!("no drawable");
+    };
+    guard(taken.as_ref(), &held);
+    let full = pacing::testing::keep_extra();
+    // Both let go unshown, as a game may.
+    drop(taken);
+    pacing::testing::drop_extra();
+    gate.setSignaledValue(1);
+    // Every slot in turn, the held one first.
+    let after = 3;
+    for _ in 0..after {
+        next(&queue);
+    }
+    let start = std::time::Instant::now();
+    let done = copies_completed(&events, 1 + after, COPIED_SOON);
+    assert_eq!(
+        done,
+        1 + after,
+        "copy-outs still waiting after {:.3} s",
+        start.elapsed().as_secs_f64()
+    );
+    assert!(
+        kept,
+        "the second slot was free and ready: {:#?}",
+        log::lines()
+    );
+    assert_eq!(
+        kept_slot,
+        Some(1),
+        "the ready slot is kept, not the busy one"
+    );
+    assert!(!unready && !full, "{:#?}", log::lines());
+    let said = |line: &str| log::lines().iter().any(|l| l.contains(line));
+    assert!(said("no slot ready for a refill's extra frame"));
+    assert!(said("no slot free for a refill's extra frame"));
+    let lost: Vec<String> = log::lines()
+        .into_iter()
+        .filter(|l| LOST.iter().any(|lost| l.contains(lost)))
+        .collect();
+    assert!(lost.is_empty(), "{lost:#?}");
+}

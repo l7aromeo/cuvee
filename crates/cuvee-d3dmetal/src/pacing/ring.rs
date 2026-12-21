@@ -7,7 +7,11 @@
 //! for use k, D3DMetal renders after value 2k ([`Use::render_after`]) and
 //! signals 2k + 1 when rendered ([`Use::rendered`]), and the copy-out
 //! waits for 2k + 1 and signals 2k + 2 ([`Use::copied`]), the next use's
-//! start.
+//! start. So a use may be handed out only once a committed command
+//! promises its start value: one that waits for a value nothing will
+//! signal holds D3DMetal's queue until Metal gives the wait up, 4 s later.
+//! A use handed out but never given to D3DMetal is given back
+//! ([`Ring::give_back`]), not freed: nothing will signal its values.
 //!
 //! Size: one slot per frame of a batch plus one being shown, more with
 //! vsync for the frame latency's queued presents, between [`FEWEST_SLOTS`]
@@ -198,11 +202,16 @@ impl Use {
 struct Slot {
     state: State,
     uses: u64,
+    /// The highest event value a committed command signals: the last
+    /// committed copy-out's or discard's. The next use renders after
+    /// it, so it is always `2 * uses` while the slot is free.
+    promised: u64,
 }
 
 const FREE: Slot = Slot {
     state: State::Free,
     uses: 0,
+    promised: 0,
 };
 
 /// A smaller need waiting out [`SHRINK_HOLD`].
@@ -286,20 +295,36 @@ impl Ring {
     /// Hands out the first free slot, or None when every slot holds a
     /// frame.
     pub fn take(&mut self) -> Option<Use> {
+        self.take_where(|_| true)
+    }
+
+    /// Hands out the first free slot whose next use is `ready`, or None
+    /// when no free slot's is.
+    pub fn take_where(&mut self, ready: impl Fn(Use) -> bool) -> Option<Use> {
         let generation = self.generation;
-        let (slot, s) = self
+        let (used, s) = self
             .slots
             .iter_mut()
             .enumerate()
-            .find(|(_, s)| s.state == State::Free)?;
+            .filter(|(_, s)| s.state == State::Free)
+            .map(|(slot, s)| {
+                let used = Use {
+                    slot,
+                    generation,
+                    number: s.uses,
+                };
+                (used, s)
+            })
+            .find(|(used, _)| ready(*used))?;
+        debug_assert_eq!(
+            s.promised,
+            used.render_after(),
+            "slot {} would wait for a value no committed command signals",
+            used.slot
+        );
         s.state = State::Rendering;
-        let number = s.uses;
         s.uses += 1;
-        Some(Use {
-            slot,
-            generation,
-            number,
-        })
+        Some(used)
     }
 
     /// D3DMetal presented `used`: its frame waits for its copy-out. False,
@@ -321,6 +346,24 @@ impl Ring {
     pub fn free(&mut self, used: Use) {
         if let Some(s) = self.current(used) {
             s.state = State::Free;
+            s.promised = used.copied();
+        }
+    }
+
+    /// Takes back `used`, handed out but never given to D3DMetal: no
+    /// command waits for or signals its values, so the slot's next use
+    /// starts where this one would have. The caller holds the lock over
+    /// the ring from [`take`](Self::take) to here, so no other use of the
+    /// slot came between; a use that is not the slot's latest, or that
+    /// was presented, is not taken back. Whether it was.
+    pub fn give_back(&mut self, used: Use) -> bool {
+        match self.current(used) {
+            Some(s) if s.state == State::Rendering => {
+                s.state = State::Free;
+                s.uses = used.number;
+                true
+            }
+            _ => false,
         }
     }
 

@@ -373,49 +373,62 @@ pub(crate) fn called_off() {
     }
 }
 
-static NO_EXTRA: Tally = Tally::new();
-
 /// Keeps a ring slot of the paced layer for a refilled batch's extra
-/// frame: one free, whose last copy-out the GPU has finished, as
-/// D3DMetal's own frame would wait for.
+/// frame: a free one whose last copy-out the GPU has finished, as
+/// D3DMetal's own frame would wait for. A slot kept and then not used is
+/// given back, never freed: nothing was committed for it, so freeing it
+/// would hand its next use a value nothing signals. Each frame not kept
+/// is said, not tallied, so a trace can be matched against every one.
 fn keep_extra() -> bool {
+    keep_extra_of(|l| l.pacer.holds())
+}
+
+/// Keeps a slot for the extra frame on the first layer `paced` picks.
+fn keep_extra_of(paced: impl Fn(&Layer) -> bool) -> bool {
     let mut state = shared().state.lock();
     state.drain();
-    let Some(l) = state.layers.iter_mut().find(|l| l.pacer.holds()) else {
+    let Some(l) = state.layers.iter_mut().find(|l| paced(l)) else {
         return false;
     };
-    let Some(used) = l.ring.take() else {
-        log::count(
-            &NO_EXTRA,
-            format_args!(
-                "pacing: no slot free for a refill's extra frame; the next batch is asked"
-            ),
-        );
+    let slots = &l.slots;
+    let ready = |used: Use| {
+        slots
+            .get(used.slot)
+            .is_some_and(|slot| slot.event.signaledValue() >= used.render_after())
+    };
+    let Some(used) = l.ring.take_where(ready) else {
+        let why = if l.ring.in_use() < l.ring.len() {
+            "ready"
+        } else {
+            "free"
+        };
+        log::say(format_args!(
+            "pacing: no slot {why} for a refill's extra frame; the next batch is asked"
+        ));
         return false;
     };
-    // The slot's last copy-out done, as D3DMetal's own frame waits for.
-    let ready = l
-        .slots
-        .get(used.slot)
-        .is_some_and(|slot| slot.event.signaledValue() >= used.render_after());
-    let residency = l
+    // The state lock is held from the take to each give-back below.
+    let residency = match l
         .device
         .newResidencySetWithDescriptor_error(&MTLResidencySetDescriptor::new())
-        .ok()
-        .filter(|_| ready);
-    let Some(residency) = residency else {
-        l.ring.free(used);
-        log::count(
-            &NO_EXTRA,
-            format_args!(
-                "pacing: no slot ready for a refill's extra frame; the next batch is asked"
-            ),
-        );
-        return false;
+    {
+        Ok(residency) => residency,
+        Err(error) => {
+            l.ring.give_back(used);
+            log::say(format_args!(
+                "pacing: no residency set for a refill's extra frame ({}); the next batch is asked",
+                error.localizedDescription()
+            ));
+            return false;
+        }
     };
     let shape = copy::shape_of(&l.object);
     let Some(drawable) = slot_drawable(l, &l.object, used, shape, 0.0) else {
-        l.ring.free(used);
+        l.ring.give_back(used);
+        log::say(format_args!(
+            "pacing: ring slot {} has no texture for a refill's extra frame; the next batch is asked",
+            used.slot
+        ));
         return false;
     };
     residency.addAllocation(ProtocolObject::from_ref(&*drawable.ivars().texture));
@@ -686,9 +699,14 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
                 events::held(now, now - asked);
                 return Some(drawable);
             }
-            // A slot without its texture: let it go, and show the frame
-            // as it comes.
-            l.ring.free(used);
+            // A slot without its texture: give it back, nothing having
+            // been made for it (the state lock is held since the take),
+            // and show the frame as it comes.
+            l.ring.give_back(used);
+            log::say(format_args!(
+                "pacing: ring slot {} has no texture; Core Animation's drawable handed out instead",
+                used.slot
+            ));
             own_drawable(l, now, now - asked);
             return None;
         }
@@ -1013,5 +1031,24 @@ pub(crate) mod testing {
     /// Runs `commit` as pacing's own work.
     pub(crate) fn own(commit: impl FnOnce()) {
         super::commits::own(commit);
+    }
+
+    /// Keeps a slot for a refill's extra frame on the first layer, which
+    /// off screen pacing does not hold to a display.
+    pub(crate) fn keep_extra() -> bool {
+        super::keep_extra_of(|_| true)
+    }
+
+    /// Lets the kept extra frame go, unshown.
+    pub(crate) fn drop_extra() {
+        super::drop_extra();
+    }
+
+    /// The ring slot the kept extra frame holds.
+    pub(crate) fn extra_slot() -> Option<usize> {
+        use objc2::DefinedClass;
+        let extra = super::EXTRA.lock().ok()?;
+        let drawable = extra.as_ref()?.drawable.as_ref()?;
+        Some(drawable.ivars().used.slot)
     }
 }
