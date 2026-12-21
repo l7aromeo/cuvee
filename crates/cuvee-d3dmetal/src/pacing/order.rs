@@ -2,6 +2,11 @@
 //! numbered as it is presented, and each copy-out says whether a frame
 //! presented after it was copied out first. That would show the picture
 //! stepping forward, then back.
+//!
+//! Copied out in order, two frames can still be shown in the other one:
+//! Core Animation showed copies whose GPU work ended together in either
+//! order. So each copy-out waits on the GPU for the one before it
+//! ([`Before`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,6 +20,44 @@ pub struct Order {
     presented: AtomicU64,
     /// The highest number copied out.
     copied: AtomicU64,
+}
+
+/// The copy-out before each one: what it waits for on the GPU, so that
+/// its copy ends after that one's. Two frames are copied out together when
+/// a refilled batch's extra frame follows the frame before it; in a sample
+/// scene their copies then ended within a microsecond in 21 of 344 such
+/// pairs, and 4 of those were shown in the other order.
+#[derive(Debug)]
+pub struct Before<E> {
+    /// The last copy-out: its layer, and the event and value it signals
+    /// when its copy has ended.
+    last: Option<(usize, E, u64)>,
+}
+
+impl<E> Default for Before<E> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<E> Before<E> {
+    pub const fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// A copy-out for `layer` that signals `event` with `value` when its
+    /// copy has ended: the event and value of the copy-out before it, when
+    /// that was the same layer's. Another layer's is shown apart from it.
+    pub fn copy(&mut self, layer: usize, event: E, value: u64) -> Option<(E, u64)> {
+        let (before, event, value) = self.last.replace((layer, event, value))?;
+        (before == layer).then_some((event, value))
+    }
+}
+
+/// Whether a copy-out that signals `value` is still to end, its event
+/// being at `signaled`: one that ended needs no waiting for.
+pub fn unended(signaled: u64, value: u64) -> bool {
+    signaled < value
 }
 
 impl Order {

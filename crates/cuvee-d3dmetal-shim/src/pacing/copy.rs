@@ -8,16 +8,22 @@
 //! copied out shortly before its slot, by the lead its layer's copy-outs
 //! have been measured to need ([`lead`]):
 //! each is timed from its drawable in hand to the GPU's end.
+//!
+//! Each copy-out waits on the GPU for the one before it, when that has not
+//! ended: Core Animation showed copies that ended together in either
+//! order ([`Before`]).
 
 #[cfg(test)]
 mod tests;
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use block2::RcBlock;
 use cuvee_d3dmetal::pacing::lead;
+use cuvee_d3dmetal::pacing::order::{Before, unended};
 use cuvee_d3dmetal::pacing::ring::{Change, Shape, stale};
 use cuvee_d3dmetal::tally::Tally;
 use objc2::rc::Retained;
@@ -31,6 +37,7 @@ use objc2_metal::{
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
 use super::drawable::Frame;
+use super::lock::Lock;
 use super::{clock, events};
 use crate::log;
 
@@ -45,6 +52,20 @@ pub(super) struct Slot {
     pub(super) event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
 }
 
+/// A slot's event, kept for the copy-out after its own.
+struct Sent(Retained<ProtocolObject<dyn MTLSharedEvent>>);
+
+// SAFETY: Metal's shared events may be used from any thread, and retain
+// and release are thread-safe; it is reached only under the lock.
+unsafe impl Send for Sent {}
+
+/// The copy-out before the next one. D3DMetal's thread and the presenter
+/// both copy out.
+fn before() -> &'static Lock<Before<Sent>> {
+    static BEFORE: OnceLock<Lock<Before<Sent>>> = OnceLock::new();
+    BEFORE.get_or_init(|| Lock::new(Before::new()))
+}
+
 /// Counts of what the copy-out did, for the trace.
 pub(super) static COPIES: AtomicU64 = AtomicU64::new(0);
 static STALE: Tally = Tally::new();
@@ -56,7 +77,9 @@ static OVERTAKEN: Tally = Tally::new();
 static FAILED: Tally = Tally::new();
 
 /// Says when `buffer`, pacing's own copy-out or discard, fails on the GPU:
-/// its frame is then not shown, and its slot's event is not signalled.
+/// its frame is then not shown, and its slot's event is not signalled, so
+/// neither the slot's next frame nor a copy-out waiting for this one goes
+/// on.
 fn watch(buffer: &ProtocolObject<dyn MTLCommandBuffer>) {
     let failed = RcBlock::new(|done: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
         // SAFETY: Metal passes the command buffer that completed.
@@ -227,13 +250,22 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
             ),
         );
     }
+    let copied = frame.used.copied();
+    let last = before()
+        .lock()
+        .copy(frame.key, Sent(frame.event.clone()), copied);
+    if let Some((Sent(last), value)) = last
+        && unended(last.signaledValue(), value)
+    {
+        buffer.encodeWaitForEvent_value(ProtocolObject::from_ref(&*last), value);
+    }
     if let Some(blit) = buffer.blitCommandEncoder() {
         // SAFETY: both textures have the layer's size and format, checked
         // above; the slot's is private, the drawable's a render target.
         unsafe { blit.copyFromTexture_toTexture(&frame.texture, &real.texture()) };
         blit.endEncoding();
     }
-    buffer.encodeSignalEvent_value(event, frame.used.copied());
+    buffer.encodeSignalEvent_value(event, copied);
     if !super::drawable::ORDER.copied(frame.order.load(Ordering::Relaxed)) {
         log::count(
             &OVERTAKEN,
