@@ -98,7 +98,7 @@ mod apple {
 }
 
 use cuvee_d3dmetal::pacing::decide::PACING_ENV;
-use cuvee_d3dmetal::pacing::drain::Ask;
+use cuvee_d3dmetal::pacing::drain::{Ask, STEADY};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{msg_send, sel};
@@ -1218,8 +1218,11 @@ fn a_batch_too_short_to_drain_is_not_retimed_and_the_next_is_asked() {
     pacing::testing::screen(REFRESH);
     let layer = layer(&device);
     draw(&layer, &queue);
-    // A frame shown a second after its refresh: deeper than any floor.
-    pacing::testing::shown(key(&layer), LONG_AFTER + 1.0, LONG_AFTER);
+    // Frames shown a second after their refresh, as many as a round
+    // starts from: deeper than any floor.
+    for _ in 0..STEADY {
+        pacing::testing::shown(key(&layer), LONG_AFTER + 1.0, LONG_AFTER);
+    }
     pacing::batch(pacing::started(), TWO_X);
     assert_eq!(pacing::asked(TWO_X), Ask::Nothing, "too short to drain");
     draw(&layer, &queue);

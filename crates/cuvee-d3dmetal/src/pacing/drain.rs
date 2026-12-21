@@ -6,8 +6,9 @@
 //! fill and frames reach the screen up to 3 refreshes later.
 //!
 //! The presenter tells the drain when each scheduled frame reached the
-//! screen. A frame that lands refreshes later than [`Drain::floor`] and
-//! the spare (below) allow starts a round of as many drains. Each drains one batch: the generator
+//! screen. Once [`STEADY`] frames in a row have each landed refreshes later
+//! than [`Drain::floor`] and the spare (below) allow, a round starts of as
+//! many drains as the least late of them is over. Each drains one batch: the generator
 //! retimes its generated frames to split the gap one fewer ways (at 4x,
 //! thirds instead of quarters) and its last generated frame is not shown.
 //! The batch then leaves one slot empty, Core Animation shows its queued
@@ -31,6 +32,18 @@
 //! more: the spare is back with no repeat and no motion skipped, the
 //! batch's real frame on its own slot. A round is a drain's
 //! or a refill's, never both, and frames read during either start nothing.
+//!
+//! One frame's lateness is not the queue's depth. The schedule places a
+//! frame a refresh or two past its content slot for a few batches at a
+//! time and then on it again, with nothing queued deeper or shallower
+//! between. A round started from one such frame drains the spare away, the
+//! next frame on its slot reads the spare used up, the refill puts it back,
+//! and the next frame pushed reads too deep: a drain or a refill every few
+//! batches for as long as the game runs, each drain a frame not shown. So a
+//! round starts only from [`STEADY`] frames in a row that agree: a drain
+//! when the least late of them is too deep, a refill when the latest is too
+//! shallow, and nothing while they straddle the floor and the spare. Every
+//! round reads its frames anew.
 //! [`Depth::Full`] drains to Core Animation alone and never refills: the
 //! least latency, each empty slot of the game's shown as a repeat.
 //! [`DRAIN_ENV`] picks the depth.
@@ -182,6 +195,14 @@ impl Spacing {
     }
 }
 
+/// Frames in a row that must read the queue too deep, or too shallow,
+/// before a round starts: 0.22 s of them at 144 Hz. A frame's push past
+/// its content slot lasts about 12 frames at 4x (runs 024047 and 025827):
+/// read over 16 frames those runs would still start 0.4 and 2.5 drains a
+/// second, over 32 frames 0.02 and 0.5, against a window server stall
+/// about once a second.
+pub const STEADY: usize = 32;
+
 /// Empty slots of the schedule's own remembered, to set against the next
 /// frame read: a few batches' worth.
 const MOST_GAPS: usize = 16;
@@ -234,6 +255,10 @@ pub struct Drain {
     seen: std::collections::VecDeque<(f64, f64)>,
     /// The slot of the frame read that began the round.
     read: f64,
+    /// The queue's depth as each frame read since the last round found it,
+    /// less the empty slots placed since, oldest first; at most
+    /// [`STEADY`].
+    steady: std::collections::VecDeque<f64>,
     /// Empty slots the schedule left of its own, by the slot after them,
     /// and how many, oldest first.
     gaps: std::collections::VecDeque<(f64, u32)>,
@@ -277,6 +302,7 @@ impl Default for Drain {
             changed: None,
             probed: false,
             wait: PROBE_WAIT,
+            steady: std::collections::VecDeque::new(),
             refresh: 0.0,
             drains: 0,
             refills: 0,
@@ -318,17 +344,33 @@ impl Drain {
         }
     }
 
-    /// Starts a round from the frame of `slot`, shown `late` refreshes past
-    /// it: drains for each refresh deeper than the floor and the spare, a
-    /// refill for a spare used up. The empty slots placed after this frame
-    /// have drained it further already.
+    /// Reads the frame of `slot`, shown `late` refreshes past it, and starts
+    /// a round once [`STEADY`] frames in a row agree: drains for each
+    /// refresh the shallowest of them is deeper than the floor and the
+    /// spare, a refill when the deepest has the spare used up. The empty
+    /// slots placed after a frame have drained what it read further
+    /// already.
     fn start(&mut self, slot: f64, late: f64, refresh: f64) {
-        let target = f64::from(self.floor + self.depth.spare());
         let depth = self.depth_at(slot, late, refresh);
+        if self.steady.len() == STEADY {
+            self.steady.pop_front();
+        }
+        self.steady.push_back(depth);
+        if self.steady.len() < STEADY {
+            return;
+        }
+        let target = f64::from(self.floor + self.depth.spare());
+        let least = self.steady.iter().copied().fold(f64::INFINITY, f64::min);
+        let most = self
+            .steady
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
         // Whole refreshes, at most Core Animation's queue.
-        let over = (depth - target).clamp(0.0, f64::from(MOST_FLOOR)) as u32;
-        let under = (target - depth).clamp(0.0, f64::from(self.depth.spare())) as u32;
-        // At the target, a refill of none: nothing is owed.
+        let over = (least - target).clamp(0.0, f64::from(MOST_FLOOR)) as u32;
+        let under = (target - most).clamp(0.0, f64::from(self.depth.spare())) as u32;
+        // At the target, or either side of it, a refill of none: nothing
+        // is owed.
         (self.kind, self.owed) = if over > 0 {
             (Ask::Drain, over)
         } else {
@@ -336,6 +378,10 @@ impl Drain {
         };
         self.read = slot;
         self.round = self.owed > 0;
+        // The round changes the depth: the next reads its frames anew.
+        if self.round {
+            self.steady.clear();
+        }
     }
 
     /// The refreshes of Core Animation's queue the frame of `slot`, shown
@@ -415,6 +461,10 @@ impl Drain {
             self.gaps.pop_front();
         }
         self.gaps.push_back((after, empty));
+        // Every frame read was placed before it: it drains what they read.
+        for depth in &mut self.steady {
+            *depth -= f64::from(empty);
+        }
         // A refill's round leaves the queue shallower still: the next round
         // reads it.
         if !self.round || self.kind != Ask::Drain || after <= self.read {

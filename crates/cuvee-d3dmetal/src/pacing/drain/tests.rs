@@ -20,8 +20,17 @@ fn slot(k: u32) -> f64 {
     1.0 + f64::from(k) * REFRESH
 }
 
-/// The frame of slot `k` shown `late` refreshes after it.
+/// The frame of slot `k` shown `late` refreshes after it, and as many as
+/// a round starts from before it shown as late: what the frame reads is
+/// what the queue is.
 fn frame(drain: &mut Drain, k: u32, late: u32) {
+    for _ in 0..STEADY {
+        one(drain, k, late);
+    }
+}
+
+/// The frame of slot `k` alone, shown `late` refreshes after it.
+fn one(drain: &mut Drain, k: u32, late: u32) {
     drain.reached(slot(k), slot(k + late), REFRESH);
 }
 
@@ -921,4 +930,100 @@ fn a_composited_start_heals_without_a_window_signal() {
         "back within {HEAL_MOST} s: {healed:?}"
     );
     assert_eq!(drain.floor(), FLOOR);
+}
+
+/// One frame fewer than a round starts from.
+const NOT_YET: u32 = STEADY as u32 - 1;
+
+#[test]
+fn a_round_starts_only_once_enough_frames_in_a_row_read_too_deep() {
+    let mut drain = full();
+    for k in 0..NOT_YET {
+        one(&mut drain, k, FLOOR + 1);
+        assert_eq!(drain.wants(), Ask::Nothing, "frame {k}");
+    }
+    one(&mut drain, NOT_YET, FLOOR + 1);
+    assert_eq!(drain.wants(), Ask::Drain);
+}
+
+#[test]
+fn one_frame_on_its_slot_among_them_holds_a_drain_off_until_it_is_old() {
+    let mut drain = full();
+    one(&mut drain, 0, FLOOR);
+    // Pushed frames after it: none of them is the queue's depth yet.
+    for k in 1..=NOT_YET {
+        one(&mut drain, k, FLOOR + 1);
+        assert_eq!(drain.wants(), Ask::Nothing, "frame {k}");
+    }
+    one(&mut drain, STEADY as u32, FLOOR + 1);
+    assert_eq!(drain.wants(), Ask::Drain);
+}
+
+#[test]
+fn a_drain_owes_what_the_least_late_frame_is_over() {
+    let mut drain = full();
+    for k in 0..STEADY as u32 {
+        one(&mut drain, k, FLOOR + 1 + 2 * (k % 2));
+    }
+    assert_eq!(drain.round_state(), (Ask::Drain, 1, 0));
+}
+
+#[test]
+fn a_refill_waits_until_every_frame_reads_the_spare_used_up() {
+    let mut drain = spare();
+    one(&mut drain, 0, FLOOR + SPARE);
+    for k in 1..=NOT_YET {
+        one(&mut drain, k, FLOOR);
+        assert_eq!(drain.wants(), Ask::Nothing, "frame {k}");
+    }
+    one(&mut drain, STEADY as u32, FLOOR);
+    assert_eq!(drain.wants(), Ask::Refill);
+}
+
+#[test]
+fn frames_either_side_of_the_spare_start_nothing() {
+    let mut drain = spare();
+    for k in 0..10 * STEADY as u32 {
+        // On its slot with the spare used up, then pushed two refreshes.
+        one(&mut drain, k, FLOOR + 2 * (k % 2));
+        assert_eq!(drain.wants(), Ask::Nothing, "frame {k}");
+    }
+    assert_eq!((drain.drains(), drain.refills()), (0, 0));
+}
+
+#[test]
+fn pushes_that_come_and_go_within_a_steady_reading_start_nothing() {
+    // The spare queued, and the schedule a refresh behind for 12 frames
+    // of every 16, as a 4x game's frames are (run 025827).
+    let mut drain = spare();
+    for k in 0..1000 {
+        one(&mut drain, k, FLOOR + SPARE + u32::from(k % 16 < 12));
+        assert_eq!(drain.wants(), Ask::Nothing, "frame {k}");
+    }
+}
+
+#[test]
+fn each_round_reads_its_frames_anew() {
+    let mut drain = full();
+    assert_eq!(round(&mut drain, 0, FLOOR + 1, true), 1);
+    // Later frames a refresh deep again, one fewer than a round needs.
+    for k in 100..100 + NOT_YET {
+        one(&mut drain, k, FLOOR + 1);
+        assert_eq!(drain.wants(), Ask::Nothing, "frame {k}");
+    }
+    one(&mut drain, 100 + NOT_YET, FLOOR + 1);
+    assert_eq!(drain.wants(), Ask::Drain);
+}
+
+#[test]
+fn an_empty_slot_of_the_schedules_drains_what_the_frames_before_it_read() {
+    let mut drain = full();
+    for k in 0..NOT_YET {
+        one(&mut drain, k, FLOOR + 1);
+    }
+    drain.gap(slot(NOT_YET), 1);
+    // A frame placed after the empty slot, a refresh deep again: the
+    // frames before it are a refresh less deep than they read.
+    one(&mut drain, NOT_YET, FLOOR + 1);
+    assert_eq!(drain.wants(), Ask::Nothing);
 }

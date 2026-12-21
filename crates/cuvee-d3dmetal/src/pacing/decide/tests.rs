@@ -1303,6 +1303,12 @@ fn without_stalls_the_drain_changes_nothing() {
     assert_eq!(drained.delay, plain.delay);
 }
 
+/// The share of frames, in percent, a drained run shows at its depth
+/// where a stall of [`STALL`] refreshes comes every [`STALL_EVERY`]: the
+/// rest wait for a steady reading (32 of every 155 refreshes) and for the
+/// stall's drains to land.
+const MOSTLY: usize = 65;
+
 #[test]
 fn after_each_stall_the_drain_brings_frames_back_to_core_animations_refresh() {
     let plain = queued(STALL, STALL_EVERY, 0, None, 0);
@@ -1318,11 +1324,12 @@ fn after_each_stall_the_drain_brings_frames_back_to_core_animations_refresh() {
         "{drained:?}"
     );
     // Most frames at Core Animation's own refresh: the rest are a stall's,
-    // until its drains have landed (each waits for the one before to be
-    // seen, about 6 refreshes).
+    // until its drains have landed (a round starts once a steady reading
+    // of frames has been shown after the stall, and each drain waits for
+    // the one before to be seen, about 6 refreshes).
     let counted: usize = drained.late.iter().sum();
     assert!(
-        drained.late[CA_REFRESHES] * 100 > counted * 85,
+        drained.late[CA_REFRESHES] * 100 > counted * MOSTLY,
         "{:?}",
         drained.late
     );
@@ -1466,10 +1473,19 @@ fn behind(generated: u32) -> Pacer {
     p.shown(1.0, false);
     let late = f64::from(crate::pacing::drain::FLOOR + 1);
     p.set_drain_depth(Depth::Full);
-    p.reached(1.0, 1.0 + late * refresh);
+    steadily(&mut p, 1.0, 1.0 + late * refresh);
     p.content(1, 1.0);
     report(&mut p, 1, Some(generated));
     p
+}
+
+/// The frame of `slot` reached the screen at `presented`, and as many as a
+/// drain's round starts from before it as late: what it reads is what the
+/// queue is.
+fn steadily(p: &mut Pacer, slot: f64, presented: f64) {
+    for _ in 0..crate::pacing::drain::STEADY {
+        p.reached(slot, presented);
+    }
 }
 
 #[test]
@@ -1521,7 +1537,7 @@ fn a_spare_used_up_asks_the_generator_once_for_a_refill() {
     p.display(Some(refresh));
     p.shown(1.0, false);
     let late = f64::from(crate::pacing::drain::FLOOR);
-    p.reached(1.0, 1.0 + late * refresh);
+    steadily(&mut p, 1.0, 1.0 + late * refresh);
     p.content(1, 1.0);
     report(&mut p, 1, Some(3));
     assert_eq!(p.drain_signal(), Some(Ask::Refill));
@@ -1529,7 +1545,7 @@ fn a_spare_used_up_asks_the_generator_once_for_a_refill() {
     assert_eq!(p.drain().refills(), 1);
     assert!(p.meter().refilled());
     // A stall seen while the refill is under way asks nothing more.
-    p.reached(1.01, 1.01 + (late + 3.0) * refresh);
+    steadily(&mut p, 1.01, 1.01 + (late + 3.0) * refresh);
     assert_eq!(p.drain_signal(), None);
     p.called_off();
     assert!(!p.meter().refilled());
@@ -1602,7 +1618,7 @@ fn after_each_stall_the_spare_is_all_that_stays_queued() {
     let counted: usize = spare.late.iter().sum();
     let at_spare = CA_REFRESHES + crate::pacing::drain::SPARE as usize;
     assert!(
-        spare.late[at_spare] * 100 > counted * 85,
+        spare.late[at_spare] * 100 > counted * MOSTLY,
         "{:?}",
         spare.late
     );
@@ -1655,7 +1671,7 @@ fn asked_batch(p: &mut Pacer, t: f64, ask: Ask) -> Vec<(Decision, Option<f64>)> 
 
 /// The frame of `slot` reached the screen `late` refreshes after it.
 fn reached(p: &mut Pacer, slot: f64, late: u32) {
-    p.reached(slot, slot + f64::from(late) * HZ144);
+    steadily(p, slot, slot + f64::from(late) * HZ144);
 }
 
 #[test]
