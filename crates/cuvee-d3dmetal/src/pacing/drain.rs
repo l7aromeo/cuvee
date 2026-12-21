@@ -43,7 +43,32 @@
 //! slot leaves the frames either side of it as late as each other drained
 //! nothing: the slot showed the frame before it again. Two such in a row
 //! mean Core Animation takes longer here, and the floor rises a refresh.
-//! One alone could be a stall of a refresh between those two frames.
+//! One alone could be a stall of a refresh between those two frames. Frames
+//! shown earlier than the floor for [`FALL_SPAN`] mean Core Animation is
+//! quicker again (a banner over the window gone), and the floor falls a
+//! refresh; another span below it lowers it one more.
+//!
+//! A floor one refresh too high is never seen below: the drain itself keeps
+//! the queue at the floor and the spare. So after a rise the drain probes:
+//! once the floor has held for [`PROBE_WAIT`] it lowers it a refresh, and
+//! again each [`FALL_SPAN`] a lowered floor holds. A rise after a probe
+//! means the floor was right; the next probe then waits twice as long, at
+//! most [`PROBE_MOST_WAIT`]; a fall starts the wait over. A start-up that
+//! raised the floor heals in a second a refresh; where Core Animation truly takes longer, each probe
+//! costs the [`MISSES`] repeats that raise the floor back.
+//!
+//! Lateness counts from a frame's content slot, the refresh its content
+//! time and the pacing delay give it, not the refresh it was placed at: a
+//! schedule running behind places a drained batch's frames on the slots in
+//! a row, and the drop shortens that backlog instead of leaving an empty
+//! refresh. From the content slot both read the same way, and frames shown
+//! nearer their content.
+//! A drop that brings no frame nearer its content (the window server
+//! compositing the window, which adds refreshes no drop removes) is a
+//! repeat by that measure, and two raise the floor; once frames show
+//! nearer again it falls. When frame generation stops (Streamline stops
+//! evaluating while the window is not active) the drain starts over from
+//! Core Animation's own refresh.
 
 use std::cmp::Ordering;
 
@@ -60,6 +85,18 @@ pub const MOST_FLOOR: u32 = 4;
 /// Drains in a row whose empty slot showed a repeat, after which the floor
 /// rises.
 pub const MISSES: u32 = 2;
+/// Seconds every frame must be shown earlier than the floor before it
+/// falls a refresh: a second of frames, far longer than a stall or a
+/// drain's catch-up, so the floor never swings against a rise.
+pub const FALL_SPAN: f64 = 1.0;
+/// Seconds a risen floor holds before the drain first probes a refresh
+/// lower: as long as a fall's span, so a start-up's floor heals in a
+/// second a refresh.
+pub const PROBE_WAIT: f64 = 1.0;
+/// The longest wait between probes, after rises that proved the floor
+/// right: a failed probe's [`MISSES`] repeats every half-minute, about four
+/// a minute.
+pub const PROBE_MOST_WAIT: f64 = 32.0;
 /// Frames kept queued past Core Animation's own with [`Depth::Spare`]: one
 /// covers an empty slot of the game's, the most seen between two stalls
 /// in the owner's runs (044818, 145049: +63 repeats a minute drained to
@@ -149,6 +186,10 @@ impl Spacing {
 /// frame read: a few batches' worth.
 const MOST_GAPS: usize = 16;
 
+/// Frames read remembered with their lateness, for a hole set down once
+/// the frame before it is shown: a few batches' worth.
+const MOST_SEEN: usize = 16;
+
 /// An empty slot a drain left: the slots of the frames placed either side,
 /// and how late the one before was shown.
 #[derive(Clone, Copy, Debug)]
@@ -163,6 +204,9 @@ struct Hole {
 pub struct Drain {
     depth: Depth,
     spacing: Spacing,
+    /// When the frames began to be shown earlier than the floor, all of
+    /// them since; None while one is not.
+    below_since: Option<f64>,
     /// Batches still to begin before the next can be drained.
     rest: u32,
     floor: u32,
@@ -186,6 +230,8 @@ pub struct Drain {
     mark: Option<f64>,
     /// Empty slots whose frames are not both shown yet, oldest first.
     holes: Vec<Hole>,
+    /// The latest frames read: their slots and lateness, oldest first.
+    seen: std::collections::VecDeque<(f64, f64)>,
     /// The slot of the frame read that began the round.
     read: f64,
     /// Empty slots the schedule left of its own, by the slot after them,
@@ -193,9 +239,19 @@ pub struct Drain {
     gaps: std::collections::VecDeque<(f64, u32)>,
     /// Drains in a row whose empty slot showed a repeat.
     missed: u32,
+    /// When the floor last changed; None at the start.
+    changed: Option<f64>,
+    /// The floor was last lowered by a probe, not yet proved wrong.
+    probed: bool,
+    /// Seconds a risen floor holds before the next probe.
+    wait: f64,
+    /// The display's refresh in seconds, as last read; 0 before.
+    refresh: f64,
     drains: u64,
     refills: u64,
     rises: u32,
+    falls: u32,
+    probes: u32,
 }
 
 impl Default for Drain {
@@ -203,6 +259,7 @@ impl Default for Drain {
         Self {
             depth: Depth::default(),
             spacing: Spacing::default(),
+            below_since: None,
             rest: 0,
             floor: FLOOR,
             late: 0.0,
@@ -213,25 +270,39 @@ impl Default for Drain {
             pending: 0,
             mark: None,
             holes: Vec::new(),
+            seen: std::collections::VecDeque::new(),
             read: f64::MIN,
             gaps: std::collections::VecDeque::new(),
             missed: 0,
+            changed: None,
+            probed: false,
+            wait: PROBE_WAIT,
+            refresh: 0.0,
             drains: 0,
             refills: 0,
             rises: 0,
+            falls: 0,
+            probes: 0,
         }
     }
 }
 
 impl Drain {
-    /// A scheduled frame of slot `slot` reached the screen at `presented`,
-    /// on a display refreshing every `refresh` seconds.
+    /// A scheduled frame of content slot `slot` reached the screen at
+    /// `presented`, on a display refreshing every `refresh` seconds.
     pub fn reached(&mut self, slot: f64, presented: f64, refresh: f64) {
         if presented <= 0.0 || refresh <= 0.0 {
             return;
         }
         let late = refreshes(slot, presented, refresh);
-        self.judge(slot, late, refresh);
+        if self.seen.len() == MOST_SEEN {
+            self.seen.pop_front();
+        }
+        self.seen.push_back((slot, late));
+        self.refresh = refresh;
+        self.judge(slot, late, presented, refresh);
+        self.fall(slot, late, presented, refresh);
+        self.probe(presented);
         let after_mark = self.owed == 0
             && self.pending == 0
             && self
@@ -252,11 +323,8 @@ impl Drain {
     /// refill for a spare used up. The empty slots placed after this frame
     /// have drained it further already.
     fn start(&mut self, slot: f64, late: f64, refresh: f64) {
-        self.gaps
-            .retain(|&(after, _)| refreshes(slot, after, refresh) > 0.0);
-        let gaps: u32 = self.gaps.iter().map(|&(_, n)| n).sum();
         let target = f64::from(self.floor + self.depth.spare());
-        let depth = late - f64::from(gaps);
+        let depth = self.depth_at(slot, late, refresh);
         // Whole refreshes, at most Core Animation's queue.
         let over = (depth - target).clamp(0.0, f64::from(MOST_FLOOR)) as u32;
         let under = (target - depth).clamp(0.0, f64::from(self.depth.spare())) as u32;
@@ -268,6 +336,76 @@ impl Drain {
         };
         self.read = slot;
         self.round = self.owed > 0;
+    }
+
+    /// The refreshes of Core Animation's queue the frame of `slot`, shown
+    /// `late` refreshes past it, read: its lateness less the empty slots
+    /// placed after it, which have drained it further already.
+    fn depth_at(&mut self, slot: f64, late: f64, refresh: f64) -> f64 {
+        self.gaps
+            .retain(|&(after, _)| refreshes(slot, after, refresh) > 0.0);
+        let gaps: u32 = self.gaps.iter().map(|&(_, n)| n).sum();
+        late - f64::from(gaps)
+    }
+
+    /// Lowers the floor a refresh once every frame for [`FALL_SPAN`] was
+    /// shown earlier than it, the frame of `slot` shown `late` refreshes
+    /// past it at `presented` the latest.
+    fn fall(&mut self, slot: f64, late: f64, presented: f64, refresh: f64) {
+        if self.depth_at(slot, late, refresh) >= f64::from(self.floor) {
+            self.below_since = None;
+            return;
+        }
+        let since = *self.below_since.get_or_insert(presented);
+        if presented - since >= FALL_SPAN && self.floor > FLOOR {
+            self.floor -= 1;
+            self.falls += 1;
+            self.missed = 0;
+            self.changed = Some(presented);
+            // Frames seen below it: whatever raised the floor is gone, and
+            // the waits its probes earned with it.
+            self.wait = PROBE_WAIT;
+            self.probed = false;
+            // The next refresh down needs a span of its own.
+            self.below_since = None;
+        }
+    }
+
+    /// Lowers a risen floor a refresh at `presented` once it has held for
+    /// the wait, or a probed one for [`FALL_SPAN`]. Frames shown earlier
+    /// than the floor do not hold it off: a stall's frames at the floor
+    /// can break every span of them a fall needs.
+    fn probe(&mut self, presented: f64) {
+        let Some(changed) = self.changed else {
+            return;
+        };
+        let wait = if self.probed { FALL_SPAN } else { self.wait };
+        if self.floor > FLOOR && presented - changed >= wait {
+            self.floor -= 1;
+            self.probes += 1;
+            self.missed = 0;
+            self.below_since = None;
+            self.probed = true;
+            self.changed = Some(presented);
+        }
+    }
+
+    /// Frame generation ended, or its batches were lost: back to the
+    /// start, the floor at Core Animation's own, no round, no hole or gap
+    /// remembered. An ask the generator was told stays told, so the next
+    /// [`Self::signal`] lowers it.
+    pub fn reset(&mut self) {
+        *self = Self {
+            depth: self.depth,
+            spacing: self.spacing,
+            told: self.told,
+            drains: self.drains,
+            refills: self.refills,
+            rises: self.rises,
+            falls: self.falls,
+            probes: self.probes,
+            ..Self::default()
+        };
     }
 
     /// The schedule left `empty` slots of its own before the frame placed
@@ -289,9 +427,9 @@ impl Drain {
         }
     }
 
-    /// Reads the frame of `slot`, shown `late` refreshes past it, for the
-    /// empty slots it borders.
-    fn judge(&mut self, slot: f64, late: f64, refresh: f64) {
+    /// Reads the frame of `slot`, shown `late` refreshes past it at
+    /// `presented`, for the empty slots it borders.
+    fn judge(&mut self, slot: f64, late: f64, presented: f64, refresh: f64) {
         let mut i = 0;
         while let Some(hole) = self.holes.get_mut(i) {
             if refreshes(hole.before, slot, refresh) == 0.0 {
@@ -323,6 +461,12 @@ impl Drain {
                 self.floor += 1;
                 self.rises += 1;
                 self.missed = 0;
+                // A probe proved wrong: the next waits twice as long.
+                if self.probed {
+                    self.wait = (2.0 * self.wait).min(PROBE_MOST_WAIT);
+                    self.probed = false;
+                }
+                self.changed = Some(presented);
             }
         }
     }
@@ -397,14 +541,22 @@ impl Drain {
         }
     }
 
-    /// A drained batch left the slot between `before` and `after` empty:
-    /// the slots of the frames placed either side of it.
+    /// A drained batch left a slot between `before` and `after` empty: the
+    /// slots of the frames either side of it. The frame before may have
+    /// been shown already.
     pub fn hole(&mut self, before: f64, after: f64) {
         if self.holes.len() < MOST_FLOOR as usize {
+            let refresh = self.refresh;
+            let late_before = self
+                .seen
+                .iter()
+                .rev()
+                .find(|&&(slot, _)| refresh > 0.0 && refreshes(before, slot, refresh) == 0.0)
+                .map(|&(_, late)| late);
             self.holes.push(Hole {
                 before,
                 after,
-                late_before: None,
+                late_before,
             });
         }
     }
@@ -443,20 +595,6 @@ impl Drain {
         }
     }
 
-    /// Frame generation ended, or its batches were lost: no batch is
-    /// drained or awaited.
-    pub fn reset(&mut self) {
-        *self = Self {
-            depth: self.depth,
-            spacing: self.spacing,
-            floor: self.floor,
-            drains: self.drains,
-            refills: self.refills,
-            rises: self.rises,
-            ..Self::default()
-        };
-    }
-
     /// Refreshes from a slot to the screen taken as Core Animation's own.
     pub fn floor(&self) -> u32 {
         self.floor
@@ -475,6 +613,36 @@ impl Drain {
     /// Times the floor rose.
     pub fn rises(&self) -> u32 {
         self.rises
+    }
+
+    /// Times the floor fell, frames seen shown earlier than it.
+    pub fn falls(&self) -> u32 {
+        self.falls
+    }
+
+    /// Times the floor was lowered to probe.
+    pub fn probes(&self) -> u32 {
+        self.probes
+    }
+
+    /// Whether the floor was last lowered by a probe not yet proved wrong.
+    pub fn probed(&self) -> bool {
+        self.probed
+    }
+
+    /// Seconds a risen floor holds before the next probe.
+    pub fn probe_wait(&self) -> f64 {
+        self.wait
+    }
+
+    /// What the round under way asks, and how many batches it still owes
+    /// and awaits: Nothing and none with no round.
+    pub fn round_state(&self) -> (Ask, u32, u32) {
+        if self.round {
+            (self.kind, self.owed, self.pending)
+        } else {
+            (Ask::Nothing, 0, 0)
+        }
     }
 }
 

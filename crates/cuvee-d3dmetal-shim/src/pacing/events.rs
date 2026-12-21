@@ -32,7 +32,16 @@
 //!   on that thread;
 //! - `W <t> <waited>`: Core Animation's own drawable handed out instead of
 //!   a ring slot, after `waited` seconds: its frame is shown as presented,
-//!   outside pacing.
+//!   outside pacing;
+//! - `U <t> <slot> <content slot>`: a frame placed at `slot`, whose content
+//!   time and delay gave it `content slot` (earlier when the schedule runs
+//!   behind): the drain counts lateness from the content slot;
+//! - `P <t> <floor> <rises> <falls> <probes> <probed> <wait> <ask> <owed>
+//!   <pending> <drains> <refills>`: the drain's state, once a second while
+//!   frames are shown: its floor in refreshes, how often it rose, fell and
+//!   was lowered to probe, whether a probe is unproved (1) and the seconds
+//!   the next probe waits, the round under way (what it asks, batches owed
+//!   and awaited), and the batches drained and refilled so far.
 //!
 //! Times are seconds on the host clock (`mach_absolute_time`), the clock
 //! Core Animation's `presentedTime` and other tracers use, so their files
@@ -44,6 +53,7 @@ use std::io::Write;
 use std::sync::OnceLock;
 
 use cuvee_d3dmetal::pacing::Fate;
+use cuvee_d3dmetal::pacing::drain::Drain;
 use cuvee_d3dmetal::pacing::meter::Decision;
 use cuvee_d3dmetal::pacing::reflex::Kind;
 
@@ -183,6 +193,32 @@ pub(super) fn marker(t: f64, kind: Kind, frame: u64) {
         let thread = std::thread::current().id();
         write(format_args!("M {t:.7} {kind:?} {frame} {thread:?}"));
     }
+}
+
+/// A frame was placed at `t` for `slot`, its content slot `content`.
+pub(super) fn placed(t: f64, slot: f64, content: f64) {
+    if on() {
+        write(format_args!("U {t:.7} {slot:.7} {content:.7}"));
+    }
+}
+
+/// The drain's state at `t`.
+pub(super) fn drain(t: f64, drain: &Drain) {
+    if !on() {
+        return;
+    }
+    let (ask, owed, pending) = drain.round_state();
+    write(format_args!(
+        "P {t:.7} {} {} {} {} {} {} {ask:?} {owed} {pending} {} {}",
+        drain.floor(),
+        drain.rises(),
+        drain.falls(),
+        drain.probes(),
+        u8::from(drain.probed()),
+        drain.probe_wait(),
+        drain.drains(),
+        drain.refills()
+    ));
 }
 
 /// Core Animation's own drawable was handed out at `t` after `waited`.

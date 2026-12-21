@@ -135,6 +135,9 @@ static EXTRA: Mutex<Option<Extra>> = Mutex::new(None);
 /// said again, in seconds: a new worst by a millisecond is news, a few
 /// microseconds is not.
 const WORSE_BY: f64 = 0.001;
+/// Seconds between two lines of the drain's state in the events: one a
+/// second reads its rounds and floor without a line per frame.
+const DRAIN_SAID_EVERY: f64 = 1.0;
 
 /// One layer's ring and pacing.
 struct Layer {
@@ -154,6 +157,8 @@ struct Layer {
     pacer: Pacer,
     /// The longest a real frame took from its content time to the display.
     worst_real: f64,
+    /// When the drain's state was last written to the events.
+    drain_said: f64,
     /// A shape no ring could be made for (Metal gave no texture): its
     /// frames are shown as they come until the layer changes.
     failed: Option<cuvee_d3dmetal::pacing::ring::Shape>,
@@ -1009,6 +1014,7 @@ fn add(layer: &CAMetalLayer, key: usize, mode: Mode) -> Option<Layer> {
         slots: Vec::new(),
         pacer,
         worst_real: 0.0,
+        drain_said: 0.0,
         failed: None,
         said: None,
         told_ahead: None,
@@ -1073,6 +1079,11 @@ fn presented(
     l.pacer.set_interval(interval);
     l.pacer.held(frame.held);
     let (fate, decision) = l.pacer.present(now);
+    if let (Fate::CopyAt { slot, .. }, Some((placed, content))) = (fate, l.pacer.placed_last())
+        && placed.to_bits() == slot.to_bits()
+    {
+        events::placed(now, slot, content);
+    }
     let extra_next =
         l.pacer.meter().refilled() && !decision.real && decision.index + 1 == decision.generated;
     // Taken under the state lock, so no present of this layer's comes
@@ -1146,6 +1157,10 @@ impl State {
         l.pacer.shown(at, slot.is_some());
         if let Some(slot) = slot {
             l.pacer.reached(slot, at);
+        }
+        if at - l.drain_said >= DRAIN_SAID_EVERY {
+            l.drain_said = at;
+            events::drain(at, l.pacer.drain());
         }
         // Only the layer drawn on asks anything of the next batch.
         if drawn {

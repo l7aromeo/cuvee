@@ -281,7 +281,7 @@ fn a_round_owes_no_more_drains_than_core_animation_queues() {
 }
 
 #[test]
-fn a_reset_ends_the_round_and_keeps_the_floor() {
+fn a_reset_ends_the_round_and_starts_over_from_core_animations_own() {
     let mut drain = full();
     round(&mut drain, 0, FLOOR + 1, false);
     round(&mut drain, 100, FLOOR + 1, false);
@@ -290,7 +290,7 @@ fn a_reset_ends_the_round_and_keeps_the_floor() {
     drain.reset();
     assert_eq!(
         (drain.floor(), drain.drains(), drain.rises()),
-        (FLOOR + 1, 3, 1)
+        (FLOOR, 3, 1)
     );
     assert!(drain.wants() == Ask::Nothing);
     frame(&mut drain, 300, FLOOR + 2);
@@ -614,4 +614,311 @@ fn a_batch_retimed_with_no_round_begun_is_not_counted() {
     drain.dropped(Some(slot(1)));
     frame(&mut drain, 3, FLOOR + 1);
     assert_eq!(drain.signal(), Some(Ask::Drain), "the next round begins");
+}
+
+/// Refreshes in [`FALL_SPAN`] at the tests' refresh.
+fn span() -> u32 {
+    (FALL_SPAN / REFRESH).round() as u32
+}
+
+/// Slots between [`raised`]'s rounds: under [`PROBE_WAIT`], so no probe
+/// comes between its rises.
+const RAISED_EVERY: u32 = 40;
+/// The first slot after [`raised`]'s last round.
+const AFTER_RAISED: u32 = 4 * RAISED_EVERY - 20;
+
+/// A drain whose floor two pairs of repeating drains raised two refreshes.
+fn raised() -> Drain {
+    let mut drain = full();
+    for k in 0..4 {
+        let late = drain.floor() + 1;
+        round(&mut drain, k * RAISED_EVERY, late, false);
+    }
+    assert_eq!(drain.floor(), FLOOR + 2);
+    drain
+}
+
+#[test]
+fn a_span_of_frames_below_the_floor_lowers_it_one_refresh() {
+    let (mut drain, from) = slowed();
+    // A refresh over the span, against float sums of the slots.
+    for k in 0..=span() + 1 {
+        frame(&mut drain, from + k, FLOOR);
+    }
+    assert_eq!((drain.floor(), drain.falls()), (FLOOR + 1, 1));
+}
+
+#[test]
+fn each_refresh_down_takes_a_span_of_its_own() {
+    let (mut drain, from) = slowed();
+    for k in 0..=span() + 1 {
+        frame(&mut drain, from + k, FLOOR);
+    }
+    assert_eq!(drain.floor(), FLOOR + 1);
+    // The fall started the wait over: the next refresh down comes a second
+    // later, by probe or by fall, whichever is first.
+    for k in span() + 2..=2 * span() + 3 {
+        frame(&mut drain, from + k, FLOOR);
+    }
+    assert_eq!(drain.floor(), FLOOR);
+    for k in 2 * span() + 4..=4 * span() {
+        frame(&mut drain, from + k, FLOOR);
+    }
+    assert_eq!(drain.floor(), FLOOR, "never below Core Animation's own");
+}
+
+#[test]
+fn a_frame_at_the_floor_starts_the_span_again() {
+    let (mut drain, from) = slowed();
+    let half = span() / 2;
+    for k in 0..=half {
+        frame(&mut drain, from + k, FLOOR);
+    }
+    frame(&mut drain, from + half + 1, FLOOR + 2);
+    for k in half + 2..=span() + 2 {
+        frame(&mut drain, from + k, FLOOR);
+    }
+    assert_eq!(drain.floor(), FLOOR + 2, "no span of a second below it");
+}
+
+/// When [`raised`]'s last rise was: the frame after its last round's hole,
+/// of slot 132, shown 3 refreshes late.
+const RAISED_AT: f64 = 1.0 + 135.0 * REFRESH;
+
+/// The slot whose frame, shown at the floor, is shown `after` seconds past
+/// [`RAISED_AT`].
+fn after_rise(drain: &Drain, after: f64) -> u32 {
+    ((RAISED_AT + after - 1.0) / REFRESH).round() as u32 - drain.floor()
+}
+
+/// Frames shown at the floor, from slot `from` to `to`.
+fn at_floor(drain: &mut Drain, from: u32, to: u32) {
+    for k in from..to {
+        let late = drain.floor();
+        frame(drain, k, late);
+    }
+}
+
+#[test]
+fn frames_at_a_risen_floor_keep_it_for_the_probe_wait() {
+    let mut drain = raised();
+    let end = after_rise(&drain, PROBE_WAIT);
+    at_floor(&mut drain, AFTER_RAISED, end - 1);
+    assert_eq!((drain.floor(), drain.probes()), (FLOOR + 2, 0));
+    at_floor(&mut drain, end - 1, end + 2);
+    assert_eq!(
+        (drain.floor(), drain.probes(), drain.probed(), drain.falls()),
+        (FLOOR + 1, 1, true, 0)
+    );
+}
+
+#[test]
+fn a_probed_floor_that_holds_is_probed_again_a_span_later() {
+    let mut drain = raised();
+    let probe = after_rise(&drain, PROBE_WAIT) + 2;
+    at_floor(&mut drain, AFTER_RAISED, probe);
+    assert_eq!(drain.probes(), 1);
+    at_floor(&mut drain, probe, probe + span() - 2);
+    assert_eq!(drain.floor(), FLOOR + 1);
+    at_floor(&mut drain, probe + span() - 2, probe + span() + 2);
+    assert_eq!((drain.floor(), drain.probes()), (FLOOR, 2));
+    at_floor(&mut drain, probe + span() + 2, probe + 5 * span());
+    assert_eq!(drain.floor(), FLOOR, "never below Core Animation's own");
+}
+
+/// Slots between frames at the floor in
+/// [`a_floor_whose_falls_stalls_break_is_still_probed`]: a stall's every
+/// half-second, each breaking the span a fall needs.
+const STALL_EVERY: u32 = 50;
+
+#[test]
+fn a_floor_whose_falls_stalls_break_is_still_probed() {
+    let mut drain = raised();
+    let end = after_rise(&drain, 2.0 * PROBE_WAIT) + 4;
+    for k in AFTER_RAISED..end {
+        let late = if k % STALL_EVERY == 0 {
+            drain.floor()
+        } else {
+            FLOOR
+        };
+        frame(&mut drain, k, late);
+    }
+    assert_eq!(
+        (drain.floor(), drain.falls(), drain.probes()),
+        (FLOOR, 0, 2)
+    );
+}
+
+#[test]
+fn a_rise_with_no_probe_keeps_the_wait() {
+    let drain = raised();
+    assert_eq!((drain.rises(), drain.probe_wait()), (2, PROBE_WAIT));
+}
+
+/// Probes `drain`'s floor from slot `k` on, frames at the floor, and
+/// proves the probe wrong: two drains whose holes repeat. The slot after.
+fn probe_fails(drain: &mut Drain, k: u32) -> u32 {
+    let mut k = k;
+    let probes = drain.probes();
+    while drain.probes() == probes {
+        at_floor(drain, k, k + 10);
+        k += 10;
+    }
+    let rises = drain.rises();
+    while drain.rises() == rises {
+        let late = drain.floor() + 1;
+        round(drain, k, late, false);
+        k += FAILS_EVERY;
+    }
+    k
+}
+
+/// Slots between [`probe_fails`]'s rounds: under [`FALL_SPAN`], so no
+/// probe comes between its misses.
+const FAILS_EVERY: u32 = 40;
+
+/// A [`raised`] drain whose two failed probes left the next waiting four
+/// times as long, so a fall's span ends before it; and the slot after.
+fn slowed() -> (Drain, u32) {
+    let mut drain = raised();
+    let k = probe_fails(&mut drain, AFTER_RAISED);
+    let k = probe_fails(&mut drain, k);
+    assert_eq!(
+        (drain.floor(), drain.probe_wait()),
+        (FLOOR + 2, 4.0 * PROBE_WAIT)
+    );
+    (drain, k)
+}
+
+#[test]
+fn a_rise_after_a_probe_doubles_the_wait() {
+    let mut drain = raised();
+    let k = probe_fails(&mut drain, AFTER_RAISED);
+    assert_eq!(
+        (drain.floor(), drain.probed(), drain.probe_wait()),
+        (FLOOR + 2, false, 2.0 * PROBE_WAIT)
+    );
+    // The rise was the last frame of the last round, shown 3 refreshes
+    // late.
+    let rose = k - FAILS_EVERY + 15;
+    let wait = (2.0 * PROBE_WAIT / REFRESH).round() as u32;
+    at_floor(&mut drain, k, rose + wait - 4);
+    assert_eq!(drain.probes(), 1, "no probe before twice the wait");
+    at_floor(&mut drain, rose + wait - 4, rose + wait + 2);
+    assert_eq!(drain.probes(), 2);
+}
+
+#[test]
+fn the_wait_doubles_no_further_than_the_most() {
+    let mut drain = raised();
+    let mut k = AFTER_RAISED;
+    let mut waits = Vec::new();
+    for _ in 0..8 {
+        k = probe_fails(&mut drain, k);
+        waits.push(drain.probe_wait());
+    }
+    assert_eq!(
+        waits,
+        [2.0, 4.0, 8.0, 16.0, 32.0, 32.0, 32.0, 32.0].map(|w| w * PROBE_WAIT)
+    );
+    assert_eq!(PROBE_MOST_WAIT, 32.0 * PROBE_WAIT);
+}
+
+#[test]
+fn a_fall_starts_the_wait_over() {
+    let mut drain = raised();
+    let k = probe_fails(&mut drain, AFTER_RAISED);
+    let k = probe_fails(&mut drain, k);
+    assert_eq!(drain.probe_wait(), 4.0 * PROBE_WAIT);
+    for j in 0..=span() + 1 {
+        frame(&mut drain, k + j, FLOOR);
+    }
+    assert_eq!(
+        (drain.falls(), drain.probed(), drain.probe_wait()),
+        (1, false, PROBE_WAIT)
+    );
+}
+
+#[test]
+fn a_reset_starts_the_wait_over() {
+    let mut drain = raised();
+    let k = probe_fails(&mut drain, AFTER_RAISED);
+    probe_fails(&mut drain, k);
+    assert_eq!(drain.probe_wait(), 4.0 * PROBE_WAIT);
+    drain.reset();
+    assert_eq!(
+        (drain.floor(), drain.probed(), drain.probe_wait()),
+        (FLOOR, false, PROBE_WAIT)
+    );
+}
+
+#[test]
+fn a_fallen_floor_rises_only_on_misses_again() {
+    let (mut drain, from) = slowed();
+    for k in 0..=span() + 1 {
+        frame(&mut drain, from + k, FLOOR + 1);
+    }
+    assert_eq!(drain.floor(), FLOOR + 1);
+    let rises = drain.rises();
+    // Drains from the fallen floor that work leave it there, all within a
+    // probe's wait of the fall.
+    let from = from + span() + 10;
+    for k in 0..3 {
+        assert_eq!(round(&mut drain, from + k * 30, FLOOR + 2, true), 1);
+    }
+    assert_eq!(
+        (drain.floor(), drain.rises(), drain.falls()),
+        (FLOOR + 1, rises, 1)
+    );
+}
+
+#[test]
+fn a_reset_lowers_a_told_ask() {
+    let mut drain = raised();
+    frame(&mut drain, 1000, FLOOR + 4);
+    assert_eq!(drain.signal(), Some(Ask::Drain));
+    drain.reset();
+    assert_eq!(drain.signal(), Some(Ask::Nothing));
+    assert_eq!(drain.round_state(), (Ask::Nothing, 0, 0));
+}
+
+/// Seconds a composited start may hold the floor up once frames come at
+/// Core Animation's own: a fall's span for each refresh frames show below
+/// it, a probe's wait for the last, and a refresh's slack each.
+const HEAL_MOST: f64 = 3.1;
+
+/// The owner's run 20261221-123129, start-up, with no window signal: the
+/// window composited while not active, every frame about three refreshes
+/// late whatever was dropped, so drains in pairs bring no frame nearer;
+/// then active, Core Animation's own and the spare queued, a stall every
+/// 1.5 s. Prints how long the floor takes to come back.
+#[test]
+fn a_composited_start_heals_without_a_window_signal() {
+    let mut drain = spare();
+    for k in 0..6 {
+        let late = drain.floor() + SPARE + 2;
+        round(&mut drain, k * 100, late, false);
+    }
+    let poisoned = drain.floor();
+    let mut healed = None;
+    let mut drained = 0;
+    for k in 0..10 {
+        let at = 600 + k * 150;
+        for j in 0..140 {
+            frame(&mut drain, at + j, FLOOR + SPARE);
+            if healed.is_none() && drain.floor() == FLOOR {
+                healed = Some(f64::from(k * 150 + j) * REFRESH);
+            }
+        }
+        drained += round(&mut drain, at + 140, FLOOR + SPARE + 1, true);
+    }
+    eprintln!(
+        "floor {poisoned} after the start, back to {FLOOR} after {healed:?} s; {drained} of 10 stalls drained"
+    );
+    assert!(poisoned > FLOOR + 1, "the start raised the floor");
+    assert!(
+        healed.is_some_and(|s| s <= HEAL_MOST),
+        "back within {HEAL_MOST} s: {healed:?}"
+    );
+    assert_eq!(drain.floor(), FLOOR);
 }

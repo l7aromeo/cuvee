@@ -23,6 +23,7 @@ use super::meter::{Decision, Meter, What};
 use super::ring::{MOST_SLOTS, SYNCED_WAIT, full_wait};
 use super::sleep::Sleep;
 use super::{copy_start, refresh_or_default};
+use std::collections::VecDeque;
 
 /// Scheduled frames in a row shown with presentedTime 0 after which the
 /// window counts as covered: a whole ring at 8x ([`MOST_SLOTS`]), so a few
@@ -32,6 +33,9 @@ pub const HIDDEN_AFTER: u32 = MOST_SLOTS as u32;
 /// counts as minimized (Core Animation reports none): twice the most a
 /// steady run has in flight, a full ring at 8x plus the layer's drawables.
 pub const SILENT_MOST: usize = 2 * MOST_SLOTS;
+/// Placed frames remembered with their content slots until shown: as many
+/// as can be in flight, a full ring at 8x and Core Animation's queue.
+const MOST_PLACED: usize = 2 * MOST_SLOTS;
 /// The environment variable that picks the [`Mode`] until the app's
 /// setting comes: `paced` or `uncapped`, paced when absent.
 pub const PACING_ENV: &str = "CUVEE_MFG_PACING";
@@ -90,6 +94,15 @@ pub struct Pacer {
     /// Presents since the last report of a shown frame.
     silent: usize,
     drain: Drain,
+    /// The frames placed and not yet shown, oldest first: the slot each
+    /// was placed at and its content slot, the one its content time and
+    /// the delay give it, which the drain counts lateness from.
+    placed: VecDeque<(f64, f64)>,
+    /// The content slot of the frame before the drained batch under way.
+    drained_from: Option<f64>,
+    /// The drained batch's own empty slot is still to be found among its
+    /// frames, so as not to count it as the schedule's.
+    drain_slot: bool,
 }
 
 impl Pacer {
@@ -166,6 +179,9 @@ impl Pacer {
     /// them (None: not known).
     pub fn batch(&mut self, start: u64, generated: Option<u32>) {
         if generated.is_none() {
+            // Frame generation stopped (Streamline stops evaluating while
+            // the window is not active): start over from Core Animation's
+            // own refresh.
             self.drain.reset();
         } else {
             self.drain.batch();
@@ -200,9 +216,46 @@ impl Pacer {
         self.drain.cancelled();
     }
 
-    /// A scheduled frame for `slot` reached the screen at `presented`.
+    /// A scheduled frame for `slot` reached the screen at `presented`: the
+    /// drain reads it from its content slot.
     pub fn reached(&mut self, slot: f64, presented: f64) {
-        self.drain.reached(slot, presented, self.meter.refresh());
+        let content = match self
+            .placed
+            .iter()
+            .position(|&(at, _)| at.to_bits() == slot.to_bits())
+        {
+            Some(i) => {
+                let content = self.placed[i].1;
+                // Frames placed before it and not reported are never shown.
+                self.placed.drain(..=i);
+                content
+            }
+            None => slot,
+        };
+        self.drain.reached(content, presented, self.meter.refresh());
+    }
+
+    /// The content slot of the frame placed at `at`, the latest such; `at`
+    /// itself when none is remembered.
+    fn content_slot(&self, at: f64) -> f64 {
+        self.placed
+            .iter()
+            .rev()
+            .find(|&&(placed, _)| placed.to_bits() == at.to_bits())
+            .map_or(at, |&(_, content)| content)
+    }
+
+    /// The latest frame placed: its slot and its content slot.
+    pub fn placed_last(&self) -> Option<(f64, f64)> {
+        self.placed.back().copied()
+    }
+
+    /// Remembers a frame placed at `at` with content slot `content`.
+    fn place(&mut self, at: f64, content: f64) {
+        if self.placed.len() == MOST_PLACED {
+            self.placed.pop_front();
+        }
+        self.placed.push_back((at, content));
     }
 
     pub fn drain(&self) -> &Drain {
@@ -247,7 +300,11 @@ impl Pacer {
     /// last scheduled frame is when it goes at once.
     fn note_extra(&mut self, decision: Decision) {
         if self.meter.refilled() && !decision.real && decision.index == decision.generated {
-            self.drain.added(self.meter.last().unwrap_or(f64::MIN));
+            let at = self
+                .meter
+                .last()
+                .map_or(f64::MIN, |at| self.content_slot(at));
+            self.drain.added(at);
         }
     }
 
@@ -257,10 +314,14 @@ impl Pacer {
         if self.passes() {
             let mut decision = self.meter.pass();
             if decision.what == What::Dropped {
-                self.drain.dropped(self.meter.last());
+                self.drain
+                    .dropped(self.meter.last().map(|at| self.content_slot(at)));
                 return (Fate::Drop, decision);
             }
             decision.what = self.meter.behind_scheduled(now);
+            if let What::PresentAt(at) = decision.what {
+                self.place(at, at);
+            }
             self.note_extra(decision);
             let fate = match decision.what {
                 What::PassThrough => Fate::CopyNow,
@@ -272,20 +333,36 @@ impl Pacer {
             };
             return (fate, decision);
         }
-        let before = self.meter.last();
+        let before = self.meter.last().map(|at| self.content_slot(at));
         let decision = self.meter.present(now);
-        // Slots left empty before this frame: a drained batch's first
-        // frame skips one, the drain's; any other is the schedule's own.
+        if let What::PresentAt(at) = decision.what {
+            // The meter pushed the frame this far past its content slot.
+            self.place(at, at - self.meter.pushed());
+        }
+        // Content slots left empty before this frame: a drained batch
+        // leaves one among its frames, the drain's, between the frame
+        // before it and its real frame; any other is the schedule's own.
         if let (What::PresentAt(at), Some(before)) = (decision.what, before) {
             let refresh = self.meter.refresh();
-            let skipped = ((at - before) / refresh).round() - 1.0;
-            let drains = self.meter.drained() && decision.index == 1 && !decision.real;
-            if drains {
-                self.drain.hole(before, at);
+            let content = self.content_slot(at);
+            let drained = self.meter.drained() && !decision.real;
+            if drained && decision.index == 1 {
+                self.drained_from = Some(before);
+                self.drain_slot = true;
             }
-            let own = skipped - f64::from(u8::from(drains));
+            let mut own = ((content - before) / refresh).round() - 1.0;
+            if self.drain_slot && own >= 1.0 {
+                own -= 1.0;
+                self.drain_slot = false;
+            }
+            if decision.real {
+                if let Some(from) = self.drained_from.take() {
+                    self.drain.hole(from, content);
+                }
+                self.drain_slot = false;
+            }
             if own >= 1.0 {
-                self.drain.gap(at, own as u32);
+                self.drain.gap(content, own as u32);
             }
         }
         if matches!(decision.what, What::PresentAt(_)) {
@@ -296,7 +373,8 @@ impl Pacer {
                 .pushed(self.meter.pushed() - self.meter.refresh());
         }
         if decision.what == What::Dropped {
-            self.drain.dropped(self.meter.last());
+            self.drain
+                .dropped(self.meter.last().map(|at| self.content_slot(at)));
         }
         self.note_extra(decision);
         let ahead = self.ahead();

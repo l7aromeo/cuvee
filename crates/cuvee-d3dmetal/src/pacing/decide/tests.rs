@@ -1052,6 +1052,10 @@ struct Queued {
     floor: u32,
     /// The meter's steady delay L at each counted real frame, in seconds.
     l: Vec<f64>,
+    /// When each counted repeat was shown, in seconds from the start.
+    repeat_at: Vec<f64>,
+    /// Seconds the drain's next probe waits, at the end.
+    probe_wait: f64,
 }
 
 impl Queued {
@@ -1079,13 +1083,32 @@ fn queued(
     drain: Option<(Depth, Spacing)>,
     miss_every: u64,
 ) -> Queued {
-    queued_as(stall, every, told_late, drain, miss_every, false)
+    queued_game(stall, every, told_late, drain, miss_every, KEEPS_PACE)
 }
 
-/// [`queued`], with a game that `sleeps`: one that makes its frames faster
-/// than the display shows them and is held in Reflex's `Sleep` before
-/// each, as Streamline's games are, where [`queued`]'s keeps 36 a second
-/// by itself.
+/// How [`queued_game`]'s game makes its frames.
+#[derive(Clone, Copy)]
+struct Game {
+    /// Its first frames made at once, as by a game held only at its
+    /// presents: it then runs that far ahead of the display, and the
+    /// schedule places its frames behind their content.
+    ahead: u64,
+    /// Real frames in the run.
+    frames: u64,
+    /// Whether it makes its frames faster than the display shows them and
+    /// is held in Reflex's `Sleep` before each, as Streamline's games are;
+    /// else it keeps 36 a second by itself.
+    sleeps: bool,
+}
+
+/// [`queued`]'s game: 36 a second by itself, none ahead.
+const KEEPS_PACE: Game = Game {
+    ahead: 0,
+    frames: QUEUED_FRAMES,
+    sleeps: false,
+};
+
+/// [`queued`], with a game that `sleeps`.
 fn queued_as(
     stall: usize,
     every: usize,
@@ -1093,6 +1116,41 @@ fn queued_as(
     drain: Option<(Depth, Spacing)>,
     miss_every: u64,
     sleeps: bool,
+) -> Queued {
+    let game = Game {
+        sleeps,
+        ..KEEPS_PACE
+    };
+    queued_game(stall, every, told_late, drain, miss_every, game)
+}
+
+/// [`queued`] for `frames` real frames, with the game's first `ahead` made
+/// at once.
+fn queued_ahead(
+    stall: usize,
+    every: usize,
+    told_late: usize,
+    drain: Option<(Depth, Spacing)>,
+    miss_every: u64,
+    ahead: u64,
+    frames: u64,
+) -> Queued {
+    let game = Game {
+        ahead,
+        frames,
+        ..KEEPS_PACE
+    };
+    queued_game(stall, every, told_late, drain, miss_every, game)
+}
+
+/// [`queued`], its game as `game` says.
+fn queued_game(
+    stall: usize,
+    every: usize,
+    told_late: usize,
+    drain: Option<(Depth, Spacing)>,
+    miss_every: u64,
+    game: Game,
 ) -> Queued {
     let hz = 144.0;
     let refresh = 1.0 / hz;
@@ -1120,15 +1178,15 @@ fn queued_as(
     let mut now: f64 = 1.0;
     // The game's own late frames so far, a refresh each.
     let mut missed = 0.0;
-    for frame in 0..QUEUED_FRAMES {
+    for frame in 0..game.frames {
         let misses = miss_every > 0 && frame % miss_every == miss_every - 1;
-        if sleeps {
+        if game.sleeps {
             now = p.wake_at(now) + if misses { refresh } else { 0.0 };
         } else {
             if misses {
                 missed += refresh;
             }
-            now = now.max(1.0 + frame as f64 / 36.0 + missed);
+            now = now.max(1.0 + frame.saturating_sub(game.ahead) as f64 / 36.0 + missed);
         }
         if frame >= SETTLED {
             r.l.push(p.meter().delay());
@@ -1204,6 +1262,7 @@ fn queued_as(
                     .is_some_and(|&last| seen - last > 1.5 * refresh)
                 {
                     r.repeats += 1;
+                    r.repeat_at.push(seen - 1.0);
                 }
                 r.delay.push(seen - now);
                 let off = ((seen - slot) / refresh).round().max(0.0) as usize;
@@ -1221,6 +1280,7 @@ fn queued_as(
     r.drains = p.drain().drains();
     r.refills = p.drain().refills();
     r.floor = p.drain().floor();
+    r.probe_wait = p.drain().probe_wait();
     r
 }
 
@@ -1278,16 +1338,74 @@ fn after_each_stall_the_drain_brings_frames_back_to_core_animations_refresh() {
     assert_eq!(drained.floor, crate::pacing::drain::FLOOR);
 }
 
+/// Real frames in two minutes at 36 a second.
+const TWO_MINUTES: u64 = 120 * 36;
+/// Repeats the probes may add in the first minute, where Core Animation
+/// truly reports a refresh later: the rise that learns it and the failed
+/// probes after waits of 1, 2, 4, 8 and 16 s, [`MISSES`] each.
+const FIRST_MINUTE_PROBES: u32 = 6;
+/// Failed probes a minute once the wait is at its most, 32 s.
+const LATER_MINUTE_PROBES: u32 = 2;
+
+/// Repeats shown in the minute from `from` seconds.
+fn in_minute(r: &Queued, from: f64) -> usize {
+    r.repeat_at
+        .iter()
+        .filter(|&&t| t >= from && t < from + 60.0)
+        .count()
+}
+
 #[test]
-fn where_core_animation_reports_later_the_drain_learns_it_within_two_repeats() {
-    let plain = queued(STALL, STALL_EVERY, 1, None, 0);
-    let drained = queued(STALL, STALL_EVERY, 1, FULL, 0);
-    assert_eq!(drained.floor, crate::pacing::drain::FLOOR + 1);
+fn where_core_animation_reports_later_the_probes_cost_a_bounded_few_repeats() {
+    let plain = queued_ahead(STALL, STALL_EVERY, 1, None, 0, 0, TWO_MINUTES);
+    let drained = queued_ahead(STALL, STALL_EVERY, 1, FULL, 0, 0, TWO_MINUTES);
+    let extra = |from: f64| in_minute(&drained, from).saturating_sub(in_minute(&plain, from));
+    let misses = crate::pacing::drain::MISSES as usize;
+    eprintln!(
+        "repeats a minute: plain {} then {}, drained {} then {}; wait {} s",
+        in_minute(&plain, 0.0),
+        in_minute(&plain, 60.0),
+        in_minute(&drained, 0.0),
+        in_minute(&drained, 60.0),
+        drained.probe_wait
+    );
     assert!(
-        drained.repeats <= plain.repeats + crate::pacing::drain::MISSES as usize,
+        extra(0.0) <= FIRST_MINUTE_PROBES as usize * misses,
+        "{}",
+        extra(0.0)
+    );
+    assert!(
+        extra(60.0) <= LATER_MINUTE_PROBES as usize * misses,
+        "{}",
+        extra(60.0)
+    );
+    assert_eq!(drained.probe_wait, crate::pacing::drain::PROBE_MOST_WAIT);
+    assert!(drained.drains > 0);
+}
+
+/// Real frames the game makes at once at the start of
+/// [`a_schedule_behind_its_content_is_drained_and_the_floor_stays`]: two
+/// batches ahead of the display, as in the owner's run 20261221-123129.
+const GAME_AHEAD: u64 = 2;
+
+/// The owner's run 20261221-123129, steady part: the schedule placed frames
+/// behind their content, so a drained batch's frames took the slots in a
+/// row and the drop shortened that backlog, every frame after it a refresh
+/// nearer its content but none nearer its placed slot. Read from the
+/// placed slot, each drain looked like a repeat and the floor rose to its
+/// most; read from the content slot, each is a drain that worked.
+#[test]
+fn a_schedule_behind_its_content_is_drained_and_the_floor_stays() {
+    let plain = queued_ahead(STALL, STALL_EVERY, 0, None, 0, GAME_AHEAD, QUEUED_FRAMES);
+    let drained = queued_ahead(STALL, STALL_EVERY, 0, SPARE, 0, GAME_AHEAD, QUEUED_FRAMES);
+    assert_eq!(drained.floor, crate::pacing::drain::FLOOR, "{drained:?}");
+    assert!(drained.drains > 0, "{drained:?}");
+    // Present to screen shorter than with no drain.
+    assert!(
+        drained.delay_at(0.5) < plain.delay_at(0.5),
         "{} vs {}",
-        drained.repeats,
-        plain.repeats
+        drained.delay_at(0.5),
+        plain.delay_at(0.5)
     );
 }
 
