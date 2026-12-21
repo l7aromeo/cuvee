@@ -49,7 +49,7 @@ use cuvee_d3dmetal::pacing::decide::{Mode, PACING_ENV};
 use cuvee_d3dmetal::pacing::drain::{Ask, DRAIN_ENV, Depth, SPACING_ENV, Spacing};
 use cuvee_d3dmetal::pacing::handoff::{Batch, Handoff};
 use cuvee_d3dmetal::pacing::layers::{Drawn, Turn};
-use cuvee_d3dmetal::pacing::meter::Decision;
+use cuvee_d3dmetal::pacing::meter::{self, Decision};
 use cuvee_d3dmetal::pacing::presenter::{self, RING_WAKE_EARLY, SHORT_SLEEP, Wake};
 use cuvee_d3dmetal::pacing::reflex::batch_start;
 use cuvee_d3dmetal::pacing::ring::{Need, Refused, Ring, Use, Why};
@@ -509,17 +509,24 @@ pub(crate) fn record_start(frame: u64) {
     reflex::record_start(frame);
 }
 
-/// What to do with the batch just begun: drained (its generated frames
-/// retimed and its last not shown), refilled (retimed for one more, which
-/// pacing presents), or neither. Called at its first encode, on D3DMetal's
-/// thread, for a batch Cuvee's generator makes; a drain or refill once for
-/// each time a pacer asked. A refill needs a ring slot free for its extra
-/// frame; without one, the pacer asks again.
-pub(crate) fn asked() -> Ask {
+/// What to do with the batch just begun, of `generated` frames before its
+/// real frame: drained (its generated frames retimed and its last not
+/// shown), refilled (retimed for one more, which pacing presents), or
+/// neither. Called at its first encode, on D3DMetal's thread, for a batch
+/// Cuvee's generator makes; a drain or refill once for each time a pacer
+/// asked. A batch too short to drain is told to the pacer as drained, and
+/// the meter refuses it, so the pacer asks the next; the generator makes
+/// it as it comes. A refill needs a ring slot free for its extra frame;
+/// without one, the pacer asks again.
+pub(crate) fn asked(generated: u32) -> Ask {
     if !ON.load(Ordering::Relaxed) {
         return Ask::Nothing;
     }
     match ask_of(ASK.swap(0, Ordering::Relaxed)) {
+        Ask::Drain if !meter::drainable(generated) => {
+            BATCHES.push(Batch::Drained);
+            Ask::Nothing
+        }
         Ask::Drain if BATCHES.push(Batch::Drained) => Ask::Drain,
         Ask::Refill if keep_extra() => {
             if BATCHES.push(Batch::Refilled) {
@@ -1322,6 +1329,11 @@ pub(crate) mod testing {
     /// scheduled for the refresh at `slot`, as its presented handler tells.
     pub(crate) fn shown(key: usize, at: f64, slot: f64) {
         super::shown(key, at, Some(slot), None);
+    }
+
+    /// Takes `refresh`, in seconds, as the window's screen's.
+    pub(crate) fn screen(refresh: f64) {
+        super::screen::set(refresh);
     }
 
     /// How many layers pacing keeps.

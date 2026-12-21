@@ -227,7 +227,11 @@ unsafe extern "C-unwind" fn encode(
                     route(call.count, Some(1), Ask::Nothing),
                     Route::Cuvee { .. }
                 );
-            set_asked(if cuvee { pacing::asked() } else { Ask::Nothing });
+            set_asked(if cuvee {
+                pacing::asked(generated)
+            } else {
+                Ask::Nothing
+            });
         } else if continues(call.count, call.index) {
             pacing::encoded();
         } else {

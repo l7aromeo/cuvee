@@ -376,8 +376,7 @@ impl Meter {
 
     /// The latest batch reported is drained, refilled, or neither after
     /// all ([`Ask::Nothing`]: the generator could not retime it); whether
-    /// it is now as asked. Only a batch with two or more generated frames
-    /// is drained (with one, its real frame alone would be left), and only
+    /// it is now as asked. Only a [`drainable`] batch is drained, and only
     /// one whose last generated frame is still to be presented is drained
     /// or refilled. A refilled batch counts the extra frame as one more
     /// generated frame; called off, it counts it no longer.
@@ -394,7 +393,7 @@ impl Meter {
         let original = *count - u32::from(*now == Ask::Refill);
         let able = match ask {
             Ask::Nothing => true,
-            Ask::Drain => original >= 2 && seen < original,
+            Ask::Drain => drainable(original) && seen < original,
             Ask::Refill => original >= 1 && seen < original,
         };
         // A batch is asked once: a second ask leaves it as it is.
@@ -754,4 +753,15 @@ impl Meter {
         }
         self.delay = self.needs.iter().copied().fold(f64::MIN, f64::max);
     }
+}
+
+/// The fewest generated frames a drained batch has: with one, its real
+/// frame alone would be left.
+pub const DRAINED_LEAST: u32 = 2;
+
+/// Whether a batch of `generated` frames before its real frame can be
+/// drained. The generator asks it before it retimes a batch, so it never
+/// drains one the meter places as it comes.
+pub fn drainable(generated: u32) -> bool {
+    generated >= DRAINED_LEAST
 }

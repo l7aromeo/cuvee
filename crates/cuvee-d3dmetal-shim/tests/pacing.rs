@@ -1194,6 +1194,39 @@ fn batches_go_to_the_layer_drawn_on_alone() {
     );
 }
 
+/// Generated frames of a 4x batch: enough to drain.
+const FOUR_X: u32 = 3;
+/// Generated frames of a 2x batch: drained, only its real frame is left.
+const TWO_X: u32 = 1;
+
+/// A fixed display's refresh, in seconds: 144 Hz.
+const REFRESH: f64 = 1.0 / 144.0;
+
+/// A time on pacing's clock, in seconds, later than any slot the test's own
+/// presents are placed at.
+const LONG_AFTER: f64 = 1e9;
+
+/// A drain asked of a batch too short for it retimes nothing, and the
+/// pacer is told, so it asks the batch after.
+#[test]
+fn a_batch_too_short_to_drain_is_not_retimed_and_the_next_is_asked() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    start(None);
+    // The drain reads lateness in refreshes, so it needs the screen's.
+    pacing::testing::screen(REFRESH);
+    let layer = layer(&device);
+    draw(&layer, &queue);
+    // A frame shown a second after its refresh: deeper than any floor.
+    pacing::testing::shown(key(&layer), LONG_AFTER + 1.0, LONG_AFTER);
+    pacing::batch(pacing::started(), TWO_X);
+    assert_eq!(pacing::asked(TWO_X), Ask::Nothing, "too short to drain");
+    draw(&layer, &queue);
+    pacing::batch(pacing::started(), FOUR_X);
+    assert_eq!(pacing::asked(FOUR_X), Ask::Drain, "the next is asked");
+}
+
 /// What a layer's pacer asked of the next batch is asked no longer once
 /// another layer is drawn on: the batch is that layer's.
 #[test]
@@ -1206,10 +1239,14 @@ fn a_layer_left_asks_nothing_of_the_next_batch() {
     draw(&first, &queue);
     pacing::testing::ask(Ask::Drain);
     draw(&first, &queue);
-    assert_eq!(pacing::asked(), Ask::Drain, "the same layer's ask stands");
+    assert_eq!(
+        pacing::asked(FOUR_X),
+        Ask::Drain,
+        "the same layer's ask stands"
+    );
     pacing::testing::ask(Ask::Drain);
     draw(&second, &queue);
-    assert_eq!(pacing::asked(), Ask::Nothing);
+    assert_eq!(pacing::asked(FOUR_X), Ask::Nothing);
 }
 
 /// How long a layer let go may take to be forgotten, in seconds: its last

@@ -1397,3 +1397,12 @@ fn only_a_refilled_batch_loses_an_extra_frame() {
     assert!(drained.drained(), "a drained batch stays drained");
     assert_eq!(batch_3(&mut drained)[2].what, What::Dropped);
 }
+
+#[test]
+fn a_batch_is_drainable_from_two_generated_frames() {
+    assert_eq!(
+        [0, 1, 2, 3].map(drainable),
+        [false, false, true, true],
+        "with one generated frame only its real frame would be left"
+    );
+}

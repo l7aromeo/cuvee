@@ -43,6 +43,17 @@ pub(super) fn refresh() -> Option<f64> {
     (refresh > 0.0).then_some(refresh)
 }
 
+/// Takes `refresh`, in seconds, as the window's screen's, as a look does:
+/// a test's layer is in no window.
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "for tests/pacing.rs, which builds pacing on its own; the library's tests do not call it"
+)]
+pub(super) fn set(refresh: f64) {
+    REFRESH.store(refresh.to_bits(), Ordering::Relaxed);
+}
+
 /// Whether the window's screen varies its refresh (VRR); false while the
 /// screen is not known.
 pub(super) fn varies() -> bool {
