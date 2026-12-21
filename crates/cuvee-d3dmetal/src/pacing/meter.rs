@@ -264,6 +264,13 @@ impl Meter {
         self.generated
     }
 
+    /// The current batch's generated frames that take a refresh each: a
+    /// refilled batch's extra frame, which shares one, is left out.
+    pub fn own_generated(&self) -> u32 {
+        self.generated
+            .saturating_sub(u32::from(self.ask == Ask::Refill))
+    }
+
     /// The current batch's real frame's content time, when known: where
     /// its delay to the display is measured from.
     pub fn current(&self) -> Option<f64> {

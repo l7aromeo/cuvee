@@ -877,6 +877,23 @@ fn while_held_the_games_sleep_waits_a_batch_span_after_its_last_frame() {
     assert!((next - (t + 3.0 / 144.0)).abs() < 1e-12, "{next}");
 }
 
+/// A refill's extra frame shares a refresh with the frame before it. Were
+/// the game held a refresh longer for it, its next frame would come a
+/// refresh late, leave a slot empty and use up the spare the refill had
+/// just queued, and every refill would ask for the next.
+#[test]
+fn a_refilled_batch_holds_the_game_for_its_own_frames_alone() {
+    let (mut p, t) = pacing_3x();
+    p.content(9, t + 1.0 / 48.0);
+    report(&mut p, 9, Some(2));
+    assert!(p.asked(Ask::Refill));
+    assert!(p.meter().refilled());
+    assert_eq!(p.meter().generated(), 3, "the extra frame is counted");
+    p.wake_at(t);
+    let next = p.wake_at(t);
+    assert!((next - (t + 3.0 / 144.0)).abs() < 1e-12, "{next}");
+}
+
 #[test]
 fn a_reflex_cap_below_the_refresh_lengthens_the_sleep() {
     let (mut p, t) = pacing_3x();
@@ -1062,6 +1079,21 @@ fn queued(
     drain: Option<(Depth, Spacing)>,
     miss_every: u64,
 ) -> Queued {
+    queued_as(stall, every, told_late, drain, miss_every, false)
+}
+
+/// [`queued`], with a game that `sleeps`: one that makes its frames faster
+/// than the display shows them and is held in Reflex's `Sleep` before
+/// each, as Streamline's games are, where [`queued`]'s keeps 36 a second
+/// by itself.
+fn queued_as(
+    stall: usize,
+    every: usize,
+    told_late: usize,
+    drain: Option<(Depth, Spacing)>,
+    miss_every: u64,
+    sleeps: bool,
+) -> Queued {
     let hz = 144.0;
     let refresh = 1.0 / hz;
     let index = |t: f64| ((t - 1.0) / refresh - 1e-9).ceil().max(0.0) as usize;
@@ -1089,10 +1121,15 @@ fn queued(
     // The game's own late frames so far, a refresh each.
     let mut missed = 0.0;
     for frame in 0..QUEUED_FRAMES {
-        if miss_every > 0 && frame % miss_every == miss_every - 1 {
-            missed += refresh;
+        let misses = miss_every > 0 && frame % miss_every == miss_every - 1;
+        if sleeps {
+            now = p.wake_at(now) + if misses { refresh } else { 0.0 };
+        } else {
+            if misses {
+                missed += refresh;
+            }
+            now = now.max(1.0 + frame as f64 / 36.0 + missed);
         }
-        now = now.max(1.0 + frame as f64 / 36.0 + missed);
         if frame >= SETTLED {
             r.l.push(p.meter().delay());
         }
@@ -1389,6 +1426,25 @@ fn spaced_drains_add_no_repeats_either() {
     assert_eq!(spaced.repeats, plain.repeats);
     let refresh = 1.0 / 144.0;
     assert!(spaced.delay_at(0.5) + 2.0 * refresh < plain.delay_at(0.5));
+}
+
+/// A game held in `Sleep` is refilled no more often than one that keeps
+/// 36 a second by itself: a refill's extra frame adds nothing to the hold,
+/// so no refill leaves the empty slot that asks for the next.
+#[test]
+fn a_game_held_in_sleep_is_refilled_no_more_than_one_that_keeps_the_pace() {
+    for miss_every in [0, MISS_EVERY] {
+        let paces = queued(STALL, STALL_EVERY, 0, SPARE, miss_every);
+        let held = queued_as(STALL, STALL_EVERY, 0, SPARE, miss_every, true);
+        assert!(paces.refills > 0, "{paces:?}");
+        assert!(
+            held.refills <= paces.refills,
+            "misses every {miss_every}: {} refills held, {} keeping the pace",
+            held.refills,
+            paces.refills
+        );
+        assert_eq!(held.repeats, paces.repeats);
+    }
 }
 
 /// The game misses a refresh every 40 real frames: the schedule's own

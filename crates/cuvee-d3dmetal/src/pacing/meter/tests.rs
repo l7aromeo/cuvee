@@ -1372,6 +1372,20 @@ fn an_extra_frame_lost_before_it_was_encoded_leaves_the_batchs_own_frames() {
 }
 
 #[test]
+fn a_batchs_own_frames_leave_a_refills_extra_frame_out() {
+    let mut m = after_a_4x_batch();
+    assert_eq!((m.generated(), m.own_generated()), (3, 3));
+    let mut drained = m.clone();
+    assert!(drained.ask(Ask::Drain));
+    assert_eq!((drained.generated(), drained.own_generated()), (3, 3));
+    assert!(m.ask(Ask::Refill));
+    assert_eq!((m.generated(), m.own_generated()), (4, 3));
+    // Called off, the batch is as it came.
+    assert!(!m.ask(Ask::Nothing));
+    assert_eq!((m.generated(), m.own_generated()), (3, 3));
+}
+
+#[test]
 fn only_a_refilled_batch_loses_an_extra_frame() {
     let mut plain = after_a_4x_batch();
     let mut m = plain.clone();

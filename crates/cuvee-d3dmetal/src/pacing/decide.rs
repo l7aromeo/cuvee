@@ -379,11 +379,13 @@ impl Pacer {
     /// may begin: while it is held, a batch span on screen (N frames at
     /// the pace) after its last one began, so each frame of every batch
     /// gets a refresh of its own; at once otherwise (uncapped, a hidden
-    /// window, no steady batches).
+    /// window, no steady batches). A refilled batch's extra frame shares
+    /// a refresh and adds none to the span: held a refresh longer, the
+    /// game would leave the slot empty that uses the refill's spare up.
     pub fn wake_at(&mut self, now: f64) -> f64 {
         let span = self
             .holds()
-            .then(|| f64::from(self.meter.generated() + 1) * self.meter.pace());
+            .then(|| f64::from(self.meter.own_generated() + 1) * self.meter.pace());
         self.sleep.wake(now, span, self.meter.refresh())
     }
 
