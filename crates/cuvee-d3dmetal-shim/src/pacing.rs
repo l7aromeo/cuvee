@@ -515,6 +515,17 @@ fn take_extra() -> Option<Retained<Drawable>> {
     extra.as_mut().filter(|e| e.copied)?.drawable.take()
 }
 
+/// The frame generator encoded into `buffer`, one of D3DMetal's Metal 4
+/// command buffers: its commit says when it fails on the GPU, with pacing
+/// on or off. The commits are wrapped here too, before the buffer is
+/// committed, so this needs no drawable of pacing's. Called with no lock of
+/// Cuvee's held: wrapping makes a Metal device, which takes Metal's own
+/// locks.
+pub(crate) fn watch_commit(buffer: &ProtocolObject<dyn objc2_metal::MTL4CommandBuffer>) {
+    commits::ready();
+    commits::watch(std::ptr::from_ref(buffer).cast());
+}
+
 /// The latest batch had another generated frame encoded: called at each
 /// later interpolator encode of a batch, on D3DMetal's thread.
 pub(crate) fn encoded() {
@@ -1073,6 +1084,11 @@ pub(crate) mod testing {
     /// How many Metal devices the commits' wrapping has made.
     pub(crate) fn devices_made() -> usize {
         super::commits::devices_made()
+    }
+
+    /// Whether a buffer the generator encoded into awaits its commit.
+    pub(crate) fn watching() -> bool {
+        super::commits::watching()
     }
 
     /// The game set Reflex's low latency mode.

@@ -243,6 +243,9 @@ unsafe extern "C-unwind" fn encode(
         }
         _ => Answer::Forward,
     };
+    if answer == Answer::Generated {
+        pacing::watch_commit(command_buffer);
+    }
     let asked = call.map_or(Ask::Nothing, |call| call.ask);
     // A refilled batch's last index copies its extra frame too; when it
     // could not, the refill is called off.

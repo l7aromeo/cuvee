@@ -9,11 +9,18 @@
 //! are no frame's work. The wrappers pass every commit straight on unless
 //! the game uses Reflex ([`timed`]): a handler costs Metal a few
 //! microseconds a commit, which only a game asking for Reflex pays.
+//!
+//! A Metal 4 command buffer the frame generator encoded into ([`watch`]) is
+//! also told when its commit fails on the GPU: Metal 4's buffers have no
+//! completed handler, so the commit's feedback is the only place its error
+//! comes. A frame that fails there is lost, and the game's next frames wait
+//! behind it; the log then says why.
 
 #[cfg(test)]
 mod tests;
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::mem::transmute;
 use std::ptr::NonNull;
 use std::sync::OnceLock;
@@ -23,12 +30,14 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
 use objc2::{msg_send, sel};
+use objc2_foundation::NSError;
 use objc2_metal::{
     MTL4CommitFeedback, MTL4CommitOptions, MTLCommandBuffer, MTLCommandQueue,
     MTLCreateSystemDefaultDevice, MTLDevice,
 };
 
 use cuvee_d3dmetal::pacing::gpu::{Commits, Frames, timed};
+use cuvee_d3dmetal::tally::Tally;
 
 use super::lock::Lock;
 use crate::log;
@@ -39,6 +48,65 @@ use crate::log;
 static TIMED: AtomicBool = AtomicBool::new(false);
 static LOW_LATENCY: AtomicBool = AtomicBool::new(false);
 static ASKED: AtomicBool = AtomicBool::new(false);
+
+/// The generator's buffers not yet committed, by address ([`watch`]).
+fn watched() -> &'static Lock<VecDeque<usize>> {
+    static WATCHED: OnceLock<Lock<VecDeque<usize>>> = OnceLock::new();
+    WATCHED.get_or_init(|| Lock::new(VecDeque::with_capacity(MOST_WATCHED)))
+}
+/// Whether any buffer is watched: a commit checks its buffers only then.
+static WATCHING: AtomicBool = AtomicBool::new(false);
+/// Buffers watched at most. D3DMetal keeps at most three frames in flight,
+/// each with one interpolator buffer; a buffer D3DMetal never commits
+/// leaves the list as later ones come.
+const MOST_WATCHED: usize = 8;
+static FAILED: Tally = Tally::new();
+
+/// The frame generator encoded into `buffer`, one of D3DMetal's Metal 4
+/// command buffers: its commit says if it fails on the GPU.
+pub(super) fn watch(buffer: *const AnyObject) {
+    let mut watched = watched().lock();
+    if watched.contains(&(buffer as usize)) {
+        return;
+    }
+    if watched.len() == MOST_WATCHED {
+        watched.pop_front();
+    }
+    watched.push_back(buffer as usize);
+    WATCHING.store(true, Ordering::Release);
+}
+
+/// Whether a commit of `buffers` holds a watched one; those are watched no
+/// more.
+fn committed_watched(buffers: &[*const AnyObject]) -> bool {
+    if !WATCHING.load(Ordering::Acquire) {
+        return false;
+    }
+    let mut watched = watched().lock();
+    let before = watched.len();
+    watched.retain(|w| !buffers.iter().any(|b| *b as usize == *w));
+    WATCHING.store(!watched.is_empty(), Ordering::Release);
+    watched.len() != before
+}
+
+/// Whether a commit gets a feedback handler: for its GPU times when the
+/// game uses Reflex (`timed`), and for its error when it holds a buffer the
+/// generator encoded into (`ours`), with Reflex or without.
+fn needs_feedback(timed: bool, ours: bool) -> bool {
+    timed || ours
+}
+
+/// What to say of a commit's `error`, from its feedback, when it failed.
+fn failure(error: Option<Retained<NSError>>) -> Option<String> {
+    error.map(|error| {
+        format!(
+            "pacing: a frame with generated frames failed on the GPU: {} {} ({})",
+            error.domain(),
+            error.code(),
+            error.localizedDescription()
+        )
+    })
+}
 
 /// The ring every wrapped commit takes a sequence from.
 static COMMITS: Commits = Commits::new();
@@ -137,14 +205,21 @@ static WRAPPED: OnceLock<()> = OnceLock::new();
 static DEVICES_MADE: AtomicUsize = AtomicUsize::new(0);
 
 /// Wraps the commits the first time it is called, and says what was
-/// wrapped. Called at pacing's first `nextDrawable`, before any of pacing's
-/// locks is taken, so no completion handler or wrapped commit can be waiting
-/// on one of them meanwhile. Never in the library's constructor: making a
+/// wrapped. Called at pacing's first `nextDrawable` and at the generator's
+/// first encode ([`watch`]), before any of Cuvee's locks is taken there
+/// (pacing's, the generator's), so no completion handler or wrapped commit
+/// can be waiting on one of them meanwhile. Never in the library's constructor: making a
 /// Metal device loads Metal's GPU plugin under NSBundle's lock, while dyld
 /// runs a constructor under its own lock, and another thread making a device
 /// takes the two the other way round, so the start would hang.
 pub(super) fn ready() {
     WRAPPED.get_or_init(|| log::say(format_args!("pacing: {}", install())));
+}
+
+/// Whether a watched buffer is still waiting for its commit.
+#[cfg(test)]
+pub(super) fn watching() -> bool {
+    WATCHING.load(Ordering::Acquire)
 }
 
 /// How many Metal devices [`install`] has made.
@@ -273,21 +348,34 @@ unsafe extern "C-unwind" fn commit_four(
         // `wrap_four`), called with the caller's arguments.
         unsafe { transmute::<Imp, CommitFour>(*original)(queue, selector, buffers, count, options) }
     };
-    if !timing() {
+    let ours = !buffers.is_null()
+        && committed_watched(
+            // SAFETY: Metal's method takes `count` buffers at `buffers`.
+            unsafe { std::slice::from_raw_parts(buffers, count) },
+        );
+    let timed = timing();
+    if !needs_feedback(timed, ours) {
         return call(options);
     }
-    let sequence = COMMITS.take();
+    let sequence = timed.then(|| COMMITS.take());
     let done = RcBlock::new(
         move |feedback: NonNull<ProtocolObject<dyn MTL4CommitFeedback>>| {
-            // SAFETY: Metal passes the commit's feedback, whose GPU times are
-            // CFTimeIntervals on the Mac's clock.
-            let (start, end): (f64, f64) = unsafe {
-                (
-                    msg_send![feedback.as_ref(), GPUStartTime],
-                    msg_send![feedback.as_ref(), GPUEndTime],
-                )
-            };
-            COMMITS.completed(sequence, start, end);
+            // SAFETY: Metal passes the commit's feedback, alive for the call.
+            let feedback = unsafe { feedback.as_ref() };
+            if ours && let Some(line) = failure(feedback.error()) {
+                log::count(&FAILED, format_args!("{line}"));
+            }
+            if let Some(sequence) = sequence {
+                // SAFETY: the feedback's GPU times are CFTimeIntervals on the
+                // Mac's clock.
+                let (start, end): (f64, f64) = unsafe {
+                    (
+                        msg_send![feedback, GPUStartTime],
+                        msg_send![feedback, GPUEndTime],
+                    )
+                };
+                COMMITS.completed(sequence, start, end);
+            }
         },
     );
     // The caller's options, or Cuvee's own for a commit without them. Metal

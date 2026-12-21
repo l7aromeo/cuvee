@@ -1091,3 +1091,54 @@ fn an_extra_frame_passes_over_a_slot_whose_copy_out_still_runs() {
         .collect();
     assert!(lost.is_empty(), "{lost:#?}");
 }
+
+/// A Metal 4 command buffer of `device`, begun and ended, as D3DMetal's
+/// interpolator buffer is when the generator has encoded into it.
+fn ended_four_buffer(
+    device: &ProtocolObject<dyn MTLDevice>,
+) -> Retained<ProtocolObject<dyn objc2_metal::MTL4CommandBuffer>> {
+    use objc2_metal::MTL4CommandBuffer;
+    let (Some(allocator), Some(buffer)) = (device.newCommandAllocator(), device.newCommandBuffer())
+    else {
+        panic!("no Metal 4 command buffer");
+    };
+    buffer.beginCommandBufferWithAllocator(&allocator);
+    buffer.endCommandBuffer();
+    buffer
+}
+
+/// With pacing never started and no Reflex, the generator's first encode
+/// wraps the commits, making the one device there, and its buffer's commit
+/// goes through the wrapper, which the error watch needs; later encodes
+/// make no device.
+#[test]
+fn the_generators_first_encode_wraps_the_commits_without_pacing_or_reflex() {
+    use objc2_metal::MTLSharedEvent;
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let first = ended_four_buffer(&device);
+    assert_eq!(pacing::testing::devices_made(), 0);
+    pacing::watch_commit(&first);
+    assert_eq!(pacing::testing::devices_made(), 1);
+    assert!(said_wrapped(), "{:#?}", log::lines());
+    let second = ended_four_buffer(&device);
+    pacing::watch_commit(&second);
+    assert_eq!(pacing::testing::devices_made(), 1, "wrapped again");
+    assert!(pacing::testing::watching());
+    let Some(done) = device.newSharedEvent() else {
+        panic!("no shared event");
+    };
+    let buffers = [
+        std::ptr::NonNull::from(&*first),
+        std::ptr::NonNull::from(&*second),
+    ];
+    // SAFETY: two ended command buffers, alive for the call.
+    unsafe { queue.commit_count(std::ptr::NonNull::from(&buffers).cast(), 2) };
+    queue.signalEvent_value(ProtocolObject::from_ref(&*done), 1);
+    assert!(done.waitUntilSignaledValue_timeoutMS(1, 5_000));
+    assert!(
+        !pacing::testing::watching(),
+        "the wrapper saw both buffers committed"
+    );
+}

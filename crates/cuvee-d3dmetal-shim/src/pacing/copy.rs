@@ -9,6 +9,9 @@
 //! have been measured to need ([`lead`]):
 //! each is timed from its drawable in hand to the GPU's end.
 
+#[cfg(test)]
+mod tests;
+
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,10 +22,11 @@ use cuvee_d3dmetal::pacing::ring::{Change, Shape, stale};
 use cuvee_d3dmetal::tally::Tally;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
+use objc2_foundation::NSError;
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLDevice,
-    MTLDrawable, MTLPixelFormat, MTLSharedEvent, MTLStorageMode, MTLTexture, MTLTextureDescriptor,
-    MTLTextureUsage,
+    MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLDevice, MTLDrawable, MTLPixelFormat, MTLSharedEvent, MTLStorageMode,
+    MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
@@ -49,6 +53,35 @@ static UNSIGNALED: Tally = Tally::new();
 static SLOW: Tally = Tally::new();
 /// Frames copied out after one D3DMetal presented later: never expected.
 static OVERTAKEN: Tally = Tally::new();
+static FAILED: Tally = Tally::new();
+
+/// Says when `buffer`, pacing's own copy-out or discard, fails on the GPU:
+/// its frame is then not shown, and its slot's event is not signalled.
+fn watch(buffer: &ProtocolObject<dyn MTLCommandBuffer>) {
+    let failed = RcBlock::new(|done: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+        // SAFETY: Metal passes the command buffer that completed.
+        let done = unsafe { done.as_ref() };
+        if let Some(line) = failure(done.status(), done.error()) {
+            log::count(&FAILED, format_args!("{line}"));
+        }
+    });
+    // SAFETY: the handler takes the completed command buffer, as Metal
+    // calls it; the block is copied by the method.
+    unsafe { buffer.addCompletedHandler(RcBlock::as_ptr(&failed)) };
+}
+
+/// What to say of a completed copy-out, with its `error`, when its
+/// `status` says it failed.
+fn failure(status: MTLCommandBufferStatus, error: Option<Retained<NSError>>) -> Option<String> {
+    if status != MTLCommandBufferStatus::Error {
+        return None;
+    }
+    let why = error.map_or_else(
+        || "no error given".to_owned(),
+        |e| format!("{} {} ({})", e.domain(), e.code(), e.localizedDescription()),
+    );
+    Some(format!("pacing: a copy-out failed on the GPU: {why}"))
+}
 
 /// The longest a copy-out's drawable may take to come before it is told:
 /// a copy-out has half a refresh to reach its vblank (3.5 ms at 144 Hz,
@@ -229,6 +262,7 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
     if events::tracing() {
         trace_buffer(&buffer, ring);
     }
+    watch(&buffer);
     super::commits::own(|| buffer.commit());
     COPIES.fetch_add(1, Ordering::Relaxed);
     super::release(frame);
@@ -270,6 +304,7 @@ pub(super) fn discard(frame: &Frame) {
             buffer.encodeWaitForEvent_value(event, frame.used.rendered());
         }
         buffer.encodeSignalEvent_value(event, frame.used.copied());
+        watch(&buffer);
         super::commits::own(|| buffer.commit());
     } else {
         // Without a command buffer the event is set from the CPU; the
