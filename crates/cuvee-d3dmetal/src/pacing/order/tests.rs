@@ -44,35 +44,3 @@ fn a_frame_never_numbered_is_in_order() {
     assert!(order.copied(a));
     assert!(order.copied(0));
 }
-
-/// A copy-out at `copy_at`.
-fn at(copy_at: f64) -> Fate {
-    Fate::CopyAt {
-        copy_at,
-        slot: copy_at + 0.01,
-    }
-}
-
-#[test]
-fn a_frame_waits_for_one_already_committed() {
-    assert!(waits_for(None, Fate::CopyNow));
-    assert!(waits_for(None, at(1.0)));
-}
-
-#[test]
-fn a_frame_copied_at_the_same_time_or_later_waits() {
-    assert!(waits_for(Some(1.0), at(1.0)));
-    assert!(waits_for(Some(1.0), at(1.01)));
-}
-
-#[test]
-fn a_frame_copied_before_the_one_it_follows_does_not_wait() {
-    assert!(!waits_for(Some(1.0), at(0.99)));
-    assert!(!waits_for(Some(1.0), Fate::CopyNow));
-}
-
-#[test]
-fn a_dropped_frame_waits_for_nothing() {
-    assert!(!waits_for(None, Fate::Drop));
-    assert!(!waits_for(Some(1.0), Fate::Drop));
-}

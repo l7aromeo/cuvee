@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cuvee_d3dmetal::pacing::Fate;
-use cuvee_d3dmetal::pacing::order::{Order, waits_for};
+use cuvee_d3dmetal::pacing::order::Order;
 use cuvee_d3dmetal::pacing::ring::{Shape, Use};
 use cuvee_d3dmetal::tally::Tally;
 use objc2::rc::Retained;
@@ -53,21 +53,6 @@ pub(super) struct Frame {
     /// nothing more. D3DMetal's thread, the presenter and Core Animation's
     /// all touch a frame, so these are atomic.
     pub(super) done: AtomicBool,
-    /// The frame this one must follow on screen ([`Follow`]), when it does.
-    after: Mutex<Option<Follow>>,
-}
-
-/// The frame a frame follows on screen: a refilled batch's extra frame is
-/// copied out at the same time as the frame before it, and two copy-outs
-/// committed in order can still finish out of order on the GPU, which Core
-/// Animation then shows. Its copy-out waits for `copied` on `event`, which
-/// that frame's copy-out or discard always signals.
-struct Follow {
-    event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
-    copied: u64,
-    /// When the presenter runs that frame's copy-out; None when it is
-    /// committed already.
-    copy_at: Option<f64>,
 }
 
 /// [`Frame::content`] when there is none: a NaN's bits.
@@ -98,49 +83,7 @@ impl Frame {
             content: AtomicU64::new(NO_CONTENT),
             held,
             done: AtomicBool::new(false),
-            after: Mutex::new(None),
         }
-    }
-
-    /// This frame is shown after `frame`, whose copy-out the presenter runs
-    /// at `copy_at` (None: committed already, or discarded).
-    pub(super) fn follow(&self, frame: &Frame, copy_at: Option<f64>) {
-        self.follow_event(frame.event.clone(), frame.used.copied(), copy_at);
-    }
-
-    /// This frame's copy-out waits for `copied` on `event`, which a
-    /// copy-out the presenter runs at `copy_at` signals.
-    pub(super) fn follow_event(
-        &self,
-        event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
-        copied: u64,
-        copy_at: Option<f64>,
-    ) {
-        if let Ok(mut after) = self.after.lock() {
-            *after = Some(Follow {
-                event,
-                copied,
-                copy_at,
-            });
-        }
-    }
-
-    /// Keeps the wait on the frame followed only where this frame's
-    /// copy-out, by `fate`, may wait for it ([`waits_for`]).
-    fn keep_follow(&self, fate: Fate) {
-        let Ok(mut after) = self.after.lock() else {
-            return;
-        };
-        if after.as_ref().is_some_and(|a| !waits_for(a.copy_at, fate)) {
-            *after = None;
-        }
-    }
-
-    /// The event and value this frame's copy-out waits for before its own,
-    /// when it follows another frame.
-    pub(super) fn after(&self) -> Option<(Retained<ProtocolObject<dyn MTLSharedEvent>>, u64)> {
-        let after = self.after.lock().ok()?;
-        after.as_ref().map(|a| (a.event.clone(), a.copied))
     }
 
     /// The real frame's content time, when this is one.
@@ -315,7 +258,6 @@ impl Drawable {
             return;
         };
         events::decided(ring, now, fate, decision);
-        frame.keep_follow(fate);
         match fate {
             Fate::CopyNow => copy::copy_out(frame, None, ring),
             Fate::CopyAt { copy_at, slot } => thread::schedule(self.retain(), copy_at, slot),
@@ -324,11 +266,6 @@ impl Drawable {
         // A refilled batch's extra frame follows, as if D3DMetal presented
         // it, with this frame's interval.
         if let Some(extra) = extra {
-            let copy_at = match fate {
-                Fate::CopyAt { copy_at, .. } => Some(copy_at),
-                Fate::CopyNow | Fate::Drop => None,
-            };
-            extra.ivars().follow(frame, copy_at);
             extra.present_now(interval);
         }
     }

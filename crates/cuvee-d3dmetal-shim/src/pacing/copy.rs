@@ -217,9 +217,6 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
     // calls it; the block is copied by the method.
     unsafe { real.addPresentedHandler(RcBlock::as_ptr(&handler)) };
     let event = ProtocolObject::from_ref(&*frame.event);
-    if let Some((before, copied)) = frame.after() {
-        buffer.encodeWaitForEvent_value(ProtocolObject::from_ref(&*before), copied);
-    }
     if frame.signaled.load(Ordering::Acquire) {
         buffer.encodeWaitForEvent_value(event, frame.used.rendered());
     } else {
