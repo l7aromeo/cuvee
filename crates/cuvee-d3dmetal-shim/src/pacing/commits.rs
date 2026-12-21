@@ -348,6 +348,10 @@ unsafe extern "C-unwind" fn commit_four(
         // `wrap_four`), called with the caller's arguments.
         unsafe { transmute::<Imp, CommitFour>(*original)(queue, selector, buffers, count, options) }
     };
+    if !buffers.is_null() {
+        // SAFETY: Metal's method takes `count` buffers at `buffers`.
+        super::handover::committed(unsafe { std::slice::from_raw_parts(buffers, count) });
+    }
     let ours = !buffers.is_null()
         && committed_watched(
             // SAFETY: Metal's method takes `count` buffers at `buffers`.

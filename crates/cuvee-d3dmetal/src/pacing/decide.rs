@@ -18,8 +18,9 @@ mod tests;
 
 use super::drain::{Ask, Depth, Drain, Spacing};
 use super::fifo::Fifo;
+use super::handed::Handed;
 use super::lead::Lead;
-use super::meter::{Decision, Meter, What};
+use super::meter::{Decision, Lost, Meter, What};
 use super::ring::{MOST_SLOTS, SYNCED_WAIT, full_wait};
 use super::sleep::Sleep;
 use super::{copy_start, refresh_or_default};
@@ -284,6 +285,22 @@ impl Pacer {
         }
     }
 
+    /// The present about to be decided shows `handed`
+    /// ([`Meter::handed`]). A refilled batch that loses its extra frame is
+    /// owed its refill again, and a drained batch whose frame to drop
+    /// never came has had its drop: the frame is not shown either way.
+    pub fn handed(&mut self, handed: Handed) -> Lost {
+        let lost = self.meter.handed(handed);
+        if lost.extra {
+            self.drain.cancelled();
+        }
+        if lost.drop {
+            self.drain
+                .dropped(self.meter.last().map(|at| self.content_slot(at)));
+        }
+        lost
+    }
+
     /// A present that bypasses the ring. At a drained batch's dropped
     /// place it is shown all the same, and the drain is told its batch is
     /// done: a round that waited for a drop that never came would never
@@ -346,7 +363,9 @@ impl Pacer {
             let refresh = self.meter.refresh();
             let content = self.content_slot(at);
             let drained = self.meter.drained() && !decision.real;
-            if drained && decision.index == 1 {
+            // Its first frame shown: the first by count, or a later one
+            // when that never came.
+            if drained && (decision.index == 1 || self.drained_from.is_none()) {
                 self.drained_from = Some(before);
                 self.drain_slot = true;
             }

@@ -54,6 +54,7 @@ use std::sync::OnceLock;
 
 use cuvee_d3dmetal::pacing::Fate;
 use cuvee_d3dmetal::pacing::drain::Drain;
+use cuvee_d3dmetal::pacing::handed::Handed;
 use cuvee_d3dmetal::pacing::meter::Decision;
 use cuvee_d3dmetal::pacing::reflex::Kind;
 
@@ -161,6 +162,17 @@ pub(super) fn held(t: f64, held: f64) {
 pub(super) fn present(t: f64, ring: *const c_void) {
     if on() {
         write(format_args!("D {t:.7} {ring:p} r"));
+    }
+}
+
+/// The present at `t` shows `shows`, as the frame generation handed it
+/// over: `V t G index` for a generated frame, `V t R` for the real one.
+pub(super) fn told(t: f64, shows: Handed) {
+    if on() {
+        match shows {
+            Handed::Generated(index) => write(format_args!("V {t:.7} G {index}")),
+            Handed::Real => write(format_args!("V {t:.7} R")),
+        }
     }
 }
 

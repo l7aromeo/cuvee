@@ -238,6 +238,15 @@ unsafe extern "C-unwind" fn encode(
             set_asked(Ask::Nothing);
         }
         call.ask = asked();
+        // The frame waits in the interpolator's output to be handed over,
+        // whoever makes it.
+        let part = batch_of(call.count, call.index).is_some() || continues(call.count, call.index);
+        // SAFETY: a property of the interpolator being encoded, read on
+        // the thread encoding it.
+        if part && let Some(output) = unsafe { interpolator.outputTexture() } {
+            pacing::made(command_buffer, &output, call.index.unwrap_or(1));
+            watch_copies(command_buffer);
+        }
     }
     let answer = match call {
         Some(call) if on() => {
@@ -285,6 +294,21 @@ unsafe extern "C-unwind" fn encode(
         if behind {
             interpolator.setShouldResetHistory(reset);
         }
+    }
+}
+
+/// Has pacing watch D3DMetal's texture copies, from the class of a compute
+/// encoder of `command_buffer`: made once, with nothing encoded, at the
+/// first encode of a batch. D3DMetal has no encoder open on the buffer
+/// when it has the interpolator encode into it.
+fn watch_copies(command_buffer: &ProtocolObject<dyn MTL4CommandBuffer>) {
+    static WATCHED: AtomicBool = AtomicBool::new(false);
+    if WATCHED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    if let Ok(encoder) = compute_encoder(command_buffer) {
+        pacing::watch_copies(&encoder);
+        encoder.endEncoding();
     }
 }
 

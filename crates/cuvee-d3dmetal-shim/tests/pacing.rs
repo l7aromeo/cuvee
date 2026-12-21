@@ -1335,6 +1335,96 @@ fn a_frame_shown_while_the_state_is_held_does_not_wait_for_it() {
     assert!(said(late), "{:#?}", log::lines());
 }
 
+/// Pixels a side of the textures the hand-over test copies.
+const COPIED: usize = 16;
+
+/// A frame D3DMetal copies out of the interpolator's output is handed over
+/// once, whichever of Metal's texture copies it uses. The whole-texture
+/// copy makes its copy through the one for slices, so both wrapped methods
+/// see it.
+#[test]
+fn each_of_metals_copies_hands_a_frame_over_once() {
+    use cuvee_d3dmetal::pacing::handed::Handed;
+    use objc2_metal::{
+        MTL4CommandBuffer, MTL4CommandEncoder, MTL4ComputeCommandEncoder, MTLOrigin, MTLSize,
+        MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    };
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    start(Some("paced"));
+    first_drawable(&device);
+    let texture = || {
+        // SAFETY: a plain 2D descriptor of a small, valid size.
+        let descriptor = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::BGRA8Unorm,
+                COPIED,
+                COPIED,
+                false,
+            )
+        };
+        descriptor.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite);
+        device.newTextureWithDescriptor(&descriptor).unwrap()
+    };
+    let (output, screen) = (texture(), texture());
+    type Encoder = ProtocolObject<dyn MTL4ComputeCommandEncoder>;
+    type Texture = ProtocolObject<dyn MTLTexture>;
+    type Copy = fn(&Encoder, &Texture, &Texture);
+    let copies: [(&str, Copy); 3] = [
+        ("region", |encoder, from, to| {
+            let (origin, size) = (
+                MTLOrigin { x: 0, y: 0, z: 0 },
+                MTLSize {
+                    width: COPIED,
+                    height: COPIED,
+                    depth: 1,
+                },
+            );
+            // SAFETY: both textures have the region, the slice and level.
+            unsafe {
+                encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                    from, 0, 0, origin, size, to, 0, 0, origin,
+                );
+            }
+        }),
+        ("slices", |encoder, from, to| {
+            // SAFETY: as above.
+            unsafe {
+                encoder.copyFromTexture_sourceSlice_sourceLevel_toTexture_destinationSlice_destinationLevel_sliceCount_levelCount(
+                    from, 0, 0, to, 0, 0, 1, 1,
+                );
+            }
+        }),
+        // SAFETY: both textures have the same size and format.
+        ("whole", |encoder, from, to| unsafe {
+            encoder.copyFromTexture_toTexture(from, to);
+        }),
+    ];
+    for (name, copy) in copies {
+        let allocator = device.newCommandAllocator().unwrap();
+        let buffer = device.newCommandBuffer().unwrap();
+        buffer.beginCommandBufferWithAllocator(&allocator);
+        let encoder = buffer.computeCommandEncoder().unwrap();
+        pacing::watch_copies(&encoder);
+        pacing::batch(None, 1);
+        pacing::made(&buffer, &output, 1);
+        copy(&encoder, &output, &screen);
+        encoder.endEncoding();
+        buffer.endCommandBuffer();
+        let buffers = [std::ptr::NonNull::from(&*buffer)];
+        // SAFETY: one ended command buffer, alive until the GPU is done
+        // with it: the commit below waits for the queue's work so far.
+        unsafe { queue.commit_count(std::ptr::NonNull::from(&buffers).cast(), 1) };
+        commit_four(&device, &queue);
+        assert_eq!(
+            pacing::testing::handed(),
+            (Some(Handed::Generated(1)), 0),
+            "the {name} copy"
+        );
+    }
+}
+
 /// A Metal 4 command buffer of `device`, begun and ended, as D3DMetal's
 /// interpolator buffer is when the generator has encoded into it.
 fn ended_four_buffer(

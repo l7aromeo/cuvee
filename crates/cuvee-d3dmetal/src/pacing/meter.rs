@@ -40,17 +40,24 @@
 //! later than its slot, the spare queued again. Its real frame keeps its
 //! slot.
 //!
-//! Which present is which comes from the generator's encodes: D3DMetal
+//! Which present is which is told by what the frame generation hands over
+//! ([`handed`](super::handed), [`Meter::handed`]). A game running late
+//! leaves generated frames out, so a batch can bring fewer presents than
+//! its count, and presents counted alone would be a frame out from there
+//! on.
+//!
+//! A present told nothing is counted, by the generator's encodes: D3DMetal
 //! presents a batch's generated frames, each after its own encode, then
-//! its real frame, then the next batch's. Its encodes run ahead of its
-//! presents while the game is held, so the next batch can begin before
-//! this one's real frame is presented: a present is a generated frame
-//! while the batch has one encoded and not yet presented, and its real
-//! frame otherwise. A batch reported before that waits ([`Meter::batch`]).
+//! its real frame, then the next batch's. So it is a generated frame while
+//! the batch has one encoded and not yet presented, and its real frame
+//! otherwise. The encodes run ahead of the presents while the game is
+//! held, so the next batch can begin before this one's real frame is
+//! presented: it waits ([`Meter::batch`]).
 
 use std::collections::{BTreeMap, VecDeque};
 
 use super::drain::Ask;
+use super::handed::Handed;
 use super::lead::FIRST_LEAD;
 use super::reflex::MOST_STARTS;
 use super::ring::FEWEST_SLOTS;
@@ -101,6 +108,20 @@ pub struct Decision {
     pub generated: u32,
     /// The batch's real frame (its `SIMULATION_START` frame id), 0 for none.
     pub frame: u64,
+}
+
+/// What a present's hand-over told the meter that its count did not
+/// ([`Meter::handed`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lost {
+    /// Frames of the batch D3DMetal was to present before this one that
+    /// never came.
+    pub generated: u32,
+    /// The batch was refilled and its last generated frame never came: its
+    /// extra frame is not shown, and it counts its own frames alone.
+    pub extra: bool,
+    /// The batch was drained and the frame it was to drop never came.
+    pub drop: bool,
 }
 
 /// The meter of one swap chain.
@@ -444,6 +465,57 @@ impl Meter {
             Some((_, count, encoded, _)) => *encoded = (*encoded + 1).min(*count),
             None => self.encoded = (self.encoded + 1).min(self.generated),
         }
+    }
+
+    /// The present about to be counted shows `handed`, as the frame
+    /// generation's hand-overs say ([`super::handed`]): the batch's count
+    /// follows it. A game running late leaves generated frames out, so a
+    /// batch can bring fewer presents than its count; counted alone, every
+    /// present after such a batch would be taken for the frame before it.
+    ///
+    /// A generated frame takes its own place, past the places of frames
+    /// that never came; one whose place this batch already had is the next
+    /// batch's first, its real frame not having been told. The real frame
+    /// ends its batch wherever the count stands. What is told of a batch
+    /// without a count, or of a place the batch does not have, changes
+    /// nothing: such a present is counted as always.
+    pub fn handed(&mut self, handed: Handed) -> Lost {
+        self.advance();
+        let mut lost = Lost::default();
+        if !self.counted {
+            return lost;
+        }
+        match handed {
+            Handed::Generated(index) => {
+                if index >= 1
+                    && index <= self.seen
+                    && let Some((start, count, encoded, ask)) = self.queued.pop_front()
+                {
+                    self.begin(start, Some(count), encoded, ask);
+                }
+                // D3DMetal's own frames: a refill's extra frame is Cuvee's.
+                let own = self.generated - u32::from(self.ask == Ask::Refill);
+                if index <= self.seen || index > own {
+                    return lost;
+                }
+                lost.generated = index - 1 - self.seen;
+                self.seen = index - 1;
+                self.encoded = self.encoded.max(index);
+            }
+            Handed::Real => {
+                // Past its real frame already, with no batch after it.
+                if self.seen > self.encoded {
+                    return lost;
+                }
+                if self.seen < self.generated {
+                    lost.extra = self.extra_lost();
+                    lost.drop = self.ask == Ask::Drain;
+                    lost.generated = self.generated - self.seen;
+                }
+                self.encoded = self.seen;
+            }
+        }
+        lost
     }
 
     /// Whether this batch's real frame is still to be presented.

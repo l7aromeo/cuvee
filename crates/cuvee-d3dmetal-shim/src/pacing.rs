@@ -12,6 +12,8 @@
 //! The NGX layer tells pacing of each batch frame generation starts, from
 //! the game's thread inside NGX's evaluate and release, so those calls
 //! never wait: a push into [`Handoff`], which D3DMetal's thread takes from.
+//! Which frame of its batch each present shows is told by D3DMetal's
+//! copies out of the interpolator's outputs ([`handover`]).
 //!
 //! A batch the drain refills ([`cuvee_d3dmetal::pacing::drain`]) has one
 //! frame D3DMetal never presents: at its first encode a ring slot is kept
@@ -36,6 +38,7 @@ mod commits;
 mod copy;
 mod drawable;
 mod events;
+mod handover;
 mod hook;
 mod lock;
 mod reflex;
@@ -491,6 +494,37 @@ pub(crate) fn batch(seen: Option<u64>, generated: u32) {
     let frame = reflex::frame_of(start).unwrap_or(0);
     events::batch(clock::now(), frame, generated, start, seen.unwrap_or(0));
     BATCHES.push(Batch::Begins { start, generated });
+    handover::begun();
+}
+
+/// A generated frame of the newest batch, its `index` from 1, was encoded
+/// into `buffer` to be made into the texture `output`: called at each
+/// interpolator encode of a batch, after [`batch`] at its first, on
+/// D3DMetal's thread. A copy out of `output` then hands the frame over to
+/// be presented ([`handover`]).
+pub(crate) fn made(
+    buffer: &ProtocolObject<dyn objc2_metal::MTL4CommandBuffer>,
+    output: &ProtocolObject<dyn objc2_metal::MTLTexture>,
+    index: u32,
+) {
+    if !ON.load(Ordering::Relaxed) {
+        return;
+    }
+    handover::made(
+        std::ptr::from_ref(buffer).cast(),
+        std::ptr::from_ref(output).cast(),
+        index,
+    );
+}
+
+/// Has D3DMetal's texture copies watched for the frames they hand over,
+/// from `encoder`, a compute encoder of one of its Metal 4 command
+/// buffers. Called with no lock of Cuvee's held.
+pub(crate) fn watch_copies(encoder: &ProtocolObject<dyn objc2_metal::MTL4ComputeCommandEncoder>) {
+    if !ON.load(Ordering::Relaxed) {
+        return;
+    }
+    handover::watch(AsRef::<objc2::runtime::AnyObject>::as_ref(encoder).class());
 }
 
 /// The number of the game's last `PRESENT_START`, once it has made one and
@@ -734,6 +768,7 @@ pub(crate) fn ended() {
         return;
     }
     BATCHES.push(Batch::Ended);
+    handover::ended();
 }
 
 /// Pacing's own function for NVAPI's `id` when pacing runs and reads that
@@ -1064,6 +1099,20 @@ fn slot_drawable(
     )))
 }
 
+/// Who presents a frame of the ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum By {
+    /// D3DMetal: a frame of the game's.
+    D3DMetal,
+    /// Cuvee: a refilled batch's extra frame.
+    Cuvee,
+}
+
+/// Batches a game left generated frames out of, and frames handed over
+/// that no present here took, told now and then.
+static LEFT_OUT: Tally = Tally::new();
+static PASSED: Tally = Tally::new();
+
 /// D3DMetal presented `frame` at `now`, with the game's present `interval`
 /// (0 without vsync): its fate and the pacer's decision, or None when the
 /// ring no longer holds it (a second present, or a ring rebuilt since).
@@ -1075,6 +1124,7 @@ fn presented(
     frame: &Frame,
     now: f64,
     interval: u32,
+    by: By,
 ) -> Option<(Fate, Decision, Option<Retained<Drawable>>)> {
     let mut state = shared().state();
     state.drain();
@@ -1085,6 +1135,20 @@ fn presented(
     }
     l.pacer.set_interval(interval);
     l.pacer.held(frame.held);
+    // What the frame generation handed over for this present: only
+    // D3DMetal's own presents on the layer it generates for have one.
+    let (shows, passed) = if drawn && by == By::D3DMetal {
+        handover::take()
+    } else {
+        (None, 0)
+    };
+    let lost = shows.map(|shows| {
+        events::told(now, shows);
+        l.pacer.handed(shows)
+    });
+    let lost = lost.unwrap_or_default();
+    // Its extra frame is not shown: the slot kept for it is let go.
+    let unshown = if lost.extra { take_extra() } else { None };
     let (fate, decision) = l.pacer.present(now);
     if let (Fate::CopyAt { slot, .. }, Some((placed, content))) = (fate, l.pacer.placed_last())
         && placed.to_bits() == slot.to_bits()
@@ -1116,6 +1180,23 @@ fn presented(
     if decision.real && decision.frame != 0 {
         commits::presented(decision.frame);
     }
+    if lost.generated > 0 {
+        log::count(
+            &LEFT_OUT,
+            format_args!(
+                "pacing: the game left {} generated frame(s) of a batch out; the batch is shown without",
+                lost.generated
+            ),
+        );
+    }
+    if passed > 0 {
+        log::count(
+            &PASSED,
+            format_args!("pacing: {passed} frame(s) handed over had no present of their own"),
+        );
+    }
+    // Dropped outside the lock: an unpresented frame frees its slot.
+    drop(unshown);
     if let Some(stray) = stray {
         log::say(format_args!(
             "pacing: a refill's extra frame was {} to present; its batch is shown without it, and the next is asked",
@@ -1274,6 +1355,12 @@ pub(crate) mod testing {
     /// How many Metal devices the commits' wrapping has made.
     pub(crate) fn devices_made() -> usize {
         super::commits::devices_made()
+    }
+
+    /// The frame D3DMetal's next present would be told, and how many
+    /// hand-overs before it had no present.
+    pub(crate) fn handed() -> (Option<cuvee_d3dmetal::pacing::handed::Handed>, usize) {
+        super::handover::take()
     }
 
     /// Whether a buffer the generator encoded into awaits its commit.

@@ -27,7 +27,8 @@
 //! batch's first interpolator encode on D3DMetal's thread, its real frame
 //! named by the game's last `PRESENT_START` when it evaluated ([`handoff`],
 //! [`reflex`]); only then is frame generation known to be on, and with
-//! which N.
+//! which N. Which frame of its batch each present shows is told by the
+//! copies that hand the frames over to be presented ([`handed`]).
 //!
 //! Everything here is safe code on values: times in seconds on the host
 //! clock, slot numbers, pixel formats by their `MTLPixelFormat` values.
@@ -38,6 +39,7 @@ pub mod decide;
 pub mod drain;
 pub mod fifo;
 pub mod gpu;
+pub mod handed;
 pub mod handoff;
 pub mod latency;
 pub mod layers;

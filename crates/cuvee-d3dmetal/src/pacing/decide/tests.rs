@@ -1,4 +1,6 @@
 use super::*;
+use crate::pacing::handed::Handed;
+use crate::pacing::meter::Lost;
 use crate::pacing::sim::Random;
 
 /// Reports real frame `frame`'s batch as the generator does: its first
@@ -1934,5 +1936,103 @@ fn the_games_own_empty_slots_take_their_drains_off_the_round() {
     let t = t + 1.0 / 36.0 + HZ144;
     p.shown(t, true);
     asked_batch_at(&mut p, 4, t, Ask::Nothing);
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 1, 0));
+}
+
+#[test]
+fn a_refilled_batch_told_its_real_frame_before_its_last_generated_one_is_owed_its_refill_again() {
+    let (mut p, t) = pacing_4x(Depth::Spare);
+    reached(&mut p, t, crate::pacing::drain::FLOOR);
+    assert_eq!(p.drain_signal(), Some(Ask::Refill));
+    let t = t + 1.0 / 36.0;
+    p.content(4, t);
+    report(&mut p, 4, Some(3));
+    assert!(p.asked(Ask::Refill));
+    p.encoded();
+    for index in 1..=2 {
+        assert_eq!(p.handed(Handed::Generated(index)), Lost::default());
+        assert!(!p.present(t + GAME_WORK).1.real);
+    }
+    assert_eq!(p.drain().refills(), 1);
+    // The game left the third generated frame out.
+    let lost = p.handed(Handed::Real);
+    assert!(lost.extra && lost.generated == 1 && !lost.drop, "{lost:?}");
+    assert!(!p.meter().refilled());
+    assert_eq!(p.drain().refills(), 0, "the refill did not happen");
+    assert!(p.present(t + GAME_WORK).1.real);
+    assert_eq!(p.drain_signal(), Some(Ask::Refill), "asked again");
+}
+
+#[test]
+fn a_drained_batch_whose_frame_to_drop_never_came_still_ends_the_drains_round() {
+    let late = crate::pacing::drain::FLOOR + 1;
+    let (mut p, t) = pacing_4x(Depth::Full);
+    reached(&mut p, t, late);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    let t = t + 1.0 / 36.0;
+    p.content(4, t);
+    report(&mut p, 4, Some(3));
+    assert!(p.asked(Ask::Drain));
+    for index in 1..=2 {
+        p.handed(Handed::Generated(index));
+        p.present(t + GAME_WORK);
+    }
+    // The game left out the frame to drop: the real frame comes next.
+    let lost = p.handed(Handed::Real);
+    assert!(lost.drop && lost.generated == 1 && !lost.extra, "{lost:?}");
+    let (fate, real) = p.present(t + GAME_WORK);
+    assert!(real.real);
+    let Fate::CopyAt { slot, .. } = fate else {
+        panic!("{fate:?}");
+    };
+    reached(&mut p, slot, late);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain), "the next round begins");
+}
+
+#[test]
+fn a_batch_told_in_full_changes_nothing_of_the_drain() {
+    let (mut p, t) = pacing_4x(Depth::Full);
+    let mut counted = p.clone();
+    let t = t + 1.0 / 36.0;
+    for p in [&mut p, &mut counted] {
+        p.content(4, t);
+        report(p, 4, Some(3));
+    }
+    for shows in [
+        Handed::Generated(1),
+        Handed::Generated(2),
+        Handed::Generated(3),
+        Handed::Real,
+    ] {
+        assert_eq!(p.handed(shows), Lost::default());
+        assert_eq!(p.present(t + GAME_WORK), counted.present(t + GAME_WORK));
+    }
+    assert_eq!(p.drain().round_state(), counted.drain().round_state());
+}
+
+#[test]
+fn a_drained_batch_whose_first_frame_never_came_keeps_its_own_empty_slot_apart() {
+    // A round of three drains; the first is taken by batch 4.
+    let late = crate::pacing::drain::FLOOR + 3;
+    let (mut p, t) = pacing_4x(Depth::Full);
+    reached(&mut p, t, late);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 3, 0));
+    let t = t + 1.0 / 36.0;
+    p.content(4, t);
+    report(&mut p, 4, Some(3));
+    assert!(p.asked(Ask::Drain));
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 2, 1));
+    // The game left the batch's first frame out. Before its second, two
+    // slots are empty: the drain's own, and the one of the frame that
+    // never came, which drains the queue as a drop would and is one drain
+    // fewer to owe. Taken together they would count for two.
+    assert_eq!(p.handed(Handed::Generated(2)).generated, 1);
+    p.present(t + GAME_WORK);
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 1, 1));
+    p.handed(Handed::Generated(3));
+    assert_eq!(p.present(t + GAME_WORK).0, Fate::Drop);
+    p.handed(Handed::Real);
+    assert!(p.present(t + GAME_WORK).1.real);
     assert_eq!(p.drain().round_state(), (Ask::Drain, 1, 0));
 }

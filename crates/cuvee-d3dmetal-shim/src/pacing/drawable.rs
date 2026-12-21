@@ -246,6 +246,11 @@ impl Drawable {
     /// The present, by whichever method D3DMetal used, with the game's
     /// present `interval` that method says: once only.
     fn present_now(&self, interval: u32) {
+        self.present_by(interval, super::By::D3DMetal);
+    }
+
+    /// The present of a frame `by` D3DMetal or Cuvee: once only.
+    fn present_by(&self, interval: u32, by: super::By) {
         let frame = self.ivars();
         if frame.presented.swap(true, Ordering::AcqRel) {
             return;
@@ -253,7 +258,7 @@ impl Drawable {
         frame.order.store(ORDER.presented(), Ordering::Relaxed);
         let (now, ring) = (clock::now(), self.ring());
         events::present(now, ring);
-        let Some((fate, decision, extra)) = super::presented(frame, now, interval) else {
+        let Some((fate, decision, extra)) = super::presented(frame, now, interval, by) else {
             copy::discard(frame);
             return;
         };
@@ -266,7 +271,7 @@ impl Drawable {
         // A refilled batch's extra frame follows, as if D3DMetal presented
         // it, with this frame's interval.
         if let Some(extra) = extra {
-            extra.present_now(interval);
+            extra.present_by(interval, super::By::Cuvee);
         }
     }
 
