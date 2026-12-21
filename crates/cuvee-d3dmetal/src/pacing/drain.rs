@@ -601,7 +601,7 @@ impl Drain {
                 .seen
                 .iter()
                 .rev()
-                .find(|&&(slot, _)| refresh > 0.0 && refreshes(before, slot, refresh) == 0.0)
+                .find(|&&(slot, _)| refreshes(before, slot, refresh) == 0.0)
                 .map(|&(_, late)| late);
             self.holes.push(Hole {
                 before,

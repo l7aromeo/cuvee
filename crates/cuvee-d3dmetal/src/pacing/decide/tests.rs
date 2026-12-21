@@ -1647,10 +1647,17 @@ fn pacing_4x(depth: Depth) -> (Pacer, f64) {
 /// Batch 4 of [`pacing_4x`], drained or refilled as `ask`s, presented in
 /// full: each decision and the slot its frame went to (None: not shown).
 fn asked_batch(p: &mut Pacer, t: f64, ask: Ask) -> Vec<(Decision, Option<f64>)> {
-    let t = t + 1.0 / 36.0;
-    p.content(4, t);
-    report(p, 4, Some(3));
-    assert!(p.asked(ask));
+    asked_batch_at(p, 4, t + 1.0 / 36.0, ask)
+}
+
+/// Batch `frame`, its content at `t`, drained or refilled as `ask`s,
+/// presented in full: each decision and the slot its frame went to (None:
+/// not shown).
+fn asked_batch_at(p: &mut Pacer, frame: u64, t: f64, ask: Ask) -> Vec<(Decision, Option<f64>)> {
+    p.content(frame, t);
+    report(p, frame, Some(3));
+    // A batch asked nothing is split as always.
+    assert!(ask == Ask::Nothing || p.asked(ask));
     let mut presents = 4;
     if ask == Ask::Refill {
         // The extra frame, encoded with the last generated one.
@@ -1843,4 +1850,89 @@ fn a_pacer_spaces_its_drains_as_set() {
         Ask::Nothing,
         "a batch begins between two drains"
     );
+}
+
+/// Batches a steady reading of frames takes at 4x.
+const STEADY_BATCHES: u64 = crate::pacing::drain::STEADY as u64 / 4;
+
+/// A 4x pacer draining to Core Animation alone, its schedule a refresh
+/// behind its content from batch 5 on (batch 4 came a refresh early), and
+/// the slots of batch 5's frames with the content time of batch 5.
+fn behind_content() -> (Pacer, Vec<f64>, f64) {
+    let (mut p, t) = pacing_4x(Depth::Full);
+    let t = t + 1.0 / 36.0 - HZ144;
+    p.shown(t, true);
+    asked_batch_at(&mut p, 4, t, Ask::Nothing);
+    let t = t + 1.0 / 36.0;
+    p.shown(t, true);
+    let slots = asked_batch_at(&mut p, 5, t, Ask::Nothing)
+        .into_iter()
+        .filter_map(|(_, slot)| slot)
+        .collect();
+    (p, slots, t)
+}
+
+#[test]
+fn a_frame_placed_behind_its_content_is_remembered_with_its_content_slot() {
+    let (p, slots, _) = behind_content();
+    assert_eq!(slots.len(), 4);
+    let Some((slot, content)) = p.placed_last() else {
+        panic!("placed");
+    };
+    assert_eq!(Some(&slot), slots.last());
+    assert!((slot - content - HZ144).abs() < 1e-9, "{slot} {content}");
+}
+
+/// What the drain of [`behind_content`]'s pacer asks once a steady reading of its
+/// frames is in, each shown Core Animation's own refresh after the slot it
+/// was placed at, `lag` batches after it was placed.
+fn read_behind(lag: usize) -> Option<Ask> {
+    let (mut p, slots, mut t) = behind_content();
+    let mut flying = std::collections::VecDeque::from([slots]);
+    let mut asked = None;
+    for n in 6..6 + lag as u64 + STEADY_BATCHES {
+        t += 1.0 / 36.0;
+        p.shown(t, true);
+        let slots: Vec<f64> = asked_batch_at(&mut p, n, t, Ask::Nothing)
+            .into_iter()
+            .filter_map(|(_, slot)| slot)
+            .collect();
+        flying.push_back(slots);
+        if flying.len() <= lag {
+            continue;
+        }
+        for slot in flying.pop_front().unwrap_or_default() {
+            p.reached(slot, slot + f64::from(crate::pacing::drain::FLOOR) * HZ144);
+            asked = asked.or(p.drain_signal());
+        }
+    }
+    asked
+}
+
+#[test]
+fn frames_behind_their_content_are_read_from_their_content_slots() {
+    // From the slots they were placed at they are at Core Animation's own
+    // refresh; from their content, a refresh deeper.
+    assert_eq!(read_behind(1), Some(Ask::Drain));
+    // 16 frames in flight, as a full ring at 8x and Core Animation's queue
+    // hold.
+    assert_eq!(read_behind(3), Some(Ask::Drain));
+}
+
+#[test]
+fn a_frame_with_more_placed_after_it_than_can_be_in_flight_is_read_from_its_slot() {
+    assert_eq!(read_behind(4), None);
+}
+
+#[test]
+fn the_games_own_empty_slots_take_their_drains_off_the_round() {
+    let (mut p, t) = pacing_4x(Depth::Full);
+    reached(&mut p, t, crate::pacing::drain::FLOOR + 3);
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 3, 0));
+    // The game's next frame comes a refresh late, and its batch is placed
+    // with the longer delay that covers it: two slots stay empty.
+    let t = t + 1.0 / 36.0 + HZ144;
+    p.shown(t, true);
+    asked_batch_at(&mut p, 4, t, Ask::Nothing);
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 1, 0));
 }

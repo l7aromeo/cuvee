@@ -769,18 +769,25 @@ fn a_rise_with_no_probe_keeps_the_wait() {
 fn probe_fails(drain: &mut Drain, k: u32) -> u32 {
     let mut k = k;
     let probes = drain.probes();
+    let end = k + (PROBE_MOST_WAIT / REFRESH) as u32 + PROBE_STEP;
     while drain.probes() == probes {
-        at_floor(drain, k, k + 10);
-        k += 10;
+        assert!(k < end, "no probe within the longest wait");
+        at_floor(drain, k, k + PROBE_STEP);
+        k += PROBE_STEP;
     }
     let rises = drain.rises();
-    while drain.rises() == rises {
+    for _ in 0..MISSES {
         let late = drain.floor() + 1;
         round(drain, k, late, false);
         k += FAILS_EVERY;
     }
+    assert_eq!(drain.rises(), rises + 1, "the probe proved wrong");
     k
 }
+
+/// Slots [`probe_fails`] shows at the floor between its looks for the
+/// probe.
+const PROBE_STEP: u32 = 10;
 
 /// Slots between [`probe_fails`]'s rounds: under [`FALL_SPAN`], so no
 /// probe comes between its misses.
@@ -1026,4 +1033,42 @@ fn an_empty_slot_of_the_schedules_drains_what_the_frames_before_it_read() {
     // frames before it are a refresh less deep than they read.
     one(&mut drain, NOT_YET, FLOOR + 1);
     assert_eq!(drain.wants(), Ask::Nothing);
+}
+
+#[test]
+fn a_hole_set_down_after_the_frame_before_it_was_shown_is_judged_by_that_frame() {
+    let mut drain = full();
+    for b in [0, 10] {
+        // The frame before the hole, and one after it shown later still.
+        one(&mut drain, b, FLOOR + 1);
+        one(&mut drain, b + 1, FLOOR + 2);
+        drain.hole(slot(b), slot(b + 3));
+        // As late as the frame before the hole: the hole repeated it.
+        one(&mut drain, b + 3, FLOOR + 1);
+    }
+    assert_eq!((drain.floor(), drain.rises()), (FLOOR + 1, 1));
+}
+
+#[test]
+fn frames_shown_on_their_slot_never_lower_the_floor_below_core_animations_own() {
+    let mut drain = full();
+    for k in 0..=2 * span() + 2 {
+        frame(&mut drain, k, FLOOR - 1);
+    }
+    assert_eq!((drain.floor(), drain.falls()), (FLOOR, 0));
+}
+
+#[test]
+fn a_reset_keeps_the_falls_and_probes_counted() {
+    let mut drain = raised();
+    let probe = after_rise(&drain, PROBE_WAIT) + 2;
+    at_floor(&mut drain, AFTER_RAISED, probe);
+    assert_eq!((drain.probes(), drain.falls()), (1, 0));
+    // Frames below the probed floor for a span: it falls.
+    for k in probe..=probe + span() + 2 {
+        frame(&mut drain, k, FLOOR);
+    }
+    assert_eq!((drain.probes(), drain.falls()), (1, 1));
+    drain.reset();
+    assert_eq!((drain.probes(), drain.falls()), (1, 1));
 }
