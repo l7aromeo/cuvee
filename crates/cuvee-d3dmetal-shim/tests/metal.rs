@@ -42,7 +42,7 @@ use objc2_metal::{
 // landing in the scenes falls near a half pixel at these, so a GPU that
 // fuses multiply and add lands every sample where the CPU does.
 use cuvee_d3dmetal::mfg::layer::{
-    self, Backend, Call, FOUR_X, IDLE_RETIRE, Layer, REFILLED_FOUR_X, THREE_X,
+    self, Backend, Call, DRAINED_FOUR_X, FOUR_X, IDLE_RETIRE, Layer, REFILLED_FOUR_X, THREE_X,
 };
 use cuvee_d3dmetal::mfg::trace::Event;
 use cuvee_d3dmetal::pacing::drain::Ask;
@@ -641,6 +641,9 @@ struct Case {
     /// The frame the generator is reset at, as after a cut: it makes no
     /// phases there and its HUD finder starts afresh.
     cut: Option<u32>,
+    /// Frames generated with other phases than `phases`, and those phases:
+    /// a refilled or drained batch among plain ones.
+    other: (&'static [u32], &'static [f32]),
 }
 
 /// The depth in the padding column of a padded depth: none of the scenes'.
@@ -877,6 +880,16 @@ impl Case {
         frame
     }
 
+    /// The phases frame k is generated with.
+    fn phases_at(&self, k: u32) -> &'static [f32] {
+        let (frames, phases) = self.other;
+        if frames.contains(&k) {
+            phases
+        } else {
+            self.phases
+        }
+    }
+
     /// What the generator tells the kernels for the phases up to frame k.
     /// Its schedule curves the kept frame's samples once that frame came
     /// after another, from the third frame on, at equal steps.
@@ -884,7 +897,7 @@ impl Case {
         Args {
             width: self.size.0,
             height: self.size.1,
-            t: self.phases,
+            t: self.phases_at(k),
             depth_tolerance: DEPTH_TOLERANCE,
             motion_scale: self.motion_scale(),
             depth_inverted: self.inverted,
@@ -921,6 +934,7 @@ fn plain(scene: Picture, size: (u32, u32)) -> Case {
         writable_output: false,
         frames: FRAMES,
         cut: None,
+        other: (&[], &[]),
     }
 }
 
@@ -1601,10 +1615,10 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
         let encoder = gpu.begin(&[g.residency(), &own])?;
         let mut encode = || -> Result<bool> {
             let generated = g
-                .generate(&encoder, &frame, case.phases)
+                .generate(&encoder, &frame, case.phases_at(k))
                 .map_err(|e| format!("{e:?}"))?;
             if generated {
-                for (i, output) in outputs.iter().take(case.phases.len()).enumerate() {
+                for (i, output) in outputs.iter().take(case.phases_at(k).len()).enumerate() {
                     g.copy_out(&encoder, i, output)
                         .map_err(|e| format!("{e:?}"))?;
                 }
@@ -1646,7 +1660,7 @@ fn generate(gpu: &mut Gpu, case: &Case) -> Result<Vec<Vec<Vec<u8>>>> {
             made.push(
                 outputs
                     .iter()
-                    .take(case.phases.len())
+                    .take(case.phases_at(k).len())
                     .map(|o| download(o, out))
                     .collect(),
             );
@@ -2046,6 +2060,137 @@ fn a_refills_fourth_phase_is_that_phase_made_alone() {
             "frames {} to {k}: the fourth phase",
             k - 1
         );
+    }
+}
+
+/// Frames of a sequence that are refilled or drained batches, among plain
+/// 4x ones: the frame after each is a plain batch, made with whatever the
+/// one before left in the generator.
+const OTHER_AT: [u32; 2] = [1, 3];
+/// Frames of the HUD's sequence that are refilled or drained batches: one
+/// while it is found, one while it is held, one after it is gone.
+const OTHER_AT_HUD: [u32; 3] = [2, HUD_STOP + 1, HUD_STOP + HUD_HELD + 2];
+/// The frame a sequence is cut at, right after a refilled batch.
+const CUT_AFTER: u32 = 2;
+
+/// Each generated frame's number in `case`, in the order generate returns
+/// them: from the second, but the cut.
+fn generated(case: &Case) -> Vec<u32> {
+    (1..case.frames).filter(|k| case.cut != Some(*k)).collect()
+}
+
+#[test]
+fn a_refill_among_plain_batches_is_its_phases_made_alone_and_leaves_nothing_behind() {
+    let Some(mut gpu) = Gpu::open() else {
+        let required = std::env::var_os(REQUIRE_METAL4).is_some_and(|v| v == "1");
+        assert!(
+            !required,
+            "this Mac's GPU has no Metal 4, and {REQUIRE_METAL4}=1 says it has"
+        );
+        eprintln!("skipped: this Mac's GPU has no Metal 4");
+        return;
+    };
+    // Plain 4x batches with refilled ones among them: across frames (the
+    // planes are cleared once, before the first), with the UI composited
+    // and the HUD finder's state kept, and with a cut right after one.
+    let sequences = [
+        Case {
+            other: (&OTHER_AT, &[]),
+            ..plain(Picture::Turn, SIZES[1])
+        },
+        Case {
+            other: (&OTHER_AT, &[]),
+            composited_ui: true,
+            ..plain(Picture::Scene(Scene::Banner), SIZES[1])
+        },
+        Case {
+            other: (&OTHER_AT_HUD, &[]),
+            frames: HUD_STOP + HUD_HELD + 5,
+            ..plain(Picture::HudGone, SIZES[1])
+        },
+        Case {
+            other: (&OTHER_AT, &[]),
+            cut: Some(CUT_AFTER),
+            ..plain(Picture::Turn, SIZES[1])
+        },
+    ];
+    for sequence in sequences {
+        let with = |phases: &'static [f32]| Case {
+            other: (sequence.other.0, phases),
+            ..sequence
+        };
+        let name = with(&REFILLED_FOUR_X).name();
+        let four = generate(&mut gpu, &with(&REFILLED_FOUR_X)).unwrap();
+        let first = generate(&mut gpu, &with(&REFILLED_FIRST)).unwrap();
+        let last = generate(&mut gpu, &with(&REFILLED_LAST)).unwrap();
+        let frames = generated(&sequence);
+        assert_eq!(four.len(), frames.len(), "{name}");
+        for (k, ((four, first), last)) in frames.iter().zip(four.iter().zip(&first).zip(&last)) {
+            if sequence.other.0.contains(k) {
+                assert!(
+                    four[..3] == first[..],
+                    "{name}: frame {k}: the first three phases"
+                );
+                assert!(four[3] == last[0], "{name}: frame {k}: the fourth phase");
+            } else {
+                assert!(
+                    four == first,
+                    "{name}: frame {k}: a plain batch after a refill"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_drained_batch_leaves_nothing_behind_for_the_plain_ones_after() {
+    let Some(mut gpu) = Gpu::open() else {
+        let required = std::env::var_os(REQUIRE_METAL4).is_some_and(|v| v == "1");
+        assert!(
+            !required,
+            "this Mac's GPU has no Metal 4, and {REQUIRE_METAL4}=1 says it has"
+        );
+        eprintln!("skipped: this Mac's GPU has no Metal 4");
+        return;
+    };
+    // A drained batch is one run of three phases, its last at the real
+    // frame itself; the plain batches after it come out as after a plain
+    // one. Plain's edges move at different depths, so what a drain left in
+    // the planes would win a landing the next frame; Banner composites a
+    // UI, so what it left of the UI would show.
+    let sequences = [
+        Case {
+            other: (&OTHER_AT, &DRAINED_FOUR_X),
+            ..plain(Picture::Scene(Scene::Plain), SIZES[1])
+        },
+        Case {
+            other: (&OTHER_AT, &DRAINED_FOUR_X),
+            composited_ui: true,
+            ..plain(Picture::Scene(Scene::Banner), SIZES[1])
+        },
+    ];
+    for sequence in sequences {
+        let name = sequence.name();
+        let drained = generate(&mut gpu, &sequence).unwrap();
+        let plain_only = generate(
+            &mut gpu,
+            &Case {
+                other: (&[], &[]),
+                ..sequence
+            },
+        )
+        .unwrap();
+        for (k, (drained, plain_only)) in generated(&sequence)
+            .iter()
+            .zip(drained.iter().zip(&plain_only))
+        {
+            if !sequence.other.0.contains(k) {
+                assert!(
+                    drained == plain_only,
+                    "{name}: frame {k}: a plain batch after a drained one"
+                );
+            }
+        }
     }
 }
 
