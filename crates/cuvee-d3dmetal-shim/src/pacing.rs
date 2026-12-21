@@ -1008,6 +1008,58 @@ fn release(frame: &Frame) {
 pub(crate) mod testing {
     use cuvee_d3dmetal::pacing::gpu::FrameGpu;
 
+    /// The ring frame `drawable`, None for another object.
+    fn frame(drawable: &objc2::runtime::AnyObject) -> Option<&super::drawable::Frame> {
+        use objc2::DefinedClass;
+        drawable
+            .downcast_ref::<super::drawable::Drawable>()
+            .map(|d| d.ivars())
+    }
+
+    /// Ring frame `extra` follows ring frame `before`, as a refilled
+    /// batch's extra frame does; false when either is no ring frame.
+    pub(crate) fn follow(
+        extra: &objc2::runtime::AnyObject,
+        before: &objc2::runtime::AnyObject,
+    ) -> bool {
+        let (Some(extra), Some(before)) = (frame(extra), frame(before)) else {
+            return false;
+        };
+        extra.follow(before, None);
+        true
+    }
+
+    /// Ring frame `extra`'s copy-out waits for `value` on `event`, which a
+    /// copy-out the presenter runs at `copy_at` signals; false when it is
+    /// no ring frame.
+    pub(crate) fn follow_event(
+        extra: &objc2::runtime::AnyObject,
+        event: &objc2::runtime::ProtocolObject<dyn objc2_metal::MTLSharedEvent>,
+        value: u64,
+        copy_at: Option<f64>,
+    ) -> bool {
+        use objc2::Message;
+        let Some(extra) = frame(extra) else {
+            return false;
+        };
+        extra.follow_event(event.retain(), value, copy_at);
+        true
+    }
+
+    /// Whether ring frame `extra` waits for the copy-out of ring frame
+    /// `before`: its event, at the value that copy-out signals.
+    pub(crate) fn follows(
+        extra: &objc2::runtime::AnyObject,
+        before: &objc2::runtime::AnyObject,
+    ) -> bool {
+        let (Some(extra), Some(before)) = (frame(extra), frame(before)) else {
+            return false;
+        };
+        extra.after().is_some_and(|(event, value)| {
+            std::ptr::eq(&*event, &*before.event) && value == before.used.copied()
+        })
+    }
+
     /// Real frame `frame` was presented, as `presented` tells the commits.
     pub(crate) fn presented(frame: u64) {
         super::commits::presented(frame);

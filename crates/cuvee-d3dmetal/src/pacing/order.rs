@@ -2,8 +2,16 @@
 //! numbered as it is presented, and each copy-out says whether a frame
 //! presented after it was copied out first. That would show the picture
 //! stepping forward, then back.
+//!
+//! Copy-outs committed in order can still finish out of order on the GPU,
+//! each waiting for its own frame's render, and Core Animation then shows
+//! two copies queued for one refresh in the order they finished. A frame
+//! that shares its slot with the frame before it (a refilled batch's extra
+//! frame) waits for that frame's copy-out on the GPU ([`waits_for`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::decide::Fate;
 
 #[cfg(test)]
 mod tests;
@@ -46,5 +54,19 @@ impl Order {
     /// is the same frame copied again: the picture does not step back.
     pub fn copied(&self, number: u64) -> bool {
         number == 0 || self.copied.fetch_max(number, Ordering::Relaxed) <= number
+    }
+}
+
+/// Whether a frame's copy-out, by its `fate`, waits on the GPU for the
+/// copy-out of the frame before it, which the presenter runs at `before`
+/// (None: committed already, or discarded). Only a copy-out committed
+/// after that frame's may wait: both go on one queue, and one waiting for
+/// a signal committed behind it would hold the queue for good. Copy-outs
+/// of one time run in the order they came, so the same time waits.
+pub fn waits_for(before: Option<f64>, fate: Fate) -> bool {
+    match (before, fate) {
+        (None, Fate::CopyNow | Fate::CopyAt { .. }) => true,
+        (Some(before), Fate::CopyAt { copy_at, .. }) => copy_at >= before,
+        (Some(_), Fate::CopyNow) | (_, Fate::Drop) => false,
     }
 }

@@ -355,7 +355,7 @@ impl Ring {
     /// starts where this one would have. The caller holds the lock over
     /// the ring from [`take`](Self::take) to here, so no other use of the
     /// slot came between; a use that is not the slot's latest, or that
-    /// was presented, is not taken back. Whether it was.
+    /// was presented, is not taken back. Returns whether it was taken back.
     pub fn give_back(&mut self, used: Use) -> bool {
         match self.current(used) {
             Some(s) if s.state == State::Rendering => {
