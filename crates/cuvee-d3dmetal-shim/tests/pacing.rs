@@ -1239,6 +1239,46 @@ fn a_layer_the_game_lets_go_is_forgotten() {
     assert!(layers <= most, "{layers} layers kept: {:#?}", log::lines());
 }
 
+/// The longest the state is held in
+/// [`a_frame_shown_while_the_state_is_held_does_not_wait_for_it`] when
+/// nothing lets it go, in seconds: far longer than a handler takes, so a
+/// handler that returns only then waited for the state.
+const HELD_MOST: f64 = 2.0;
+
+/// Core Animation calls a presented handler holding a lock of the layer's,
+/// which a thread holding pacing's state waits for when it sets the layer
+/// up again. The handler does not wait for the state, or both threads
+/// would stop for good; its frame is taken in when the state is let go.
+#[test]
+fn a_frame_shown_while_the_state_is_held_does_not_wait_for_it() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    start(None);
+    let layer = layer(&device);
+    draw(&layer, &queue);
+    let (holds, held) = std::sync::mpsc::channel();
+    let (done, go) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        pacing::testing::hold(|| {
+            holds.send(()).unwrap();
+            go.recv_timeout(std::time::Duration::from_secs_f64(HELD_MOST))
+                .is_ok()
+        })
+    });
+    held.recv().unwrap();
+    // A frame shown a second after its refresh, which is said once the
+    // state takes it in.
+    let late = "a frame was shown +1000.00 ms from its refresh";
+    pacing::testing::shown(key(&layer), 100.0, 99.0);
+    let said = |line: &str| log::lines().iter().any(|l| l.contains(line));
+    assert!(!said(late), "taken in with the state held elsewhere");
+    let _ = done.send(());
+    let let_go = holder.join().unwrap();
+    assert!(let_go, "the handler waited for the state");
+    assert!(said(late), "{:#?}", log::lines());
+}
+
 /// A Metal 4 command buffer of `device`, begun and ended, as D3DMetal's
 /// interpolator buffer is when the generator has encoded into it.
 fn ended_four_buffer(

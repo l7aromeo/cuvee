@@ -25,6 +25,11 @@
 //! ([`cuvee_d3dmetal::pacing::layers`]): a game's first layer is replaced
 //! as it starts, and a layer drawn on no longer takes no part. A layer the
 //! game lets go is let go here too, with its ring.
+//!
+//! Core Animation calls a frame's presented handler holding a lock of the
+//! layer's, so the handler never waits for pacing's state: it leaves its
+//! frame for the thread that holds the state, which takes it in as it lets
+//! go ([`settle`]).
 
 mod clock;
 mod commits;
@@ -61,7 +66,7 @@ use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
 use crate::log;
 use drawable::{Drawable, Frame};
-use lock::{Condvar, Lock};
+use lock::{Condvar, Guard, Lock};
 
 /// The batches between the game's thread and the presenter's.
 static BATCHES: Handoff = Handoff::new();
@@ -231,11 +236,92 @@ struct State {
     mode: Mode,
     /// The game's frame cap through Reflex, for layers made later too.
     target: Option<f64>,
+    /// Emptied storage for [`Shared::late`], so taking the frames shown
+    /// allocates nothing.
+    spare: Vec<Shown>,
+}
+
+/// A frame Core Animation showed, as its presented handler tells it:
+/// layer `key`'s, at `at` (0 when it never was), for the refresh at `slot`
+/// when it was scheduled, its real content of time `content`.
+#[derive(Clone, Copy)]
+struct Shown {
+    key: usize,
+    at: f64,
+    slot: Option<f64>,
+    content: Option<f64>,
+}
+
+/// What a frame shown gives to say, once the state is let go.
+struct Noted {
+    /// How far from its refresh it was shown, when out of its place.
+    off: Option<f64>,
+    /// The worst delay of a real frame so far, when this one's is.
+    worst: Option<f64>,
+}
+
+impl Noted {
+    fn say(&self) {
+        if let Some(off) = self.off {
+            log::count(
+                &OFF,
+                format_args!(
+                    "pacing: a frame was shown {:+.2} ms from its refresh",
+                    off * 1e3
+                ),
+            );
+        }
+        if let Some(worst) = self.worst {
+            let (late, backlogged) = thread::lateness();
+            log::say(format_args!(
+                "pacing: worst real frame delay so far {:.1} ms, content to display \
+                 (copy-outs at most {:.2} ms late, {backlogged} behind another)",
+                worst * 1e3,
+                late * 1e3
+            ));
+        }
+    }
+}
+
+/// The state held. Let go, the frames shown meanwhile are taken in
+/// ([`settle`]): the guard goes first, then `after`.
+struct Held<'a> {
+    guard: Guard<'a, State>,
+    #[allow(dead_code, reason = "held for its drop alone")]
+    after: Settles<'a>,
+}
+
+impl std::ops::Deref for Held<'_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.guard
+    }
+}
+
+/// Takes in the frames shown, when dropped.
+struct Settles<'a>(&'a Shared);
+
+impl Drop for Settles<'_> {
+    fn drop(&mut self) {
+        settle(self.0);
+    }
 }
 
 /// The state, held by one thread at a time.
 struct Shared {
-    state: Lock<State>,
+    /// Reached through [`Shared::state`], and by [`settle`].
+    locked: Lock<State>,
+    /// The frames shown that the state has not taken in yet, oldest first.
+    /// Held only to put one in or to take them all: never across a call.
+    late: Lock<Vec<Shown>>,
+    /// Whether `late` holds any, changed with `late` held.
+    late_any: AtomicBool,
     /// Notified when a slot is freed, for a `nextDrawable` waiting for one.
     freed: Condvar,
 }
@@ -247,14 +333,58 @@ unsafe impl Send for State {}
 fn shared() -> &'static Shared {
     static SHARED: OnceLock<Shared> = OnceLock::new();
     SHARED.get_or_init(|| Shared {
-        state: Lock::new(State {
+        locked: Lock::new(State {
             layers: Vec::new(),
             drawn: Drawn::default(),
             mode: Mode::default(),
             target: None,
+            spare: Vec::new(),
         }),
+        late: Lock::new(Vec::new()),
+        late_any: AtomicBool::new(false),
         freed: Condvar::new(),
     })
+}
+
+impl Shared {
+    /// Waits for the state and holds it.
+    fn state(&self) -> Held<'_> {
+        Held {
+            guard: self.locked.lock(),
+            after: Settles(self),
+        }
+    }
+}
+
+/// Gives the state the frames shown since it last took them, unless a
+/// thread holds it: that thread does this as it lets go.
+///
+/// Core Animation calls a presented handler holding a lock of the layer's,
+/// and a thread holding the state waits for that lock when it sets the
+/// layer up again (after a resize, in `nextDrawable`). A handler that
+/// waited for the state would stop both threads for good, so it never
+/// does: it leaves its frame in [`Shared::late`] and comes here.
+fn settle(shared: &Shared) {
+    while shared.late_any.load(Ordering::Acquire) {
+        let Some(mut state) = shared.locked.try_lock() else {
+            return;
+        };
+        let mut shown = std::mem::take(&mut state.spare);
+        {
+            let mut late = shared.late.lock();
+            std::mem::swap(&mut *late, &mut shown);
+            shared.late_any.store(false, Ordering::Release);
+        }
+        let mut noted = Vec::new();
+        for frame in shown.drain(..) {
+            noted.extend(state.shown(frame));
+        }
+        state.spare = shown;
+        drop(state);
+        for noted in noted {
+            noted.say();
+        }
+    }
 }
 
 impl State {
@@ -427,7 +557,7 @@ fn keep_extra() -> bool {
 /// says it is paced: the batch's other frames are presented there, and the
 /// extra frame goes between them.
 fn keep_extra_of(paced: impl Fn(&Layer) -> bool) -> bool {
-    let mut state = shared().state.lock();
+    let mut state = shared().state();
     state.drain();
     let drawn = state.drawn;
     let Some(l) = state
@@ -618,7 +748,7 @@ pub(crate) fn start() {
         ));
         Mode::Paced
     });
-    shared().state.lock().mode = mode;
+    shared().state().mode = mode;
     let setting = std::env::var_os(DRAIN_ENV);
     let text = setting.as_ref().map(|s| s.to_string_lossy());
     let depth = Depth::from_setting(text.as_deref()).unwrap_or_else(|| {
@@ -661,7 +791,7 @@ pub(crate) fn start() {
 /// The game asked in Reflex's `Sleep` at `now`, before its next frame:
 /// held until the layer drawn on lets that frame begin.
 fn sleep(now: f64) {
-    let mut state = shared().state.lock();
+    let mut state = shared().state();
     let drawn = state.drawn.key();
     let wake = drawn
         .and_then(|key| state.layer(key))
@@ -694,7 +824,7 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
     }
     let key = std::ptr::from_ref(layer) as usize;
     let shared = shared();
-    let mut state = shared.state.lock();
+    let mut state = shared.state();
     // A layer the game let go is let go here, its ring with it; one made
     // since at the address of a layer let go is a new layer.
     state.layers.retain(|l| l.object.load().is_some());
@@ -795,11 +925,11 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
         };
         match presenter::wake(now, until, RING_WAKE_EARLY, Some(SHORT_SLEEP)) {
             Wake::Now => {}
-            Wake::Sleep(seconds) => shared.freed.wait_for(&mut state, seconds),
+            Wake::Sleep(seconds) => shared.freed.wait_for(&mut state.guard, seconds),
             Wake::Exact(seconds) => {
                 drop(state);
                 clock::wait_until(now + seconds);
-                state = shared.state.lock();
+                state = shared.state();
             }
         }
     }
@@ -933,7 +1063,7 @@ fn presented(
     now: f64,
     interval: u32,
 ) -> Option<(Fate, Decision, Option<Retained<Drawable>>)> {
-    let mut state = shared().state.lock();
+    let mut state = shared().state();
     state.drain();
     let drawn = state.drawn.is(frame.key);
     let l = state.layer(frame.key)?;
@@ -987,47 +1117,51 @@ fn presented(
 /// the refresh the presenter placed it at, `content` the real frame's
 /// content time when it was one.
 fn shown(key: usize, at: f64, slot: Option<f64>, content: Option<f64>) {
-    let mut state = shared().state.lock();
-    let drawn = state.drawn.is(key);
-    let Some(l) = state.layer(key) else {
-        return;
-    };
-    l.pacer.shown(at, slot.is_some());
-    if let Some(slot) = slot {
-        l.pacer.reached(slot, at);
+    let shared = shared();
+    {
+        let mut late = shared.late.lock();
+        late.push(Shown {
+            key,
+            at,
+            slot,
+            content,
+        });
+        shared.late_any.store(true, Ordering::Release);
     }
-    // Only the layer drawn on asks anything of the next batch.
-    if drawn {
-        ask(l.pacer.drain_signal());
-    }
-    let refresh = l.pacer.meter().refresh();
-    let off = slot
-        .map(|slot| at - slot)
-        .filter(|off| at > 0.0 && off.abs() > OFF_SLOT * refresh);
-    let worst = content
-        .map(|content| at - content)
-        .filter(|delay| at > 0.0 && *delay > l.worst_real + WORSE_BY);
-    if let Some(worst) = worst {
-        l.worst_real = worst;
-    }
-    drop(state);
-    if let Some(off) = off {
-        log::count(
-            &OFF,
-            format_args!(
-                "pacing: a frame was shown {:+.2} ms from its refresh",
-                off * 1e3
-            ),
-        );
-    }
-    if let Some(worst) = worst {
-        let (late, backlogged) = thread::lateness();
-        log::say(format_args!(
-            "pacing: worst real frame delay so far {:.1} ms, content to display \
-             (copy-outs at most {:.2} ms late, {backlogged} behind another)",
-            worst * 1e3,
-            late * 1e3
-        ));
+    settle(shared);
+}
+
+impl State {
+    /// Tells `frame`'s layer's pacer it was shown; what there is to say of
+    /// it comes back.
+    fn shown(&mut self, frame: Shown) -> Option<Noted> {
+        let Shown {
+            key,
+            at,
+            slot,
+            content,
+        } = frame;
+        let drawn = self.drawn.is(key);
+        let l = self.layer(key)?;
+        l.pacer.shown(at, slot.is_some());
+        if let Some(slot) = slot {
+            l.pacer.reached(slot, at);
+        }
+        // Only the layer drawn on asks anything of the next batch.
+        if drawn {
+            ask(l.pacer.drain_signal());
+        }
+        let refresh = l.pacer.meter().refresh();
+        let off = slot
+            .map(|slot| at - slot)
+            .filter(|off| at > 0.0 && off.abs() > OFF_SLOT * refresh);
+        let worst = content
+            .map(|content| at - content)
+            .filter(|delay| at > 0.0 && *delay > l.worst_real + WORSE_BY);
+        if let Some(worst) = worst {
+            l.worst_real = worst;
+        }
+        (off.is_some() || worst.is_some()).then_some(Noted { off, worst })
     }
 }
 
@@ -1035,7 +1169,7 @@ fn shown(key: usize, at: f64, slot: Option<f64>, content: Option<f64>) {
 /// ended at `end`: its lead learns from it, and one that ended past its
 /// slot missed that vblank, said.
 fn copied(key: usize, took: f64, end: f64, slot: f64) {
-    let mut state = shared().state.lock();
+    let mut state = shared().state();
     let Some(l) = state.layer(key) else {
         return;
     };
@@ -1089,7 +1223,7 @@ static OFF: Tally = Tally::new();
 fn release(frame: &Frame) {
     frame.done.store(true, Ordering::Release);
     let shared = shared();
-    let mut state = shared.state.lock();
+    let mut state = shared.state();
     if let Some(l) = state.layer(frame.key) {
         l.ring.free(frame.used);
     }
@@ -1160,9 +1294,24 @@ pub(crate) mod testing {
         Some(drawable.ivars().key)
     }
 
+    /// Holds the state while `held` runs, as a thread in `nextDrawable`
+    /// does while it sets its layer up.
+    pub(crate) fn hold<R>(held: impl FnOnce() -> R) -> R {
+        let state = super::shared().state();
+        let result = held();
+        drop(state);
+        result
+    }
+
+    /// Core Animation showed a frame of the layer keyed `key` at `at`,
+    /// scheduled for the refresh at `slot`, as its presented handler tells.
+    pub(crate) fn shown(key: usize, at: f64, slot: f64) {
+        super::shown(key, at, Some(slot), None);
+    }
+
     /// How many layers pacing keeps.
     pub(crate) fn layers() -> usize {
-        super::shared().state.lock().layers.len()
+        super::shared().state().layers.len()
     }
 
     /// Lets the kept extra frame go, unshown.

@@ -13,8 +13,8 @@ use std::time::Duration;
 use libc::{
     PTHREAD_PRIO_INHERIT, pthread_cond_broadcast, pthread_cond_init, pthread_cond_t,
     pthread_cond_timedwait_relative_np, pthread_cond_wait, pthread_mutex_init, pthread_mutex_lock,
-    pthread_mutex_t, pthread_mutex_unlock, pthread_mutexattr_destroy, pthread_mutexattr_init,
-    pthread_mutexattr_t, timespec,
+    pthread_mutex_t, pthread_mutex_trylock, pthread_mutex_unlock, pthread_mutexattr_destroy,
+    pthread_mutexattr_init, pthread_mutexattr_t, timespec,
 };
 
 unsafe extern "C" {
@@ -71,6 +71,15 @@ impl<T> Lock<T> {
         // guard's life and unlocked once in its drop.
         unsafe { pthread_mutex_lock(self.raw.get()) };
         Guard { lock: self }
+    }
+
+    /// Holds the mutex when no thread holds it, this one included, and
+    /// never waits.
+    pub(crate) fn try_lock(&self) -> Option<Guard<'_, T>> {
+        // SAFETY: an initialised mutex; taken (0), this thread holds it
+        // for the guard's life and unlocks it once in the guard's drop.
+        let taken = unsafe { pthread_mutex_trylock(self.raw.get()) } == 0;
+        taken.then_some(Guard { lock: self })
     }
 }
 
