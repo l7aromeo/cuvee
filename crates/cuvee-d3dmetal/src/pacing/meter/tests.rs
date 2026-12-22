@@ -1248,6 +1248,50 @@ fn a_refilled_batch_shows_an_extra_frame_at_fifths_on_the_slot_before_it() {
     assert_eq!(at(r[4]), at(p[3]), "the real frame keeps its slot");
 }
 
+/// When each of the game's own presents of batch 3 and batch 4 may go,
+/// presented as soon as there is room; batch 3 is refilled or not.
+fn presents_with_room(refill: bool) -> Vec<f64> {
+    let mut m = after_a_4x_batch();
+    m.set_ring(RING_WIDE);
+    if refill {
+        assert!(m.ask(Ask::Refill));
+        // The extra frame is encoded with the last generated frame.
+        m.encoded();
+    }
+    let (mut now, mut went) = (1.05, Vec::new());
+    let mut present = |m: &mut Meter, own: bool| {
+        if own {
+            now = f64::max(now, m.room_at(now));
+            went.push(now);
+        }
+        m.present(now)
+    };
+    for k in 0..3 {
+        assert!(!present(&mut m, true).real, "present {k}");
+    }
+    if refill {
+        // Cuvee presents it, right after the game's last generated frame.
+        assert!(!present(&mut m, false).real);
+    }
+    assert!(present(&mut m, true).real);
+    m.content(4, 1.02 + 8.0 * REFRESH);
+    report(&mut m, 4, Some(3));
+    for k in 0..4 {
+        assert_eq!(present(&mut m, true).real, k == 3, "present {k}");
+    }
+    went
+}
+
+#[test]
+fn a_refills_extra_frame_holds_the_game_no_longer() {
+    let without = presents_with_room(false);
+    assert!(
+        without.windows(2).any(|w| w[1] - w[0] > REFRESH / 2.0),
+        "the game is held: {without:?}"
+    );
+    assert_eq!(presents_with_room(true), without);
+}
+
 #[test]
 fn a_refill_called_off_shows_the_batch_as_always() {
     let mut plain = after_a_4x_batch();

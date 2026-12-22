@@ -110,6 +110,15 @@ pub struct Decision {
     pub frame: u64,
 }
 
+/// A frame waiting in the ring.
+#[derive(Clone, Copy, Debug)]
+struct Waiting {
+    /// When its copy-out starts.
+    copied: f64,
+    /// Whether it is a refilled batch's extra frame, Cuvee's own.
+    extra: bool,
+}
+
 /// What a present's hand-over told the meter that its count did not
 /// ([`Meter::handed`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -180,8 +189,8 @@ pub struct Meter {
     overflow: u32,
     restarts: u32,
     most_in_ring: usize,
-    /// Copy-out times of frames waiting in the ring, in slot order.
-    copies: VecDeque<f64>,
+    /// The frames waiting in the ring, in slot order.
+    copies: VecDeque<Waiting>,
     /// How long the next present was held for a ring slot.
     held: f64,
     /// How far past its delay's refresh the last scheduled frame went, as
@@ -330,19 +339,25 @@ impl Meter {
     }
 
     /// When the next frame may be presented, at or after `now`: at once
-    /// while fewer than a batch (generated + 1) wait in the ring, else at
-    /// the copy-out that brings them under it. The game is held until then,
-    /// so at most one batch is queued, and the ring's other slot is the one
-    /// the next frame is rendered into.
+    /// while fewer than a batch (generated + 1) of the game's own wait in
+    /// the ring, else at the copy-out that brings them under it. The game
+    /// is held until then, so at most one batch is queued, and the ring's
+    /// other slot is the one the next frame is rendered into. A refilled
+    /// batch's extra frame is Cuvee's, in a slot kept for it
+    /// ([`ring`](super::ring)): counted, it would hold the game a refresh
+    /// longer, and one held that long leaves a generated frame out to
+    /// catch up.
     pub fn room_at(&mut self, now: f64) -> f64 {
-        let waiting = self.in_ring(now);
-        let most = self.ring.min(self.generated as usize + 1).max(1);
+        self.in_ring(now);
+        let most = self.ring.min(self.own_generated() as usize + 1).max(1);
+        let mut own = self.copies.iter().filter(|w| !w.extra);
+        let waiting = own.clone().count();
         if waiting < most {
             return now;
         }
         // Copy-outs are in slot order: the first of the frames beyond the
         // limit less one frees room.
-        self.copies.get(waiting - most).copied().unwrap_or(now)
+        own.nth(waiting - most).map_or(now, |w| w.copied)
     }
 
     /// Real frame `frame`'s `SIMULATION_START` at `t`.
@@ -728,7 +743,10 @@ impl Meter {
         if self.in_ring(now) >= self.ring {
             self.overflow += 1;
         }
-        self.copies.push_back(copy_start(at, self.ahead));
+        self.copies.push_back(Waiting {
+            copied: copy_start(at, self.ahead),
+            extra,
+        });
         self.most_in_ring = self.most_in_ring.max(self.copies.len());
         self.last = Some(at);
         self.ideal = Some(time);
@@ -777,10 +795,7 @@ impl Meter {
     /// it is still ahead of `now`; else `now`.
     pub fn overtakes_until(&mut self, now: f64) -> f64 {
         self.in_ring(now);
-        self.copies
-            .back()
-            .copied()
-            .map_or(now, |last| last.max(now))
+        self.copies.back().map_or(now, |last| last.copied.max(now))
     }
 
     /// A present the meter does not pace at `now`: through at once, unless
@@ -793,7 +808,10 @@ impl Meter {
             return What::PassThrough;
         };
         let at = last + self.refresh;
-        self.copies.push_back(copy_start(at, self.ahead));
+        self.copies.push_back(Waiting {
+            copied: copy_start(at, self.ahead),
+            extra: false,
+        });
         self.most_in_ring = self.most_in_ring.max(self.copies.len());
         self.last = Some(at);
         self.ideal = Some(at);
@@ -804,7 +822,7 @@ impl Meter {
     /// Frames waiting in the ring at `now`: those whose copy-out, its lead
     /// before their slot, is still ahead.
     fn in_ring(&mut self, now: f64) -> usize {
-        while self.copies.front().is_some_and(|&c| c <= now) {
+        while self.copies.front().is_some_and(|w| w.copied <= now) {
             self.copies.pop_front();
         }
         self.copies.len()

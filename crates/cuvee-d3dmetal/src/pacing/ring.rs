@@ -15,8 +15,9 @@
 //!
 //! Size: one slot per frame of a batch plus one being shown, more with
 //! vsync for the frame latency's queued presents, between [`FEWEST_SLOTS`]
-//! and [`MOST_SLOTS`], within [`MOST_RING_BYTES`]. A larger need is
-//! refused: the layer's own drawables are handed out instead, so pacing
+//! and [`MOST_SLOTS`], within [`MOST_RING_BYTES`]. Where those limits leave
+//! room, a batch that can be refilled gets one slot more, for the extra
+//! frame ([`Need::extra`]). A larger need is refused: the layer's own drawables are handed out instead, so pacing
 //! turns itself off for that layer (frames are shown as they come) until
 //! the need fits again, and the refusal is told once, not every frame. The
 //! ring grows at once and shrinks only after a smaller need has held for
@@ -29,12 +30,14 @@
 #[cfg(test)]
 mod tests;
 
+use super::meter::drainable;
 use crate::mfg::format::{BGRA8_UNORM, RGB10A2_UNORM};
 
 /// The fewest slots: one being shown, one being rendered.
 pub const FEWEST_SLOTS: usize = 2;
 /// The most slots: 8 frames per batch plus one, the most frame generation
-/// is read as asking for (DLSS frame generation goes to 4x: 5 slots).
+/// is read as asking for (DLSS frame generation goes to 4x: 5 slots, and
+/// one for a refill's extra frame).
 pub const MOST_SLOTS: usize = 9;
 /// Bytes of one 4K slot in the widest format a layer takes (8 bytes a
 /// pixel: RGBA16Float, the HDR format).
@@ -116,6 +119,15 @@ impl Need {
             slots = slots.max(MOST_SLOTS.min(queue));
         }
         slots
+    }
+
+    /// The slots worth having beyond those: one for the extra frame of a
+    /// batch the drain refills ([`drain`](super::drain)). That frame keeps
+    /// its slot from its batch's first encode until it is copied out, for
+    /// up to two batches. Taken from the batch's own slots, it would leave
+    /// the game one fewer for as long.
+    pub fn extra(&self) -> usize {
+        usize::from(drainable(self.frames_per_batch.saturating_sub(1)))
     }
 }
 
@@ -238,20 +250,23 @@ impl Ring {
     /// `now`: built or rebuilt for a new shape, grown at once, shrunk once
     /// a smaller need has held long enough and the slots going hold no
     /// frame. A need past the limits is refused, and the ring kept as it
-    /// is for the frames it holds.
+    /// is for the frames it holds; the extra frame's slot is left out
+    /// rather than refused.
     pub fn fit(&mut self, shape: Shape, need: Need, now: f64) -> Result<Change, Refused> {
-        let wanted = need.slots();
-        let bytes = shape.slot_bytes().saturating_mul(wanted as u64);
-        let why = if wanted > MOST_SLOTS {
-            Some(Why::TooMany { slots: wanted })
-        } else if bytes > MOST_RING_BYTES {
-            Some(Why::TooLarge {
-                slots: wanted,
-                bytes,
-            })
-        } else {
-            None
+        let past = |slots: usize| {
+            let bytes = shape.slot_bytes().saturating_mul(slots as u64);
+            if slots > MOST_SLOTS {
+                Some(Why::TooMany { slots })
+            } else if bytes > MOST_RING_BYTES {
+                Some(Why::TooLarge { slots, bytes })
+            } else {
+                None
+            }
         };
+        let least = need.slots();
+        let why = past(least);
+        let whole = least.saturating_add(need.extra());
+        let wanted = if past(whole).is_none() { whole } else { least };
         if let Some(why) = why {
             let news = self.refused != Some((shape, why));
             self.refused = Some((shape, why));

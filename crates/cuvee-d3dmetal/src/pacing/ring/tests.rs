@@ -30,7 +30,7 @@ fn built(frames_per_batch: u32) -> Ring {
     assert_eq!(
         r.fit(QHD, need(frames_per_batch), 0.0),
         Ok(Change::Rebuilt {
-            slots: need(frames_per_batch).slots()
+            slots: need(frames_per_batch).slots() + need(frames_per_batch).extra()
         })
     );
     r
@@ -43,6 +43,35 @@ fn a_batch_takes_its_frames_plus_one_slot_and_never_fewer_than_two() {
     assert_eq!(need(2).slots(), 3);
     assert_eq!(need(4).slots(), 5);
     assert_eq!(need(8).slots(), MOST_SLOTS);
+}
+
+#[test]
+fn a_batch_that_can_be_refilled_gets_a_slot_for_the_extra_frame() {
+    for (frames, slots) in [(0, 2), (1, 2), (2, 3), (3, 5), (4, 6), (7, 9)] {
+        let mut r = Ring::default();
+        assert_eq!(
+            r.fit(QHD, need(frames), 0.0),
+            Ok(Change::Rebuilt { slots }),
+            "{frames} frames a batch"
+        );
+    }
+}
+
+#[test]
+fn the_extra_frames_slot_is_left_out_where_the_limits_have_no_room() {
+    // 8x takes the most slots by itself.
+    let mut r = Ring::default();
+    assert_eq!(r.fit(QHD, need(8), 0.0), Ok(Change::Rebuilt { slots: 9 }));
+    // Five slots of a 5K HDR screen fit the memory limit, six do not.
+    let wide = Shape {
+        width: 5120,
+        height: 2880,
+        format: RGBA16_FLOAT,
+    };
+    assert!(wide.slot_bytes() * 5 <= MOST_RING_BYTES);
+    assert!(wide.slot_bytes() * 6 > MOST_RING_BYTES);
+    let mut r = Ring::default();
+    assert_eq!(r.fit(wide, need(4), 0.0), Ok(Change::Rebuilt { slots: 5 }));
 }
 
 #[test]
@@ -127,7 +156,7 @@ fn the_same_need_and_shape_change_nothing() {
     let mut r = built(3);
     assert!(!r.is_empty());
     assert_eq!(r.fit(QHD, need(3), 1.0), Ok(Change::Same));
-    assert_eq!(r.len(), 4);
+    assert_eq!(r.len(), 5);
     assert_eq!(r.generation(), 1);
 }
 
@@ -138,7 +167,7 @@ fn a_new_size_or_format_rebuilds_every_slot() {
     let bigger = Shape { width: 3840, ..QHD };
     assert_eq!(
         r.fit(bigger, need(3), 1.0),
-        Ok(Change::Rebuilt { slots: 4 })
+        Ok(Change::Rebuilt { slots: 5 })
     );
     assert_eq!(r.generation(), 2);
     assert_eq!(r.in_use(), 0, "the new slots are free");
@@ -146,7 +175,7 @@ fn a_new_size_or_format_rebuilds_every_slot() {
         format: RGBA16_FLOAT,
         ..bigger
     };
-    assert_eq!(r.fit(hdr, need(3), 2.0), Ok(Change::Rebuilt { slots: 4 }));
+    assert_eq!(r.fit(hdr, need(3), 2.0), Ok(Change::Rebuilt { slots: 5 }));
     assert_eq!(r.generation(), 3);
     // A use of an old generation changes nothing in the new ring.
     let Some(used) = used else {
@@ -167,7 +196,7 @@ fn a_larger_need_grows_the_ring_at_once_keeping_its_slots() {
     };
     assert_eq!(
         r.fit(QHD, need(3), 0.1),
-        Ok(Change::Grown { from: 2, to: 4 })
+        Ok(Change::Grown { from: 2, to: 5 })
     );
     assert_eq!(r.generation(), 1, "the kept slots are the same ones");
     assert_eq!(r.state(held.slot), Some(State::Rendering));
@@ -182,10 +211,10 @@ fn a_smaller_need_shrinks_the_ring_after_it_has_held() {
         r.fit(QHD, need(1), 10.0 + SHRINK_HOLD - 0.01),
         Ok(Change::Same)
     );
-    assert_eq!(r.len(), 5, "not before the hold");
+    assert_eq!(r.len(), 6, "not before the hold");
     assert_eq!(
         r.fit(QHD, need(1), 10.0 + SHRINK_HOLD),
-        Ok(Change::Shrunk { from: 5, to: 2 })
+        Ok(Change::Shrunk { from: 6, to: 2 })
     );
     assert_eq!(r.len(), 2);
     assert_eq!(r.generation(), 1, "the kept slots are the same ones");
@@ -199,7 +228,7 @@ fn a_shrink_goes_to_the_largest_need_seen_during_the_hold() {
     r.fit(QHD, need(1), 2.0).ok();
     assert_eq!(
         r.fit(QHD, need(1), SHRINK_HOLD),
-        Ok(Change::Shrunk { from: 5, to: 3 })
+        Ok(Change::Shrunk { from: 6, to: 3 })
     );
 }
 
@@ -216,7 +245,7 @@ fn a_need_back_at_the_rings_size_restarts_the_hold() {
     );
     assert_eq!(
         r.fit(QHD, need(1), 4.5 + SHRINK_HOLD),
-        Ok(Change::Shrunk { from: 5, to: 2 })
+        Ok(Change::Shrunk { from: 6, to: 2 })
     );
 }
 
@@ -226,13 +255,13 @@ fn a_larger_need_during_the_hold_grows_and_restarts_it() {
     r.fit(QHD, need(1), 0.0).ok();
     assert_eq!(
         r.fit(QHD, need(4), 1.0),
-        Ok(Change::Grown { from: 3, to: 5 })
+        Ok(Change::Grown { from: 3, to: 6 })
     );
     assert_eq!(r.fit(QHD, need(1), 2.0), Ok(Change::Same));
     assert_eq!(r.fit(QHD, need(1), SHRINK_HOLD + 1.0), Ok(Change::Same));
     assert_eq!(
         r.fit(QHD, need(1), SHRINK_HOLD + 2.0),
-        Ok(Change::Shrunk { from: 5, to: 2 })
+        Ok(Change::Shrunk { from: 6, to: 2 })
     );
 }
 
@@ -248,7 +277,7 @@ fn dynamic_counts_that_keep_returning_to_the_top_never_shrink_the_ring() {
         }
     }
     assert_eq!(changes, 0);
-    assert_eq!(r.len(), 5);
+    assert_eq!(r.len(), 6);
 }
 
 #[test]
@@ -268,7 +297,7 @@ fn the_ring_shrinks_only_once_its_last_slots_hold_no_frame() {
     r.free(uses[3]);
     assert_eq!(
         r.fit(QHD, need(1), SHRINK_HOLD + 2.0),
-        Ok(Change::Shrunk { from: 5, to: 2 })
+        Ok(Change::Shrunk { from: 6, to: 2 })
     );
 }
 
@@ -281,7 +310,7 @@ fn a_frame_in_a_kept_slot_does_not_hold_the_shrink_back() {
     r.fit(QHD, need(1), 0.0).ok();
     assert_eq!(
         r.fit(QHD, need(1), SHRINK_HOLD),
-        Ok(Change::Shrunk { from: 5, to: 2 })
+        Ok(Change::Shrunk { from: 6, to: 2 })
     );
     assert!(r.presented(first), "slot 0 kept its frame");
 }
