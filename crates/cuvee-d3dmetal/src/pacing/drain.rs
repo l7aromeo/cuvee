@@ -107,6 +107,8 @@
 
 use std::cmp::Ordering;
 
+use super::meter::MOST_QUEUED;
+
 #[cfg(test)]
 mod tests;
 
@@ -231,6 +233,12 @@ pub const STEADY: usize = 32;
 /// refreshes without a new frame.
 pub const BARE: usize = 8;
 
+/// Batches reported after one drained or refilled by which its dropped or
+/// extra frame has come, if it ever does: with [`MOST_QUEUED`] waiting
+/// behind it, the next one reported has the meter leave it. A game can cut a
+/// batch short, and its real frame can go untold.
+const OVERDUE: usize = MOST_QUEUED + 1;
+
 /// Empty slots of the schedule's own remembered, to set against the next
 /// frame read: a few batches' worth.
 const MOST_GAPS: usize = 16;
@@ -282,6 +290,8 @@ pub struct Drain {
     round: bool,
     /// Batches taken whose frame is not dropped or placed yet.
     pending: u32,
+    /// Batches reported since the last one taken.
+    since: usize,
     /// The round's mark: the slot of the last frame placed before its
     /// latest drop, or of its extra frame. The round ends once a frame
     /// placed after it is shown.
@@ -338,6 +348,7 @@ impl Default for Drain {
             told: false,
             round: false,
             pending: 0,
+            since: 0,
             mark: None,
             holes: Vec::new(),
             seen: std::collections::VecDeque::new(),
@@ -622,9 +633,16 @@ impl Drain {
 
     /// A batch began. `fills`: whether an extra frame in every batch would
     /// leave no slot empty ([`Meter::fills`](super::meter::Meter::fills)).
+    /// A round awaits no frame past `OVERDUE`: it would never end, and
+    /// nothing would be drained or refilled after it.
     pub fn batch(&mut self, fills: bool) {
         self.rest = self.rest.saturating_sub(1);
         self.fills = fills;
+        self.since = self.since.saturating_add(1);
+        if self.since >= OVERDUE {
+            self.pending = 0;
+            self.round = self.owed > 0 || self.mark.is_some();
+        }
     }
 
     /// What to set the generator's ask for its next batch to: raised to
@@ -698,6 +716,7 @@ impl Drain {
         // Counted from the next batch's beginning: this one's has come.
         self.rest = self.spacing.rest();
         self.pending += 1;
+        self.since = 0;
         match self.kind {
             Ask::Drain => self.drains += 1,
             Ask::Refill => self.refills += 1,

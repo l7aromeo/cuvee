@@ -2409,6 +2409,43 @@ fn a_drained_batch_whose_frame_to_drop_never_came_still_ends_the_drains_round() 
 }
 
 #[test]
+fn a_refilled_batch_whose_end_is_never_told_leaves_a_later_one_to_be_refilled() {
+    let floor = crate::pacing::drain::FLOOR;
+    let (mut p, t) = pacing_4x(Depth::Spare);
+    reached(&mut p, t, floor);
+    assert_eq!(p.drain_signal(), Some(Ask::Refill));
+    let whole = [
+        Handed::Generated(1),
+        Handed::Generated(2),
+        Handed::Generated(3),
+        Handed::Real,
+    ];
+    for n in 4..=9u32 {
+        let t = t + f64::from(n - 3) / 36.0;
+        p.content(n.into(), t);
+        report(&mut p, n.into(), Some(3));
+        let mut told = &whole[..];
+        if n == 4 {
+            assert!(p.asked(Ask::Refill));
+            // Its last generated frame is left out and its real frame not
+            // told: the next batch's first one comes next.
+            told = &whole[..2];
+        }
+        for &handed in told {
+            p.handed(handed);
+            let (fate, decision) = p.present(t + GAME_WORK);
+            assert_eq!(decision.frame, n.into());
+            let Fate::CopyAt { slot, .. } = fate else {
+                panic!("batch {n}: {fate:?}");
+            };
+            p.shown(slot + f64::from(floor) * HZ144, true);
+            reached(&mut p, slot, floor);
+        }
+    }
+    assert_eq!(p.drain_signal(), Some(Ask::Refill));
+}
+
+#[test]
 fn a_batch_told_in_full_changes_nothing_of_the_drain() {
     let (mut p, t) = pacing_4x(Depth::Full);
     let mut counted = p.clone();

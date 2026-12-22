@@ -617,6 +617,67 @@ fn a_drain_cancelled_then_taken_again_ends_after_its_drop() {
 }
 
 #[test]
+fn a_round_waits_no_longer_for_a_frame_than_its_batch_can_be_shown() {
+    for (mut drain, late, ask) in [
+        (full(), FLOOR + 1, Ask::Drain),
+        (spare(), FLOOR, Ask::Refill),
+    ] {
+        frame(&mut drain, 0, late);
+        assert_eq!(drain.signal(), Some(ask));
+        drain.taken(ask);
+        for after in 1..=4 {
+            frame(&mut drain, after, late);
+            assert_eq!(
+                drain.wants(),
+                Ask::Nothing,
+                "{ask:?}, {after} batches after"
+            );
+            drain.batch(true);
+        }
+        frame(&mut drain, 5, late);
+        assert_eq!(drain.signal(), Some(ask));
+    }
+}
+
+#[test]
+fn a_rounds_later_drop_ends_it_when_an_earlier_one_never_came() {
+    let mut drain = full();
+    frame(&mut drain, 0, FLOOR + 2);
+    for _ in 0..2 {
+        assert_eq!(drain.signal(), Some(Ask::Drain));
+        drain.taken(Ask::Drain);
+        // Counted from the batch taken last: three after each are too few.
+        for _ in 0..3 {
+            drain.batch(true);
+        }
+    }
+    drain.dropped(Some(slot(5)));
+    assert_eq!(drain.round_state().2, 1, "one drop still awaited");
+    drain.batch(true);
+    assert_eq!(drain.round_state().2, 0);
+    frame(&mut drain, 5, FLOOR + 1);
+    assert_eq!(drain.wants(), Ask::Nothing, "placed before the drop");
+    frame(&mut drain, 6, FLOOR + 1);
+    assert_eq!(drain.wants(), Ask::Drain);
+}
+
+#[test]
+fn a_drain_still_owed_keeps_a_round_whose_drop_never_came() {
+    let mut drain = full();
+    drain.set_spacing(Spacing::Spaced);
+    frame(&mut drain, 0, FLOOR + 2);
+    assert_eq!(drain.signal(), Some(Ask::Drain));
+    drain.taken(Ask::Drain);
+    for _ in 0..4 {
+        drain.batch(true);
+    }
+    assert_eq!(drain.round_state(), (Ask::Drain, 1, 0));
+    // Read during the round, a shallower frame changes nothing of it.
+    frame(&mut drain, 1, FLOOR);
+    assert_eq!(drain.signal(), Some(Ask::Drain));
+}
+
+#[test]
 fn a_batch_retimed_another_way_than_the_round_asks_is_not_the_rounds() {
     // A refill's round, and a batch drained for an ask made before it.
     let mut drain = spare();
