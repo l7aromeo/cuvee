@@ -75,7 +75,7 @@ fn stalls_close_together_are_made_up_for_in_full() {
     after_late(&mut s, late);
     // Each counts from the one before, for twice as long as it takes to
     // forget one.
-    let apart = (APART / SPAN) as usize;
+    let apart = (LATELY / SPAN) as usize;
     for frame in 1..=2 * apart {
         assert_eq!(after_late(&mut s, late), SPAN - late, "frame {frame}");
     }
@@ -85,9 +85,21 @@ fn stalls_close_together_are_made_up_for_in_full() {
         }
     };
     quiet(&mut s, apart - 1);
-    assert_eq!(after_late(&mut s, late), SPAN - late, "{APART} s after");
+    assert_eq!(after_late(&mut s, late), SPAN - late, "{LATELY} s after");
     quiet(&mut s, apart);
     assert_eq!(after_late(&mut s, late), SPAN, "later than that");
+}
+
+#[test]
+fn a_stall_as_long_as_a_batch_is_made_up_for_by_a_part_alone_however_soon() {
+    let mut s = Sleep::default();
+    s.wake(1.0, Some(SPAN), REFRESH);
+    after_late(&mut s, REFRESH);
+    let part = 0.5 * REFRESH;
+    let shorter = SPAN - part;
+    assert_eq!(after_late(&mut s, shorter), SPAN - shorter);
+    assert_eq!(after_late(&mut s, SPAN), SPAN);
+    assert_eq!(after_late(&mut s, SPAN + part), SPAN - part);
 }
 
 #[test]

@@ -453,6 +453,53 @@ fn an_empty_slot_of_the_games_asks_a_refill_only_of_frames_shown_after_it() {
 }
 
 #[test]
+fn what_the_games_late_frames_use_up_is_left_queued() {
+    let mut drain = spare();
+    drain.keep(SPARE + 2);
+    for deeper in 0..=2 {
+        frame(&mut drain, deeper, FLOOR + SPARE + deeper);
+        assert_eq!(drain.wants(), Ask::Nothing, "{deeper} past the spare");
+    }
+    frame(&mut drain, 3, FLOOR + SPARE + 3);
+    assert_eq!(drain.round_state(), (Ask::Drain, 1, 0), "down to there");
+}
+
+#[test]
+fn late_frames_that_use_up_less_than_the_spare_leave_the_spare() {
+    let mut drain = spare();
+    drain.keep(SPARE - 1);
+    frame(&mut drain, 0, FLOOR + SPARE);
+    assert_eq!(drain.wants(), Ask::Nothing);
+    frame(&mut drain, 1, FLOOR + SPARE + 1);
+    assert_eq!(drain.round_state(), (Ask::Drain, 1, 0));
+}
+
+#[test]
+fn a_refill_brings_back_the_spare_alone() {
+    let mut drain = spare();
+    drain.keep(SPARE + 2);
+    frame(&mut drain, 0, FLOOR);
+    assert_eq!(drain.round_state(), (Ask::Refill, SPARE, 0));
+}
+
+#[test]
+fn drained_to_core_animation_alone_nothing_is_kept_for_late_frames() {
+    let mut drain = full();
+    drain.keep(2);
+    frame(&mut drain, 0, FLOOR + 1);
+    assert_eq!(drain.round_state(), (Ask::Drain, 1, 0));
+}
+
+#[test]
+fn a_reset_forgets_the_late_frames() {
+    let mut drain = spare();
+    drain.keep(SPARE + 1);
+    drain.reset();
+    frame(&mut drain, 0, FLOOR + SPARE + 1);
+    assert_eq!(drain.wants(), Ask::Drain);
+}
+
+#[test]
 fn a_game_too_slow_to_keep_the_spare_is_drained_but_not_refilled() {
     let mut drain = spare();
     drain.batch(false);

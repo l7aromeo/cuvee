@@ -65,8 +65,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use super::drain::Ask;
+use super::drain::{Ask, DRAWABLES};
 use super::handed::Handed;
+use super::late::Late;
 use super::lead::FIRST_LEAD;
 use super::reflex::MOST_STARTS;
 use super::ring::FEWEST_SLOTS;
@@ -75,8 +76,8 @@ use super::{copy_start, nearest_refresh, next_refresh, past};
 #[cfg(test)]
 mod tests;
 
-/// Frames whose need sets the steady delay: the largest over this many, so
-/// L moves seldom.
+/// Frames whose need sets the steady delay (`Meter::need`), so L moves
+/// seldom.
 pub const WINDOW: usize = 256;
 /// Frames whose least need tells a hitch: a fifth of a second at 144 Hz,
 /// longer than a hitch's own frames, and short enough to follow a game
@@ -173,8 +174,11 @@ pub struct Lost {
 /// The delay a frame needed.
 #[derive(Clone, Copy, Debug)]
 struct Need {
-    /// From its content time to the first refresh it could make, in seconds.
+    /// From its content time to the earliest it could be shown, were a
+    /// refresh right then, in seconds.
     late: f64,
+    /// Its batch, by its real frame.
+    batch: u64,
     /// A hitch made it: it asks nothing of L.
     hitch: bool,
 }
@@ -249,14 +253,19 @@ pub struct Meter {
     /// This batch's [`Reported::ready`] and [`Reported::held`].
     ready: f64,
     held: f64,
-    /// How far past its delay's refresh the last scheduled frame went, as
-    /// the refreshes before it were taken.
+    /// How long the present to come was held for a ring slot, in seconds.
+    own_hold: f64,
+    /// The refresh the last frame of this batch could have had, had no frame
+    /// of the batches before it been in the way; None before its first.
+    could: Option<f64>,
+    /// [`Meter::pushed`] of the last scheduled frame.
     pushed: f64,
     times: BTreeMap<u64, f64>,
     /// The frames of the last [`MOST_STARTS`] `PRESENT_START`s, by number.
     starts: BTreeMap<u64, u64>,
     /// The delays the last [`WINDOW`] frames needed, hitches included.
     needs: VecDeque<Need>,
+    late: Late,
 }
 
 impl Default for Meter {
@@ -295,10 +304,13 @@ impl Default for Meter {
             copies: VecDeque::new(),
             ready: 0.0,
             held: 0.0,
+            own_hold: 0.0,
+            could: None,
             pushed: 0.0,
             times: BTreeMap::new(),
             starts: BTreeMap::new(),
             needs: VecDeque::new(),
+            late: Late::default(),
         }
     }
 }
@@ -686,6 +698,7 @@ impl Meter {
         if given != was {
             self.needs.clear();
             self.delay = 0.0;
+            self.late.clear();
         }
         // The frames the old pace scheduled are still ahead, and this
         // batch's real frame goes after them: under the smaller count's
@@ -694,6 +707,7 @@ impl Meter {
         self.lead_count = self.generated.max(batch.generated);
         self.generated = batch.generated;
         self.seen = 0;
+        self.could = None;
         self.name();
     }
 
@@ -796,17 +810,26 @@ impl Meter {
         self.ask == Ask::Drain && !real && index == self.generated
     }
 
-    /// How far past the refresh its delay gave it the last scheduled frame
-    /// went, as the refreshes before it were taken: the game's lead over
-    /// the display, when every frame shows one.
+    /// How far past its own refresh the last scheduled frame went, as the
+    /// refreshes before it were taken, in seconds: the game's lead over the
+    /// display, when every frame shows one. Its own refresh is the one its
+    /// delay gives it, and comes after that of the batch's frame before it,
+    /// as a batch's frames come nearly together and go one a refresh.
     pub fn pushed(&self) -> f64 {
         self.pushed
+    }
+
+    /// The most refreshes one of the game's frames was late by lately
+    /// ([`Late::most`]).
+    pub fn latest(&self) -> u32 {
+        self.late.most()
     }
 
     /// A present was held for a ring slot from `from` until `until`: it,
     /// and every frame behind it of the batches reported by then, could
     /// have come that much sooner.
     pub fn held(&mut self, from: f64, until: f64) {
+        self.own_hold = until - from;
         let since = |ready: f64| (until - from.max(ready)).max(0.0);
         self.held += since(self.ready);
         for batch in &mut self.queued {
@@ -817,6 +840,7 @@ impl Meter {
     /// A present call at `now`: pass it through, or present it at a
     /// refresh of its own, after every frame scheduled before it.
     pub fn present(&mut self, now: f64) -> Decision {
+        let asked = now - std::mem::take(&mut self.own_hold);
         self.advance();
         self.seen += 1;
         let index = self.seen;
@@ -845,24 +869,36 @@ impl Meter {
         self.follow_queue();
         // The earliest refresh whose copy-out has not begun.
         let earliest = self.slot(anchor, now + self.ahead);
-        // The need is from the present as it would have come with none held
-        // since the batch was reported: a hold for a slot is the wait L
-        // itself makes (frames waiting in the ring for their delay), and
-        // counted in L it kept L, and the game a batch ahead, for good.
-        let pace = self.pace();
-        let need = self.slot(anchor, now - self.held + self.ahead) - content;
-        // An estimated time is no measure of the delay a frame needs. A
-        // refilled batch's frames come a fifth of the gap apart, not a
-        // quarter: its first is earlier in content than a batch's own and
-        // would ask more delay than the pace needs. A hitch's frame slips,
-        // and L ignores it.
-        if named && self.ask != Ask::Refill {
-            self.need(need);
+        let ((last, ideal), refresh) = (self.last_on_grid(anchor), self.refresh);
+        // An estimated time is no measure of the delay a frame needs.
+        if named {
+            // From the present as it would have come with none held since
+            // the batch was reported: a hold for a slot is the wait L itself
+            // makes (frames waiting in the ring for their delay), and
+            // counted in L it kept L, and the game a batch ahead, for good.
+            //
+            // To the instant, not the refresh after it: content time and L
+            // are rounded up to a refresh together, below. With the need
+            // rounded up too, L put the frame that began soonest after a
+            // refresh right on one, and all the others, begun a little
+            // later, a refresh further on: in a sample scene held to the
+            // display, nearly every frame was shown a refresh late.
+            let need = now - self.held + self.ahead - content;
+            // In time for the refresh after the last frame's, it leaves none
+            // without a new frame, and more delay would only show every
+            // frame later.
+            let in_time = last.is_some_and(|last| !past(earliest - last, refresh));
+            let need = if in_time && !self.needs.is_empty() {
+                need.min(self.delay)
+            } else {
+                need
+            };
+            self.need(need, frame);
         }
         // The frame's time: no earlier than it can be shown, and a pace
         // after the last frame's time; then the first refresh at or after
         // it, never one already taken.
-        let ((last, ideal), refresh) = (self.last_on_grid(anchor), self.refresh);
+        let pace = self.pace();
         let place = |t: f64| {
             let t = ideal.map_or(t, |i| t.max(i + pace));
             let at = next_refresh(anchor, refresh, t);
@@ -880,12 +916,23 @@ impl Meter {
         // frames for one refresh queue one more. The frames after it are
         // placed from the frame before it, so its real frame keeps its slot.
         let extra = self.ask == Ask::Refill && !real && index == generated;
-        if let (true, Some(last)) = (extra, last) {
-            at = last;
-            time = ideal.unwrap_or(time);
+        if let Some(last) = last {
+            if extra {
+                at = last;
+                time = ideal.unwrap_or(time);
+            } else {
+                let soonest = self.slot(anchor, asked + self.ahead);
+                let early = ((last - soonest) / refresh).round() as i64;
+                self.late.came(now, early, self.ring as u32 + DRAWABLES);
+            }
         }
         let own = self.slot(anchor, due);
-        self.pushed = at - own;
+        // The batch's frames before it go first, one a refresh.
+        let could = self.could.map_or(own, |before| {
+            own.max(if extra { before } else { before + refresh })
+        });
+        self.pushed = at - could;
+        self.could = Some(could);
         // With a refresh free before its slot, it would be shown there if it
         // came sooner.
         let behind = last.is_some_and(|last| !past(at - last, refresh));
@@ -1001,9 +1048,14 @@ impl Meter {
         next_refresh(anchor, self.refresh, t)
     }
 
-    /// Records how late a frame would be if shown at its content time, and
-    /// keeps L at the largest of the last [`WINDOW`]: steady, and enough
-    /// for each of them to make its refresh.
+    /// Records how late a frame of `batch` would be if shown at its content
+    /// time, and sets L by the last [`WINDOW`] frames: raised to what two of
+    /// their batches had, and kept while one still does. One batch alone is
+    /// late whatever L becomes, and L raised for it would show every frame
+    /// of the window later. Lowered while a batch like the two is still
+    /// remembered, L would go up again with the next, over and over in a
+    /// game that has such frames now and then, and each time it grows a
+    /// refresh gets no new frame.
     ///
     /// A hitch's are left out: more than a batch's span ([`Meter::span`])
     /// past the least that any of the last [`RECENT`] frames needed. The
@@ -1018,8 +1070,13 @@ impl Meter {
     /// is remembered. Only where the least itself is one left out does the
     /// game take that long for good, and the last [`RECENT`] are judged
     /// anew.
-    fn need(&mut self, late: f64) {
-        self.needs.push_back(Need { late, hitch: false });
+    fn need(&mut self, late: f64, batch: u64) {
+        let new = Need {
+            late,
+            batch,
+            hitch: false,
+        };
+        self.needs.push_back(new);
         if self.needs.len() > WINDOW {
             self.needs.pop_front();
         }
@@ -1029,7 +1086,7 @@ impl Meter {
             .range(recent.clone())
             .copied()
             .reduce(|a, b| if b.late < a.late { b } else { a })
-            .unwrap_or(Need { late, hitch: false });
+            .unwrap_or(new);
         if least.hitch {
             for need in self.needs.range_mut(recent) {
                 need.hitch = false;
@@ -1039,12 +1096,18 @@ impl Meter {
         for need in &mut self.needs {
             need.hitch |= past(need.late, most);
         }
-        self.delay = self
-            .needs
-            .iter()
-            .filter(|need| !need.hitch)
+        let steady = || self.needs.iter().filter(|need| !need.hitch);
+        let most = steady()
+            .max_by(|a, b| a.late.total_cmp(&b.late))
+            .copied()
+            .unwrap_or(least);
+        // One batch alone known, its own.
+        let two = steady()
+            .filter(|need| need.batch != most.batch)
             .map(|need| need.late)
-            .fold(least.late, f64::max);
+            .reduce(f64::max)
+            .unwrap_or(most.late);
+        self.delay = self.delay.min(most.late).max(two);
     }
 }
 

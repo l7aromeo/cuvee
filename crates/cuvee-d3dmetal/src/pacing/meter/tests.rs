@@ -845,13 +845,13 @@ fn slots_and_copies(m: &mut Meter, n: usize) -> Vec<(f64, f64)> {
 
 #[test]
 fn a_frame_whose_refresh_is_taken_is_copied_out_for_it_behind_the_one_there() {
-    // 4x with every frame late: the second and the third are both due at
-    // 1.05, so the third goes on 1.06 and pushes the real frame to 1.07.
-    // Copy-outs start half a refresh ahead.
+    // 4x with every frame late: the first and the second are both due at
+    // 1.04, so the second goes on 1.05 and pushes the third and the real
+    // frame, both due there. Copy-outs start half a refresh ahead.
     let mut m = on_100_hz(3, 1.02);
     assert_eq!(
         slots_and_copies(&mut m, 4),
-        [(40.0, 35.0), (50.0, 45.0), (60.0, 45.0), (70.0, 55.0)]
+        [(40.0, 35.0), (50.0, 35.0), (60.0, 45.0), (70.0, 45.0)]
     );
 }
 
@@ -873,19 +873,19 @@ fn a_frame_behind_another_is_known_when_the_phase_wanders() {
     // The grid's phase, a shown time, comes 3 microseconds later: the third
     // frame's slot is that much more than a refresh after the second's.
     let mut m = on_100_hz(3, 1.02);
-    assert_eq!(slots_and_copies(&mut m, 2), [(40.0, 35.0), (50.0, 45.0)]);
+    assert_eq!(slots_and_copies(&mut m, 2), [(40.0, 35.0), (50.0, 35.0)]);
     m.shown(1.030_003, true);
     assert_eq!(slots_and_copies(&mut m, 1), [(60.003, 45.003)]);
 }
 
 #[test]
 fn copy_outs_stay_in_order_when_the_lead_grows() {
-    // The third frame shares the second's refresh: a millisecond more lead
+    // The second frame shares the first's refresh: a millisecond more lead
     // would have it copied out first.
     let mut m = on_100_hz(3, 1.02);
-    assert_eq!(slots_and_copies(&mut m, 2), [(40.0, 35.0), (50.0, 45.0)]);
+    assert_eq!(slots_and_copies(&mut m, 1), [(40.0, 35.0)]);
     m.set_ahead(0.006);
-    assert_eq!(slots_and_copies(&mut m, 2), [(60.0, 45.0), (70.0, 54.0)]);
+    assert_eq!(slots_and_copies(&mut m, 2), [(50.0, 35.0), (60.0, 44.0)]);
 }
 
 #[test]
@@ -946,7 +946,7 @@ fn content_times_keep_the_newest_frames_across_gaps_and_repeats() {
 #[test]
 fn a_delay_of_half_a_second_lasts_until_one_frame_comes_on_time() {
     let mut m = on_100_hz(3, 1.02);
-    m.need(0.5);
+    m.need(0.5, 1);
     assert_eq!(m.delay(), 0.5);
     assert_eq!(slot_of(m.present(1.0295)), Some(1.04));
     assert!(m.delay() < 0.04, "{}", m.delay());
@@ -981,14 +981,46 @@ fn a_slot_past_the_lead_limit_starts_the_delay_again() {
     panic!("never past the limit");
 }
 
-/// L after frames that needed delays of `needs`, in turn, in a 4x batch on
-/// 100 Hz: a batch's span is 40 ms.
+/// L after frames that needed delays of `needs`, in turn, each of a 4x
+/// batch of its own on 100 Hz: a batch's span is 40 ms.
 fn delay_after(needs: &[f64]) -> f64 {
     let mut m = on_100_hz(3, 1.02);
-    for &need in needs {
-        m.need(need);
+    for (batch, &need) in (0..).zip(needs) {
+        m.need(need, batch);
     }
     m.delay()
+}
+
+#[test]
+fn a_batch_late_by_itself_leaves_l_as_it_was() {
+    let (usual, later, latest) = (0.02, 0.03, 0.04);
+    assert_eq!(delay_after(&[usual, usual, latest, usual]), usual);
+    // As much as two of them need.
+    assert_eq!(delay_after(&[usual, latest, usual, later, usual]), later);
+    // However many of its frames are.
+    let mut m = on_100_hz(3, 1.02);
+    for (need, batch) in [
+        (usual, 1),
+        (usual, 2),
+        (later, 3),
+        (latest, 3),
+        (later, 3),
+        (usual, 4),
+    ] {
+        m.need(need, batch);
+    }
+    assert_eq!(m.delay(), usual);
+    m.need(later, 5);
+    assert_eq!(m.delay(), later);
+}
+
+#[test]
+fn a_first_batch_has_the_delay_its_latest_frame_needs() {
+    let mut m = on_100_hz(3, 1.02);
+    for need in [0.02, 0.03, 0.01] {
+        m.need(need, 1);
+    }
+    assert_eq!(m.delay(), 0.03);
 }
 
 #[test]
@@ -996,9 +1028,11 @@ fn l_takes_a_late_frame_up_to_a_batch_past_the_least_needed() {
     // However long the game's frames take: it is no hitch by itself.
     for usual in [0.01, 0.05, 0.12] {
         let late = usual + 0.04;
-        assert_eq!(delay_after(&[usual, usual, late, usual]), late, "{usual}");
+        let needs = [usual, usual, late, late, usual];
+        assert_eq!(delay_after(&needs), late, "{usual}");
         let hitch = usual + 0.041;
-        assert_eq!(delay_after(&[usual, usual, hitch, usual]), usual, "{usual}");
+        let needs = [usual, usual, hitch, hitch, usual];
+        assert_eq!(delay_after(&needs), usual, "{usual}");
     }
 }
 
@@ -1034,10 +1068,12 @@ fn a_batch_lasts_as_long_as_the_games_frame_where_that_is_longer() {
         let mut m = after_gaps(&gaps);
         let lead = MOST_BATCHES * span;
         assert!((m.most_lead() - lead).abs() < 1e-9, "{why}: the lead");
-        m.need(0.02);
-        m.need(0.02 + span);
+        m.need(0.02, 1);
+        m.need(0.02 + span, 2);
+        m.need(0.02 + span, 3);
         assert_eq!(m.delay(), 0.02 + span, "{why}: a frame's own delay");
-        m.need(0.021 + span);
+        m.need(0.021 + span, 4);
+        m.need(0.021 + span, 5);
         assert_eq!(m.delay(), 0.02 + span, "{why}: a hitch");
     }
 }
@@ -1133,12 +1169,16 @@ fn a_game_whose_frames_take_longer_for_good_is_followed() {
 #[test]
 fn a_hitchs_frame_left_out_once_stays_out() {
     let mut m = on_100_hz(3, 1.02);
-    for need in [0.03, 0.02, 0.065] {
-        m.need(need);
+    let mut batches = 0..;
+    let mut need = |m: &mut Meter, need| {
+        m.need(need, batches.next().expect("endless"));
+    };
+    for late in [0.03, 0.03, 0.02, 0.065, 0.065] {
+        need(&mut m, late);
     }
     for least in [0.03, 0.02, 0.03, 0.02] {
         for n in 0..RECENT {
-            m.need(least);
+            need(&mut m, least);
             assert_eq!(m.delay(), 0.03, "frame {n} at {least}");
         }
     }
@@ -1279,18 +1319,201 @@ fn past_the_most_batches_waiting_the_oldest_begins() {
     assert_eq!((d.frame, d.index), (3, 1), "{d:?}");
 }
 
-/// L is the largest need of the last [`WINDOW`] frames: one large need
-/// counts until [`WINDOW`] smaller ones follow it.
+/// Batch `n` (from 2, [`on_100_hz`]'s) of a 2x game whose real frames begin
+/// `gap` apart from 1.02 on, presented `work` after its own began: the
+/// slots of its two frames.
+fn next_batch(m: &mut Meter, n: u64, gap: f64, work: f64) -> [Option<f64>; 2] {
+    let t = 1.02 + gap * (n - 2) as f64;
+    batch_at(m, n, t, t + work)
+}
+
+/// Batch `n` of a 2x game, its real frame begun at `t` and both frames
+/// presented at `now`: their slots.
+fn batch_at(m: &mut Meter, n: u64, t: f64, now: f64) -> [Option<f64>; 2] {
+    if n > 2 {
+        m.content(n, t);
+        report(m, n, Some(1));
+    }
+    std::array::from_fn(|_| slot_of(m.present(now)))
+}
+
+/// A game held to the display begins its frames at about one place between
+/// two refreshes. Those begun a little later than the rest are ready for the
+/// same refresh, and shown at it.
+#[test]
+fn frames_begun_a_little_later_wait_no_refresh_more() {
+    let mut m = on_100_hz(1, 1.02);
+    for n in 2..60 {
+        let begins = 1.02 + 0.02 * (n - 2) as f64;
+        let later = if n % 3 == 0 { 0.0003 } else { 0.0 };
+        let t = begins + later;
+        let slots = batch_at(&mut m, n, t, t + 0.004);
+        let expected = [0.01, 0.02].map(|on| Some(((begins + on) * 1000.0).round() / 1000.0));
+        assert_eq!(slots, expected, "batch {n}");
+    }
+}
+
+/// The delay the frames of a 2x game that fills two of three refreshes at
+/// 100 Hz need: 4 ms from its start to its presents, the copy-out's 5 ms
+/// lead, and the 15 ms its generated frame's time is before its own.
+const TWO_OF_THREE: f64 = 0.024;
+
+/// A meter after batches 2 to 9 of that game.
+fn two_of_three() -> Meter {
+    let mut m = on_100_hz(1, 1.02);
+    for n in 2..10 {
+        next_batch(&mut m, n, 0.03, 0.004);
+    }
+    assert!((m.delay() - TWO_OF_THREE).abs() < 1e-9, "{}", m.delay());
+    m
+}
+
+#[test]
+fn a_frame_in_time_for_the_refresh_after_the_lasts_needs_no_longer_delay() {
+    // Its generated frame is ready 1 ms before that refresh's copy-out.
+    let mut m = two_of_three();
+    for n in 10..14 {
+        next_batch(&mut m, n, 0.03, 0.0049);
+        assert!((m.delay() - TWO_OF_THREE).abs() < 1e-9, "{}", m.delay());
+    }
+    // Too late for it, it leaves a refresh without a new frame: two such
+    // batches have the delay they need.
+    let late = 0.0011;
+    next_batch(&mut m, 14, 0.03, 0.004 + late);
+    assert!((m.delay() - TWO_OF_THREE).abs() < 1e-9, "{}", m.delay());
+    next_batch(&mut m, 15, 0.03, 0.004 + late);
+    assert!(
+        (m.delay() - TWO_OF_THREE - late).abs() < 1e-9,
+        "{}",
+        m.delay()
+    );
+}
+
+#[test]
+fn the_first_frame_of_a_new_count_sets_the_delay_though_in_time() {
+    let mut m = two_of_three();
+    let t = 1.02 + 0.03 * 8.0;
+    m.content(10, t);
+    report(&mut m, 10, Some(2));
+    m.present(t + 0.004);
+    // A third of the gap after the frame before: 20 ms before its own.
+    assert!((m.delay() - 0.029).abs() < 1e-9, "{}", m.delay());
+}
+
+/// A refilled 4x batch's frames are fifths of its gap apart, not fourths:
+/// its first is due sooner, by 4 ms in a gap of 80.
+#[test]
+fn a_refilled_batchs_frames_have_the_delay_they_need() {
+    let mut m = on_100_hz(3, 1.02);
+    let mut batch = |n: u64, refill: bool| {
+        let t = 1.02 + 0.08 * (n - 2) as f64;
+        if n > 2 {
+            m.content(n, t);
+            report(&mut m, n, Some(3));
+        }
+        if refill {
+            assert!(m.ask(Ask::Refill));
+            m.encoded();
+        }
+        for _ in 0..4 + u32::from(refill) {
+            m.present(t + 0.004);
+        }
+        m.delay()
+    };
+    // 4 ms to the presents, 5 ms of lead and three fourths of the gap, once
+    // the game is known to take that long for its frames.
+    let known = 3 + GAPS as u64;
+    let usual = (2..=known).map(|n| batch(n, false)).last().expect("some");
+    assert!((usual - 0.069).abs() < 1e-9, "{usual}");
+    let one = batch(known + 1, true);
+    assert!((one - 0.069).abs() < 1e-9, "one batch alone: {one}");
+    let two = batch(known + 2, true);
+    assert!((two - 0.073).abs() < 1e-9, "{two}");
+}
+
+/// How late the game's frames are known to be ([`Meter::latest`]) once a
+/// 2x game that fills 100 Hz, known for [`RECENT`] frames, has batch 30
+/// presented `late` after its time, the first `held` of it held for a slot.
+fn known_late(late: f64, held: f64) -> (Meter, u32) {
+    let mut m = on_100_hz(1, 1.02);
+    for n in 2..30 {
+        next_batch(&mut m, n, 0.02, 0.004);
+    }
+    assert_eq!(m.latest(), 0);
+    let now = 1.02 + 0.02 * 28.0 + 0.004 + late;
+    m.held(now - held, now);
+    batch_at(&mut m, 30, 1.02 + 0.02 * 28.0, now);
+    let latest = m.latest();
+    (m, latest)
+}
+
+#[test]
+fn the_games_late_frames_are_known_in_refreshes() {
+    assert_eq!(known_late(0.0, 0.0).1, 0);
+    assert_eq!(known_late(0.01, 0.0).1, 1);
+    assert_eq!(known_late(0.03, 0.0).1, 3);
+    assert_eq!(known_late(0.03, 0.03).1, 0, "held for a slot, not late");
+    // As many as wait in the ring and in Core Animation's queue.
+    let most = RING_WIDE as u32 + super::DRAWABLES;
+    assert_eq!(known_late(0.01 * f64::from(most), 0.0).1, most);
+    assert_eq!(known_late(0.01 * f64::from(most + 1), 0.0).1, 0);
+}
+
+/// How many frames of a 4x game that fills 100 Hz go by before one 30 ms
+/// late is known to be, its third batch refilled or not: all of [`WINDOW`]
+/// batches where none is.
+fn frames_until_known(refilled: bool) -> usize {
+    let mut m = on_100_hz(3, 1.02);
+    let mut frames = 0;
+    for n in 2..2 + WINDOW as u64 {
+        let t = 1.02 + 0.04 * (n - 2) as f64;
+        if n > 2 {
+            m.content(n, t);
+            report(&mut m, n, Some(3));
+        }
+        let refill = refilled && n == 4;
+        if refill {
+            assert!(m.ask(Ask::Refill));
+            m.encoded();
+        }
+        for place in 0..4 + u32::from(refill) {
+            let mut late = m.clone();
+            late.present(t + 0.034);
+            if late.latest() > 0 {
+                return frames;
+            }
+            m.present(t + 0.004);
+            frames += usize::from(!refill || place != 3);
+        }
+    }
+    frames
+}
+
+#[test]
+fn a_refills_extra_frame_tells_nothing_of_the_game() {
+    // The first frame has none before it to count from.
+    assert_eq!(frames_until_known(false), RECENT + 1);
+    assert_eq!(frames_until_known(true), RECENT + 1);
+}
+
+#[test]
+fn a_new_count_forgets_the_late_frames() {
+    let (mut m, late) = known_late(0.02, 0.0);
+    assert_eq!(late, 2);
+    m.content(31, 1.02 + 0.02 * 29.0);
+    report(&mut m, 31, Some(2));
+    assert_eq!(m.latest(), 0);
+}
+
+/// L is what two batches of the last [`WINDOW`] frames needed, and stays
+/// until neither of the two is among them.
 #[test]
 fn the_delay_keeps_the_last_window_of_needs() {
-    let mut m = on_100_hz(3, 1.02);
-    m.need(0.02);
-    for _ in 1..WINDOW {
-        m.need(0.01);
-    }
-    assert_eq!(m.delay(), 0.02, "the large need is one of the last WINDOW");
-    m.need(0.01);
-    assert_eq!(m.delay(), 0.01, "now it is not");
+    let mut needs = vec![0.01; WINDOW + 1];
+    needs[..2].fill(0.02);
+    assert_eq!(delay_after(&needs), 0.02, "one is of the last WINDOW");
+    needs.push(0.01);
+    assert_eq!(delay_after(&needs), 0.01, "now none is");
 }
 
 /// A batch reported before the `PRESENT_START` that names it (NGX does
@@ -1421,24 +1644,24 @@ fn a_batch_reported_after_the_real_frame_waits_behind_the_one_queued() {
 
 #[test]
 fn a_hold_for_a_slot_is_left_out_of_the_delay() {
-    // Place 1 of 4 shows 1.005's content. Presented at 1.026 it can make
-    // 1.04 at the earliest: a need of 35 ms, unheld.
+    // Place 1 of 4 shows 1.005's content. Presented at 1.026 it can be
+    // shown from 1.031, half a refresh later: a need of 26 ms, unheld.
     let mut m = on_100_hz(3, 1.02);
     assert_eq!(slot_of(m.present(1.026)), Some(1.04));
-    assert!((m.delay() - 0.035).abs() < 1e-9, "{}", m.delay());
-    // Held 10 ms for a slot, it would have come at 1.016 and made 1.03: the
-    // delay is 25 ms, though the frame still takes 1.04.
+    assert!((m.delay() - 0.026).abs() < 1e-9, "{}", m.delay());
+    // Held 10 ms for a slot, it would have come at 1.016: the delay is
+    // 16 ms, though the frame still takes 1.04.
     let mut m = on_100_hz(3, 1.02);
     m.held(1.016, 1.026);
     assert_eq!(slot_of(m.present(1.026)), Some(1.04));
-    assert!((m.delay() - 0.025).abs() < 1e-9, "{}", m.delay());
+    assert!((m.delay() - 0.016).abs() < 1e-9, "{}", m.delay());
     // The frames behind it waited with it: place 2 (1.01) at 1.026 would
     // have come at 1.016 too, and place 3 (1.015), itself held from 1.028
     // to 1.032, 14 ms sooner than it did, at 1.018. Both needs are less.
     assert_eq!(slot_of(m.present(1.026)), Some(1.05));
     m.held(1.028, 1.032);
     assert_eq!(slot_of(m.present(1.032)), Some(1.06));
-    assert!((m.delay() - 0.025).abs() < 1e-9, "{}", m.delay());
+    assert!((m.delay() - 0.016).abs() < 1e-9, "{}", m.delay());
 }
 
 /// A meter on 100 Hz with batch 1 presented and the delay each frame needs
@@ -1464,16 +1687,16 @@ fn need_of_place_1(ready: f64, holds: &[(f64, f64)]) -> f64 {
 
 #[test]
 fn a_hold_counts_from_when_its_batch_was_reported() {
-    // Place 1 (1.005) presented at 1.046 makes 1.06 at the earliest: 55 ms.
+    // Place 1 (1.005) presented at 1.046 can be shown from 1.051: 46 ms.
     let need = need_of_place_1(1.03, &[]);
-    assert!((need - 0.055).abs() < 1e-9, "{need}");
+    assert!((need - 0.046).abs() < 1e-9, "{need}");
     // A present held from 1.02 to 1.04 held a batch reported at 1.03 only
     // from then on: 10 ms.
     let need = need_of_place_1(1.03, &[(1.02, 1.04)]);
-    assert!((need - 0.045).abs() < 1e-9, "{need}");
+    assert!((need - 0.036).abs() < 1e-9, "{need}");
     // One over before it was reported held it not at all.
     let need = need_of_place_1(1.03, &[(1.0, 1.02)]);
-    assert!((need - 0.055).abs() < 1e-9, "{need}");
+    assert!((need - 0.046).abs() < 1e-9, "{need}");
 }
 
 #[test]
@@ -1492,12 +1715,36 @@ fn a_batch_reported_while_the_one_before_is_held_leaves_that_hold_out() {
         m.present(1.05);
     }
     // The needs of batch 2, presented at 1.05 and held 30 ms, are the
-    // largest at place 1: 1.03 less 1.005.
-    assert!((m.delay() - 0.025).abs() < 1e-9, "{}", m.delay());
+    // largest at place 1: 1.025 less 1.005.
+    assert!((m.delay() - 0.02).abs() < 1e-9, "{}", m.delay());
     // Batch 3's place 1 (1.025) presented at 1.066 would have come at 1.046
-    // and made 1.06: 35 ms, not the 55 it took.
+    // and could be shown from 1.051: 26 ms, not the 46 it took.
+    m.needs.clear();
     m.present(1.066);
-    assert!((m.delay() - 0.035).abs() < 1e-9, "{}", m.delay());
+    assert!((m.delay() - 0.026).abs() < 1e-9, "{}", m.delay());
+}
+
+/// A batch's frames come together and go one a refresh: each counts from the
+/// one before it, and only the refreshes taken before the batch push it.
+#[test]
+fn a_batchs_own_frames_push_none_of_each_other() {
+    for (taken, pushed) in [(None, 0.0), (Some(1.05), 2.0)] {
+        for refill in [false, true] {
+            let mut m = on_100_hz(3, 1.02);
+            if let Some(slot) = taken {
+                m.queue_placed(slot, slot);
+            }
+            if refill {
+                assert!(m.ask(Ask::Refill));
+                m.encoded();
+            }
+            for index in 0..4 + u32::from(refill) {
+                m.present(1.0295);
+                let read = (m.pushed() / 0.01).round();
+                assert_eq!(read, pushed, "present {index}, {taken:?} taken");
+            }
+        }
+    }
 }
 
 /// On 100 Hz, batch 1 named and presented, then batch 2 (3 generated)
@@ -1785,17 +2032,19 @@ fn a_second_ask_leaves_the_batch_as_asked() {
 
 #[test]
 fn a_refilled_batch_begun_after_waiting_keeps_l() {
-    let mut m = begun(Some(3));
-    m.content(3, 1.05);
+    let mut m = on_100_hz(3, 1.02);
+    m.content(3, 1.06);
     report(&mut m, 3, Some(3));
     assert!(m.ask(Ask::Refill));
+    // Place 1 (1.005) presented at 1.04 needs 40 ms.
     for _ in 0..4 {
-        m.present(1.03);
+        m.present(1.04);
     }
-    // Batch 3 begins at its first present.
+    assert!((m.delay() - 0.04).abs() < 1e-9, "{}", m.delay());
+    // Batch 3 begins at its first present, whose frame (1.028) needs 32.
     m.present(1.055);
     assert!(m.refilled(), "batch 3 begun");
-    assert!(m.delay() > 0.0, "a refill is no new count");
+    assert!((m.delay() - 0.04).abs() < 1e-9, "a refill is no new count");
 }
 
 /// The place, whether it is the real frame, and the real frame named, of

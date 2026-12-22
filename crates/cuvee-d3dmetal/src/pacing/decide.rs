@@ -139,8 +139,8 @@ pub struct Pacer {
     silent: usize,
     drain: Drain,
     /// The frames placed and not yet shown, oldest first: the slot each
-    /// was placed at and its content slot, the one its content time and
-    /// the delay give it, which the drain counts lateness from.
+    /// was placed at and its content slot, [`Meter::pushed`] before it,
+    /// which the drain counts lateness from.
     placed: VecDeque<(f64, f64)>,
     /// The content slot of the frame before the drained batch under way.
     drained_from: Option<f64>,
@@ -421,8 +421,8 @@ impl Pacer {
         let before = self.meter.last().map(|at| self.content_slot(at));
         let decision = self.meter.present(now);
         if let What::PresentAt(at) = decision.what {
-            // The meter pushed the frame this far past its content slot.
             self.place(at, at - self.meter.pushed());
+            self.drain.keep(self.meter.latest());
         }
         if let (What::PresentAt(at), Some(before)) = (decision.what, before) {
             self.placed_after(before, self.content_slot(at), decision);

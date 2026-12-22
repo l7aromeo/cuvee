@@ -35,6 +35,11 @@
 //! batch's real frame on its own slot. A round is a drain's
 //! or a refill's, never both, and frames read during either start nothing.
 //!
+//! A frame of the game's that comes more than a refresh late uses up as many
+//! queued ones, and the game catches up: they are queued again, more than
+//! the spare. The drain leaves them there, to hide the next, while the game
+//! goes on having such frames ([`late`](super::late)).
+//!
 //! A game that begins one frame late mostly begins the next on time: that
 //! one shares a slot, and the spare the late frame used up is back by
 //! itself. So a refill waits for [`BARE`] frames in a row shown without it.
@@ -89,13 +94,15 @@
 //! raised the floor heals in a second a refresh; where Core Animation truly takes longer, each probe
 //! costs the [`MISSES`] repeats that raise the floor back.
 //!
-//! Lateness counts from a frame's content slot, the refresh its content
-//! time and the pacing delay give it, not the refresh it was placed at: a
-//! schedule running behind places a drained batch's frames on the slots in
-//! a row, and the drop shortens that backlog instead of leaving an empty
-//! refresh. From the content slot both read the same way, and frames shown
-//! nearer their content. A frame placed past its content slot, behind
-//! another, is copied out for its content slot all the same
+//! Lateness counts from a frame's content slot, not the refresh it was
+//! placed at. It is the refresh its content time and the pacing delay give
+//! it, and after that of the batch's frame before it
+//! ([`Meter::pushed`](super::meter::Meter::pushed)). A schedule running
+//! behind places a drained batch's frames on the slots in a row, and the
+//! drop shortens that backlog instead of leaving an empty refresh. From the
+//! content slot both read the same way, and frames shown nearer their
+//! content. A frame placed past its content slot, behind another, is copied
+//! out for the refresh its delay gave it all the same
 //! ([`Meter::copy_at`](super::meter::Meter::copy_at)), so the spare counted
 //! is one Core Animation has to show.
 //! A drop that brings no frame nearer its content (the window server
@@ -116,9 +123,12 @@ mod tests;
 /// Animation: presented before its slot's vblank, shown at the next (copy
 /// to shown 8.6 ms at 144 Hz in traced runs).
 pub const FLOOR: u32 = 1;
-/// The most the floor rises: Core Animation's 3 drawables past its own
+/// Core Animation's drawables per layer (`maximumDrawableCount`, as D3DMetal
+/// leaves it): the most frames it has queued.
+pub const DRAWABLES: u32 = 3;
+/// The most the floor rises: all the drawables past Core Animation's own
 /// refresh, the deepest its queue goes.
-pub const MOST_FLOOR: u32 = 4;
+pub const MOST_FLOOR: u32 = FLOOR + DRAWABLES;
 /// Drains in a row whose empty slot showed a repeat, after which the floor
 /// rises.
 pub const MISSES: u32 = 2;
@@ -305,6 +315,8 @@ pub struct Drain {
     /// What each frame since the last round read, oldest first; at most
     /// [`STEADY`].
     steady: std::collections::VecDeque<Reading>,
+    /// Frames the game's late ones used up lately ([`Self::keep`]).
+    kept: u32,
     /// Whether an extra frame in every batch would leave no slot empty:
     /// a slower game keeps no spare, and gets no refill.
     fills: bool,
@@ -360,6 +372,7 @@ impl Default for Drain {
             probed: false,
             wait: PROBE_WAIT,
             steady: std::collections::VecDeque::new(),
+            kept: 0,
             fills: true,
             refresh: 0.0,
             drains: 0,
@@ -419,7 +432,11 @@ impl Drain {
             self.moved = 0;
         }
         let target = f64::from(self.floor + self.depth.spare());
-        let over = self.over(target);
+        let left = match self.depth {
+            Depth::Spare => SPARE.max(self.kept),
+            Depth::Full => 0,
+        };
+        let over = self.over(f64::from(self.floor + left));
         // At the target, or either side of it, a refill of none: nothing
         // is owed.
         (self.kind, self.owed) = if over > 0 {
@@ -621,6 +638,13 @@ impl Drain {
         } else {
             Ask::Nothing
         }
+    }
+
+    /// The game's late frames used up `frames` queued ones lately
+    /// ([`Late::most`](super::late::Late::most)): with the spare kept, the
+    /// drains leave as many queued, to hide the next.
+    pub fn keep(&mut self, frames: u32) {
+        self.kept = frames;
     }
 
     pub fn set_depth(&mut self, depth: Depth) {

@@ -42,6 +42,7 @@ pub mod fifo;
 pub mod gpu;
 pub mod handed;
 pub mod handoff;
+pub mod late;
 pub mod latency;
 pub mod layers;
 pub mod lead;

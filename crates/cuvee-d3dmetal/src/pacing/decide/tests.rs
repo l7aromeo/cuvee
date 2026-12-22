@@ -1210,7 +1210,7 @@ fn uncapped_or_hidden_the_games_sleep_never_waits() {
 #[test]
 fn a_pacer_passes_a_presents_hold_to_the_meter() {
     // As in the meter's test: place 1 of 4 (1.005) presented at 1.026
-    // needs 35 ms unheld, 25 ms held 10 ms.
+    // needs 26 ms unheld, 16 ms held 10 ms.
     let delay = |held: f64| {
         let mut p = Pacer::default();
         p.display(Some(0.01));
@@ -1225,8 +1225,8 @@ fn a_pacer_passes_a_presents_hold_to_the_meter() {
         p.present(1.026);
         p.meter().delay()
     };
-    assert!((delay(0.0) - 0.035).abs() < 1e-9, "{}", delay(0.0));
-    assert!((delay(0.01) - 0.025).abs() < 1e-9, "{}", delay(0.01));
+    assert!((delay(0.0) - 0.026).abs() < 1e-9, "{}", delay(0.0));
+    assert!((delay(0.01) - 0.016).abs() < 1e-9, "{}", delay(0.01));
 }
 
 /// A pacer on 100 Hz with batch 2 (3 generated) reported before the
@@ -1518,16 +1518,24 @@ fn queued_game(
         if refilled {
             p.encoded();
         }
-        for _ in 0..batch + u32::from(refilled) {
-            now += 0.0005;
-            now = now.max(p.free_at(now));
-            // The ring: a present waits for a slot while all are still to
-            // be copied out.
-            copying.retain(|&end| end > now);
-            if copying.len() >= ring {
-                copying.sort_by(f64::total_cmp);
-                now = now.max(copying[copying.len() - ring]);
+        let presents = batch + u32::from(refilled);
+        for place in 0..presents {
+            // The extra frame is Cuvee's own, presented right after the one
+            // before it from a slot kept for it: it waits for nothing.
+            let extra = refilled && place == game.generated;
+            if !extra {
+                now += 0.0005;
+                let asked = now;
+                now = now.max(p.free_at(now));
+                // The ring: a present waits for a slot while all are still
+                // to be copied out.
                 copying.retain(|&end| end > now);
+                if copying.len() >= ring {
+                    copying.sort_by(f64::total_cmp);
+                    now = now.max(copying[copying.len() - ring]);
+                    copying.retain(|&end| end > now);
+                }
+                p.held(asked, now);
             }
             later.sort_by(|a, b| a.0.total_cmp(&b.0));
             while later.first().is_some_and(|e| e.0 <= now) {
@@ -1562,7 +1570,9 @@ fn queued_game(
             let took = 0.0004;
             let end = start + took;
             presenter_free = end;
-            copying.push(end);
+            if !extra {
+                copying.push(end);
+            }
             let first = index(end) + CA_REFRESHES;
             let mut k = first;
             if let Some(&last) = shown.last() {
@@ -1959,11 +1969,14 @@ fn a_game_held_in_sleep_is_refilled_no_more_than_one_that_keeps_the_pace() {
 /// empty slots drain Core Animation's queue too.
 const MISS_EVERY: u64 = 40;
 
+/// They show no more often than with the queue left as deep as the stalls
+/// make it, but for one repeat: once two late frames have needed a longer
+/// delay it grows, and the frame it grows at is shown that much later.
 #[test]
-fn where_the_game_leaves_slots_empty_the_spare_and_its_refill_add_no_repeats() {
+fn where_the_game_leaves_slots_empty_the_spare_and_its_refill_hide_them() {
     let plain = queued(STALL, STALL_EVERY, 0, None, MISS_EVERY);
     let spare = queued(STALL, STALL_EVERY, 0, SPARE, MISS_EVERY);
-    assert_eq!(spare.repeats, plain.repeats, "{plain:?} {spare:?}");
+    assert_eq!(spare.repeats, plain.repeats + 1, "{plain:?} {spare:?}");
     assert!(spare.refills > 0, "{spare:?}");
     // A refresh shorter than today's at least, the spare's one longer than
     // Core Animation alone.
@@ -1976,41 +1989,56 @@ fn where_the_game_leaves_slots_empty_the_spare_and_its_refill_add_no_repeats() {
     );
 }
 
-/// Late by a part of a refresh, which the game makes up for, and by a
-/// refresh and a part, of which the whole one is lost.
-const LATE: f64 = 0.9;
-const LATE_FOR_GOOD: f64 = 1.5;
+/// Late by a part of a refresh, and by a refresh and a part: a batch's
+/// frames then come one refresh later, or two.
+const LATE_BY_ONE: f64 = 0.9;
+const LATE_BY_TWO: f64 = 1.5;
 
-/// A game held in `Sleep` begins the frame after one that was late by less
-/// than a refresh on time: its frames share the slots, and the spare is
-/// back by itself. One late by more is a refresh later from then on, as is
-/// each late frame of a game that keeps its own pace: the spare hides it,
-/// and is refilled. The first late frame alone shows: the steady delay
-/// grows by it.
+/// A 4x game of [`queued`], every [`MISS_EVERY`]th real frame `late`
+/// refreshes late, the spare kept.
+fn late_at_4x(sleeps: bool, late: f64) -> Queued {
+    let game = Game {
+        sleeps,
+        late,
+        ..KEEPS_PACE
+    };
+    queued_game(0, 0, 0, SPARE, MISS_EVERY, game)
+}
+
+/// The spare hides a frame a refresh late. A game held in `Sleep` begins the
+/// next on time: its frames share the slots, and the spare is back by itself.
+/// One that keeps its own pace is a refresh later from then on, and the spare
+/// is refilled each time. There the delay grows once two frames have needed
+/// it, which shows once.
 #[test]
 fn a_late_frame_is_refilled_only_where_the_game_stays_late() {
-    let late = |sleeps, late| {
-        let game = Game {
-            sleeps,
-            late,
-            ..KEEPS_PACE
-        };
-        queued_game(0, 0, 0, SPARE, MISS_EVERY, game)
-    };
-    let made_up = late(true, LATE);
+    let made_up = late_at_4x(true, LATE_BY_ONE);
     // The spare is filled once, at the start.
     assert_eq!((made_up.refills, made_up.drains), (1, 0));
-    assert_eq!(made_up.repeats, 1, "{:?}", made_up.repeat_at);
+    assert_eq!(made_up.repeats, 0, "{:?}", made_up.repeat_at);
+    let later = late_at_4x(false, 1.0);
     let late_frames = QUEUED_FRAMES / MISS_EVERY;
-    for later in [late(true, LATE_FOR_GOOD), late(false, 1.0)] {
-        assert!(
-            (late_frames - 1..=late_frames + 1).contains(&later.refills),
-            "{} refills for {late_frames} late frames",
-            later.refills
-        );
-        assert_eq!(later.drains, 0);
-        assert_eq!(later.repeats, 1, "{:?}", later.repeat_at);
-    }
+    assert!(
+        (late_frames - 1..=late_frames + 1).contains(&later.refills),
+        "{} refills for {late_frames} late frames",
+        later.refills
+    );
+    assert_eq!((later.drains, later.repeats), (0, 1));
+}
+
+/// Frames two refreshes late, one more than the spare hides: the first two
+/// show, and from then on the frames they left queued stay there and hide
+/// each one after them, with nothing drained, refilled or repeated.
+#[test]
+fn late_frames_the_spare_does_not_hide_are_hidden_from_the_third_on() {
+    let r = late_at_4x(true, LATE_BY_TWO);
+    assert_eq!((r.refills, r.drains), (1, 0));
+    let third = (3 * MISS_EVERY - 1) as f64 / KEEPS_PACE.rate;
+    assert!(
+        r.repeats > 0 && r.repeat_at.iter().all(|&at| at < third),
+        "{:?}",
+        r.repeat_at
+    );
 }
 
 /// [`queued`]'s game at `rate` real frames a second on 144 Hz.
@@ -2350,12 +2378,11 @@ fn the_games_own_empty_slots_take_their_drains_off_the_round() {
     let (mut p, t) = pacing_4x(Depth::Full);
     reached(&mut p, t, crate::pacing::drain::FLOOR + 3);
     assert_eq!(p.drain().round_state(), (Ask::Drain, 3, 0));
-    // The game's next frame comes a refresh late, and its batch is placed
-    // with the longer delay that covers it: two slots stay empty.
+    // The game's next frame comes a refresh late: one slot stays empty.
     let t = t + 1.0 / 36.0 + HZ144;
     p.shown(t, true);
     asked_batch_at(&mut p, 4, t, Ask::Nothing);
-    assert_eq!(p.drain().round_state(), (Ask::Drain, 1, 0));
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 2, 0));
 }
 
 #[test]
@@ -2528,12 +2555,12 @@ fn a_refilled_batchs_shared_slot_covers_no_empty_one_of_the_games() {
     reached(&mut p, t, crate::pacing::drain::FLOOR + 3);
     assert_eq!(p.drain().round_state(), (Ask::Drain, 3, 0));
     // The game's next frame comes a refresh late, as in
-    // `the_games_own_empty_slots_take_their_drains_off_the_round`: two
-    // slots stay empty.
+    // `the_games_own_empty_slots_take_their_drains_off_the_round`: one slot
+    // stays empty.
     let t = t + 1.0 / 36.0 + HZ144;
     p.shown(t, true);
     asked_batch_at(&mut p, 5, t, Ask::Nothing);
-    assert_eq!(p.drain().round_state(), (Ask::Drain, 1, 0));
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 2, 0));
 }
 
 #[test]
@@ -2663,9 +2690,11 @@ const HELD_2X: Game = Game {
     ..KEEPS_PACE
 };
 
-/// Real frames from one late frame to the next, 1.4 s at 2x: enough
-/// between them for a reading.
+/// Real frames from one late frame to the next at 2x: 1.4 s, enough between
+/// them for a reading, and 6.9 s, longer than the game's stalls are made up
+/// for ([`LATELY`](crate::pacing::late::LATELY)).
 const LATE_NOW_AND_THEN: u64 = 100;
+const LATE_SELDOM: u64 = 500;
 
 /// Frames shown later than the drain aims for.
 fn deeper(r: &Queued) -> usize {
@@ -2691,30 +2720,30 @@ fn at_2x_the_games_clock_empties_the_queue_after_each_stall() {
 
 /// A game that keeps its time but for a late frame now and then: the clock
 /// puts the spare in place before the first of them. The frame after one
-/// late by less than a refresh, on time again, brings it back; after one
-/// late by more, the clock does.
+/// late by less than a refresh, on time again, brings it back. One late by
+/// more loses the game a refresh where it is the first in a while, and the
+/// clock brings that back.
 #[test]
 fn at_2x_the_games_clock_keeps_the_spare_that_covers_late_frames() {
-    let late = |late| {
+    let late = |late, every| {
         let game = Game {
             jitter: 0.0001,
             late,
             ..HELD_2X
         };
-        queued_game(0, 0, 0, SPARE, LATE_NOW_AND_THEN, game)
+        queued_game(0, 0, 0, SPARE, every, game)
     };
-    let made_up = late(LATE);
-    assert_eq!(made_up.repeats, 0, "{:?}", made_up.late);
-    assert_eq!(made_up.clock, (0, 1));
-    let later = late(LATE_FOR_GOOD);
-    assert_eq!(later.repeats, 0, "{:?}", later.late);
-    let late_frames = HELD_2X.frames / LATE_NOW_AND_THEN;
-    let (moved_later, earlier) = later.clock;
-    assert_eq!(moved_later, 0);
-    assert!(
-        (late_frames - 1..=late_frames + 1).contains(&earlier),
-        "{earlier} for {late_frames} late frames"
-    );
+    let seldom = HELD_2X.frames / LATE_SELDOM;
+    for (by, every, lost) in [
+        (LATE_BY_ONE, LATE_NOW_AND_THEN, 0),
+        (LATE_BY_TWO, LATE_NOW_AND_THEN, 1),
+        (LATE_BY_TWO, LATE_SELDOM, seldom),
+    ] {
+        let r = late(by, every);
+        let what = format!("{by} late every {every}: {r:?}");
+        assert_eq!(r.repeats, 0, "{what}");
+        assert_eq!(r.clock, (0, 1 + lost), "{what}");
+    }
 }
 
 /// Two minutes at 2x where Core Animation takes two refreshes more than the

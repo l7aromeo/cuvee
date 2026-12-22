@@ -15,6 +15,8 @@
 //! leave one refresh empty, and Core Animation shows a frame it had queued
 //! there. At 2x that is how its queue is drained ([`super::drain`]).
 
+use super::late::LATELY;
+
 #[cfg(test)]
 mod tests;
 
@@ -27,17 +29,15 @@ pub const DRAIN: f64 = 0.5;
 pub const DRAIN_MOST: f64 = 0.25;
 /// The steps of [`DRAIN_MOST`] that make a refresh.
 const STEPS: i32 = (1.0 / DRAIN_MOST) as i32;
-/// How far apart stalls ([`Sleep::began`]) are each one of its own, in
-/// seconds. Closer together they are how the game runs, as on a Mac short
-/// of processor time, and each is made up for in full: the lead that gives
-/// the game is what hides the next.
-const APART: f64 = 1.0;
 
 /// When the game's frames may begin.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Sleep {
     /// When the game's last frame was to begin, None before it first asked.
     woke: Option<f64>,
+    /// How long its batch lasts on screen, in seconds; 0 while the game is
+    /// not held.
+    span: f64,
     /// The least any frame scheduled since the game last asked was pushed
     /// past its refresh: when every one was, the game is at least this far
     /// ahead of the display. None when none came.
@@ -67,6 +67,7 @@ impl Sleep {
     /// taken back when both are later. A game no longer held keeps its own
     /// time, and what is left of the shift is dropped.
     pub fn wake(&mut self, now: f64, span: Option<f64>, refresh: f64) -> f64 {
+        self.span = span.unwrap_or(0.0);
         let ahead = self.least_pushed.take().unwrap_or(0.0);
         let most = DRAIN_MOST * refresh;
         let back = (DRAIN * ahead).min(most);
@@ -100,15 +101,20 @@ impl Sleep {
     /// generated frame out, a jump on screen. So the next frame makes up
     /// for the part of a refresh alone, and the game's frames begin at the
     /// same place between two refreshes as before.
+    ///
+    /// Stalls no further apart than [`LATELY`] are how the game runs, as on
+    /// a Mac short of processor time, and each is made up for in full: the
+    /// lead that gives the game is what hides the next. But not one as long
+    /// as a batch: every frame would be shown that much later to hide it.
     pub fn began(&mut self, at: f64, refresh: f64) {
         let Some(woke) = self.woke.filter(|_| refresh > 0.0) else {
             return;
         };
         let lost = ((at - woke) / refresh).floor();
         if lost >= 1.0 {
-            let alone = self.stalled.is_none_or(|last| at - last > APART);
+            let alone = self.stalled.is_none_or(|last| at - last > LATELY);
             self.stalled = Some(at);
-            if alone {
+            if alone || at - woke >= self.span {
                 self.woke = Some(woke + lost * refresh);
             }
         }
