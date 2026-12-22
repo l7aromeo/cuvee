@@ -215,7 +215,10 @@ unsafe extern "C-unwind" fn encode(
     selector: Sel,
     command_buffer: &ProtocolObject<dyn MTL4CommandBuffer>,
 ) {
-    let mut call = ngx::take();
+    // SAFETY: plain properties of the interpolator being encoded, read on
+    // the thread encoding it.
+    let jitter = unsafe { (interpolator.jitterOffsetX(), interpolator.jitterOffsetY()) };
+    let mut call = ngx::take(jitter);
     // Each encode is one generated frame D3DMetal presents after it; the
     // first begins its batch, which pacing may drain or refill when Cuvee
     // makes it.

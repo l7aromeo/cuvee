@@ -9,7 +9,8 @@
 //! - read the `DLSSG.*` values of each of its evaluations and hand them, in
 //!   order, to the interpolator encodes D3DMetal makes for those
 //!   evaluations ([`take`]): one each, on D3DMetal's own thread, once the
-//!   command list runs;
+//!   command list runs. The camera's jitter, which both have, keeps an
+//!   encode from taking another frame's;
 //! - have the frame generator wait for the GPU and let go of its
 //!   generators before frame generation is released or NGX shuts down;
 //! - note with each evaluation the real frame it is for, for pacing to
@@ -26,7 +27,8 @@ use std::mem::transmute;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cuvee_d3dmetal::mfg::layer::Call;
-use cuvee_d3dmetal::mfg::ngx::{Ticket, Waiting, key, succeeded};
+use cuvee_d3dmetal::mfg::ngx::{Jitter, Taken, Ticket, Waiting, key, succeeded};
+use cuvee_d3dmetal::tally::Tally;
 
 use crate::{apple, interpolator, log, pacing};
 
@@ -64,6 +66,10 @@ windows! {
     /// `NVSDK_NGX_Parameter::Get(const char*, int*) const`.
     type GetInt = fn(*const c_void, *const c_char, *mut i32) -> u32;
 }
+windows! {
+    /// `NVSDK_NGX_Parameter::Get(const char*, float*) const`.
+    type GetFloat = fn(*const c_void, *const c_char, *mut f32) -> u32;
+}
 
 /// D3DMetal's functions behind the library's, each None when D3DMetal
 /// lacks it.
@@ -77,6 +83,7 @@ struct Functions {
     set_int: Option<SetInt>,
     get_uint: Option<GetUInt>,
     get_int: Option<GetInt>,
+    get_float: Option<GetFloat>,
 }
 
 fn functions() -> &'static Functions {
@@ -114,6 +121,9 @@ fn functions() -> &'static Functions {
                 get_int: transmute::<*mut c_void, Option<GetInt>>(apple::symbol(
                     c"_ZNK19NVSDK_NGX_Parameter3GetEPKcPi",
                 )),
+                get_float: transmute::<*mut c_void, Option<GetFloat>>(apple::symbol(
+                    c"_ZNK19NVSDK_NGX_Parameter3GetEPKcPf",
+                )),
             }
         }
     })
@@ -127,10 +137,18 @@ fn waiting() -> MutexGuard<'static, Waiting> {
     WAITING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The values of the oldest evaluation whose encode has not come, for the
-/// encode at hand.
-pub(crate) fn take() -> Option<Call> {
-    waiting().take()
+/// The values for the encode at hand, of a frame with `jitter`: those of
+/// the evaluation it comes from ([`Waiting::take`]).
+pub(crate) fn take(jitter: Jitter) -> Option<Call> {
+    static PASSED: Tally = Tally::new();
+    let Taken { call, passed } = waiting().take(jitter)?;
+    if passed > 0 {
+        log::count(
+            &PASSED,
+            format_args!("frame generation: left out evaluations that got no encode: {passed}"),
+        );
+    }
+    Some(call)
 }
 
 /// Forgets every evaluation waiting for its encode: frame generation goes.
@@ -140,8 +158,8 @@ fn forget() {
 
 /// Queues the values of an evaluation of the feature `handle` for its
 /// encode, when it is frame generation's.
-fn queue(handle: *const c_void, call: Call) -> Option<Ticket> {
-    let queued = waiting().queue(handle.addr(), call)?;
+fn queue(handle: *const c_void, jitter: Option<Jitter>, call: Call) -> Option<Ticket> {
+    let queued = waiting().queue(handle.addr(), jitter, call)?;
     if queued.restarted {
         log::say(format_args!(
             "frame generation: encodes stopped following evaluations; started again"
@@ -166,6 +184,20 @@ fn number(params: *const c_void, key: &CStr) -> Option<u32> {
     let mut value = 0i32;
     // SAFETY: as above.
     succeeded(unsafe { get(params, key.as_ptr(), &mut value) }).then_some(value as u32)
+}
+
+/// A decimal parameter of D3DMetal's `params`, or None when it is not set.
+fn decimal(params: *const c_void, key: &CStr) -> Option<f32> {
+    let get = functions().get_float?;
+    let mut value = 0f32;
+    // SAFETY: as in `number`.
+    succeeded(unsafe { get(params, key.as_ptr(), &mut value) }).then_some(value)
+}
+
+/// The jitter of an evaluation's frame, or None when it is not set.
+fn jitter(params: *const c_void) -> Option<Jitter> {
+    let x = decimal(params, key::JITTER_OFFSET_X)?;
+    Some((x, decimal(params, key::JITTER_OFFSET_Y)?))
 }
 
 /// What routing reads of an evaluation's parameters.
@@ -254,8 +286,8 @@ windows! {
             return FAIL;
         };
         let queued = (interpolator::on() && !params.is_null())
-            .then(|| call(params))
-            .and_then(|call| queue(handle, call));
+            .then(|| (jitter(params), call(params)))
+            .and_then(|(jitter, call)| queue(handle, jitter, call));
         // SAFETY: D3DMetal's function, given what the caller gave.
         let result = unsafe { evaluate(list, handle, params, callback) };
         if let (Some(ticket), false) = (queued, succeeded(result)) {

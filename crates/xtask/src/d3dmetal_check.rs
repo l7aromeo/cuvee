@@ -23,7 +23,7 @@ const SEARCH_DEPTH: usize = 8;
 const ARCHES: [&str; 2] = ["x86_64", "arm64"];
 
 /// Functions the library finds in D3DMetal by name, as Mach-O spells them.
-const EXPORTS: [&str; 11] = [
+const EXPORTS: [&str; 12] = [
     "_D3D12CreateDevice",
     "_nvapi_QueryInterface",
     "_NVSDK_NGX_D3D12_GetCapabilityParameters",
@@ -35,6 +35,7 @@ const EXPORTS: [&str; 11] = [
     "__ZN19NVSDK_NGX_Parameter3SetEPKci",
     "__ZNK19NVSDK_NGX_Parameter3GetEPKcPj",
     "__ZNK19NVSDK_NGX_Parameter3GetEPKcPi",
+    "__ZNK19NVSDK_NGX_Parameter3GetEPKcPf",
 ];
 /// The class D3DMetal makes its frame interpolator through, which the
 /// library's hook replaces methods of, and the framework it must come from.
@@ -45,9 +46,15 @@ const SELECTORS: [&str; 2] = [
     "newFrameInterpolatorWithDevice:compiler:",
     "encodeToCommandBuffer:",
 ];
-/// Strings D3DMetal must hold: the NGX key the library sets on a reset, and
+/// Strings D3DMetal must hold: the NGX key the library sets on a reset, the
+/// ones it hands on to MetalFX for the library to tell frames apart by, and
 /// the file D3DMetal turns DLSS frame generation on by finding.
-const STRINGS: [&str; 2] = ["DLSSG.Reset", "nvngx_dlssg.dll"];
+const STRINGS: [&str; 4] = [
+    "DLSSG.Reset",
+    "DLSSG.JitterOffsetX",
+    "DLSSG.JitterOffsetY",
+    "nvngx_dlssg.dll",
+];
 /// NGX keys the library answers in D3DMetal's place. A build holding one
 /// may read it itself, and the library's answer then needs a second look.
 const ANSWERED: [&str; 3] = [
