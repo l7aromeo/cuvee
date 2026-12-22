@@ -23,10 +23,11 @@ const SEARCH_DEPTH: usize = 8;
 const ARCHES: [&str; 2] = ["x86_64", "arm64"];
 
 /// Functions the library finds in D3DMetal by name, as Mach-O spells them.
-const EXPORTS: [&str; 10] = [
+const EXPORTS: [&str; 11] = [
     "_D3D12CreateDevice",
     "_nvapi_QueryInterface",
     "_NVSDK_NGX_D3D12_GetCapabilityParameters",
+    "_NVSDK_NGX_D3D12_CreateFeature",
     "_NVSDK_NGX_D3D12_EvaluateFeature",
     "_NVSDK_NGX_D3D12_ReleaseFeature",
     "_NVSDK_NGX_D3D12_Shutdown",

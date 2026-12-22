@@ -312,8 +312,8 @@ fn watch_copies(command_buffer: &ProtocolObject<dyn MTL4CommandBuffer>) {
     }
 }
 
-/// Before a feature is released or NGX shuts down: waits for the GPU to be
-/// done with every generator, then lets them go.
+/// Before frame generation is released or NGX shuts down: waits for the GPU
+/// to be done with every generator, then lets them go.
 pub(crate) fn drain() {
     if !on() {
         return;

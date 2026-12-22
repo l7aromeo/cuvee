@@ -5,12 +5,13 @@
 //! - answer `DLSSG.MultiFrameCountMax` on the capability parameters, which
 //!   D3DMetal leaves unknown, so that Streamline offers 3x and 4x, once the
 //!   generator's pipelines have built ([`interpolator::able`]);
-//! - read each evaluation's `DLSSG.*` values and hand them, in order, to
-//!   the interpolator encodes D3DMetal makes for those evaluations
-//!   ([`take`]): one each, on D3DMetal's own thread, once the command list
-//!   runs;
+//! - note which of the features the game makes are frame generation's;
+//! - read the `DLSSG.*` values of each of its evaluations and hand them, in
+//!   order, to the interpolator encodes D3DMetal makes for those
+//!   evaluations ([`take`]): one each, on D3DMetal's own thread, once the
+//!   command list runs;
 //! - have the frame generator wait for the GPU and let go of its
-//!   generators before a feature is released or NGX shuts down;
+//!   generators before frame generation is released or NGX shuts down;
 //! - note with each evaluation the real frame it is for, for pacing to
 //!   learn of each batch at its first encode, and tell pacing that frame
 //!   generation ended with a release or a shutdown.
@@ -38,6 +39,11 @@ windows! {
     type Parameters = fn(*mut *mut c_void) -> u32;
 }
 windows! {
+    /// A command list, the feature's kind, its parameters and the place for
+    /// its handle.
+    type Create = fn(*mut c_void, u32, *mut c_void, *mut *mut c_void) -> u32;
+}
+windows! {
     type Evaluate = fn(*mut c_void, *const c_void, *const c_void, *mut c_void) -> u32;
 }
 windows! {
@@ -63,6 +69,7 @@ windows! {
 /// lacks it.
 struct Functions {
     capability: Option<Parameters>,
+    create: Option<Create>,
     evaluate: Option<Evaluate>,
     release: Option<Release>,
     shutdown: Option<Shutdown>,
@@ -82,6 +89,9 @@ fn functions() -> &'static Functions {
             Functions {
                 capability: transmute::<*mut c_void, Option<Parameters>>(apple::symbol(
                     c"NVSDK_NGX_D3D12_GetCapabilityParameters",
+                )),
+                create: transmute::<*mut c_void, Option<Create>>(apple::symbol(
+                    c"NVSDK_NGX_D3D12_CreateFeature",
                 )),
                 evaluate: transmute::<*mut c_void, Option<Evaluate>>(apple::symbol(
                     c"NVSDK_NGX_D3D12_EvaluateFeature",
@@ -123,14 +133,15 @@ pub(crate) fn take() -> Option<Call> {
     waiting().take()
 }
 
-/// Forgets every evaluation waiting for its encode: the feature goes.
+/// Forgets every evaluation waiting for its encode: frame generation goes.
 fn forget() {
     waiting().forget();
 }
 
-/// Queues an evaluation's values for its encode.
-fn queue(call: Call) -> Option<Ticket> {
-    let queued = waiting().queue(call)?;
+/// Queues the values of an evaluation of the feature `handle` for its
+/// encode, when it is frame generation's.
+fn queue(handle: *const c_void, call: Call) -> Option<Ticket> {
+    let queued = waiting().queue(handle.addr(), call)?;
     if queued.restarted {
         log::say(format_args!(
             "frame generation: encodes stopped following evaluations; started again"
@@ -199,8 +210,35 @@ windows! {
 }
 
 windows! {
-    /// D3DMetal's evaluation, with its `DLSSG.*` values queued for the
-    /// interpolator encode it leads to.
+    /// D3DMetal's making of a feature, noted when it is frame generation's.
+    ///
+    /// # Safety
+    ///
+    /// The arguments are NGX's, as its header says.
+    #[unsafe(no_mangle)]
+    pub(crate) fn NVSDK_NGX_D3D12_CreateFeature(
+        list: *mut c_void,
+        kind: u32,
+        params: *mut c_void,
+        out: *mut *mut c_void
+    ) -> u32 {
+        let Some(create) = functions().create else {
+            return FAIL;
+        };
+        // SAFETY: D3DMetal's function, given what the caller gave.
+        let result = unsafe { create(list, kind, params, out) };
+        if succeeded(result) && !out.is_null() {
+            // SAFETY: on success D3DMetal wrote the feature's handle there.
+            let handle = unsafe { *out };
+            waiting().made(kind, handle.addr());
+        }
+        result
+    }
+}
+
+windows! {
+    /// D3DMetal's evaluation, with frame generation's `DLSSG.*` values
+    /// queued for the interpolator encode it leads to.
     ///
     /// # Safety
     ///
@@ -217,7 +255,7 @@ windows! {
         };
         let queued = (interpolator::on() && !params.is_null())
             .then(|| call(params))
-            .and_then(queue);
+            .and_then(|call| queue(handle, call));
         // SAFETY: D3DMetal's function, given what the caller gave.
         let result = unsafe { evaluate(list, handle, params, callback) };
         if let (Some(ticket), false) = (queued, succeeded(result)) {
@@ -228,17 +266,18 @@ windows! {
 }
 
 windows! {
-    /// D3DMetal's release of a feature, once the frame generator is done
-    /// with its generators.
+    /// D3DMetal's release of a feature: of frame generation's, once the
+    /// frame generator is done with its generators.
     ///
     /// # Safety
     ///
     /// `handle` is NGX's, as its header says.
     #[unsafe(no_mangle)]
     pub(crate) fn NVSDK_NGX_D3D12_ReleaseFeature(handle: *mut c_void) -> u32 {
-        forget();
-        interpolator::drain();
-        pacing::ended();
+        if waiting().release(handle.addr()) {
+            interpolator::drain();
+            pacing::ended();
+        }
         match functions().release {
             // SAFETY: D3DMetal's function, given what the caller gave.
             Some(release) => unsafe { release(handle) },
