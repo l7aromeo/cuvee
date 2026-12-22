@@ -1719,6 +1719,37 @@ fn a_refilled_batch_a_frame_short_in_the_middle_keeps_its_extra_frame() {
     assert!(!presents[3].0.extra && m.refilled());
 }
 
+/// The frames left out are told as lost though their encodes were not
+/// counted by then, and so is the extra frame a refill had made for them.
+#[test]
+fn a_real_frame_told_before_every_encode_is_counted_loses_the_rest() {
+    for refill in [false, true] {
+        let mut m = begun(Some(3));
+        for k in 0..4 {
+            m.present(1.024 + 0.001 * f64::from(k));
+        }
+        m.content(3, 1.02 + 4.0 * REFRESH);
+        m.start(3, 3);
+        // Its first encode begins the batch; no other is counted.
+        m.batch(3, Some(3));
+        if refill {
+            assert!(m.ask(Ask::Refill));
+        }
+        let presents = told(&mut m, &[GENERATED[0], REAL]);
+        assert_eq!(presents[0].0, Lost::default());
+        assert_eq!(
+            presents[1].0,
+            Lost {
+                generated: 2,
+                extra: refill,
+                drop: false,
+            },
+            "refilled {refill}"
+        );
+        assert_eq!(told_places(&presents), [(1, false), (2, true)]);
+    }
+}
+
 #[test]
 fn a_batch_whose_encodes_were_not_all_counted_takes_the_place_it_is_told() {
     // The third frame's encode is not counted yet when it is presented.

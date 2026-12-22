@@ -378,6 +378,32 @@ fn only_the_last_outputs_are_remembered() {
 }
 
 #[test]
+fn forgetting_an_output_keeps_the_frames_waiting_in_the_others() {
+    // One output more than are remembered, a frame waiting in each.
+    let mut h = Handovers::new();
+    for n in 0..=OUTPUTS {
+        h.encoded(0xC1, 0x100 + n, 1, 1 + n as u32);
+    }
+    h.committed([0xC1]);
+    let first = h.clone();
+    for n in 1..=OUTPUTS {
+        let mut h = first.clone();
+        hand(&mut h, 0x100 + n);
+        assert_eq!(h.take(), (Some(Generated(1 + n as u32)), 0), "output {n}");
+    }
+    // And again with every encode committed before the last is made.
+    let mut h = Handovers::new();
+    for n in 0..OUTPUTS {
+        h.encoded(0xC1, 0x100 + n, 1, 1 + n as u32);
+    }
+    h.committed([0xC1]);
+    h.encoded(0xC2, 0x200, 1, 9);
+    h.committed([0xC2]);
+    hand(&mut h, 0x101);
+    assert_eq!(h.take(), (Some(Generated(2)), 0));
+}
+
+#[test]
 fn an_encode_into_a_texture_forgotten_before_its_commit_leaves_nothing_waiting() {
     let mut h = Handovers::new();
     h.encoded(0xC1, 0x100, 1, 1);
