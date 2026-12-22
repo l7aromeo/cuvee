@@ -1431,6 +1431,69 @@ fn a_refilled_batchs_frames_have_the_delay_they_need() {
     assert!((two - 0.073).abs() < 1e-9, "{two}");
 }
 
+/// The times of a capped game's frames less those they are due at, from one
+/// presented 15 ms late on, whose first refresh to make is 20 ms after its
+/// time: 2x on 100 Hz, 50 frames a second.
+fn late_under_a_cap(sleeps: bool, frames: usize) -> Vec<f64> {
+    let mut m = on_100_hz(1, 1.02);
+    m.set_target(Some(50.0));
+    if sleeps {
+        m.set_sleeps();
+    }
+    let mut late = Vec::new();
+    for n in 2.. {
+        let t = 1.02 + 0.04 * (n - 2) as f64;
+        if n > 2 {
+            m.content(n, t);
+            report(&mut m, n, Some(1));
+        }
+        let now = t + if n == 10 { 0.02 } else { 0.005 };
+        for content in [t - 0.02, t] {
+            m.present(now);
+            if n >= 10 {
+                late.push(m.ideal.expect("placed") - content - m.delay());
+            }
+        }
+        if late.len() >= frames {
+            break;
+        }
+    }
+    late
+}
+
+#[test]
+fn a_late_frame_under_a_cap_is_caught_up_with_a_little_at_each_after_it() {
+    let late = late_under_a_cap(true, 40);
+    let mut expected = late[0];
+    assert!((expected - 0.02).abs() < 1e-9, "{late:?}");
+    for (n, &late) in late.iter().enumerate() {
+        assert!((late - expected).abs() < 1e-9, "frame {n}: {late}");
+        expected = (expected - (1.0 - CATCH_UP) * 0.02).max(0.0);
+    }
+    assert_eq!(expected, 0.0, "on time again");
+}
+
+#[test]
+fn a_game_held_at_its_presents_alone_keeps_a_whole_pace_under_a_cap() {
+    let late = late_under_a_cap(false, 40);
+    assert!(late.iter().all(|l| (l - 0.02).abs() < 1e-9), "{late:?}");
+}
+
+#[test]
+fn with_no_cap_no_two_frames_are_less_than_a_refresh_apart() {
+    let mut m = on_100_hz(3, 1.02);
+    m.set_sleeps();
+    let mut last = None;
+    for _ in 0..4 {
+        m.present(1.026);
+        let time = m.ideal.expect("placed");
+        if let Some(last) = last {
+            assert!(time - last > 0.01 - 1e-9, "{}", time - last);
+        }
+        last = Some(time);
+    }
+}
+
 /// How late the game's frames are known to be ([`Meter::latest`]) once a
 /// 2x game that fills 100 Hz, known for [`RECENT`] frames, has batch 30
 /// presented `late` after its time, the first `held` of it held for a slot.

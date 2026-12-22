@@ -1192,6 +1192,42 @@ fn a_reflex_cap_below_the_refresh_lengthens_the_sleep() {
     assert!((next - (t + 3.0 / 48.0)).abs() < 1e-12, "{next}");
 }
 
+/// How many refreshes later than before one late frame the frames of a
+/// capped game are shown 20 frames after it: 2x on 100 Hz, 50 frames a
+/// second, the late one by 20 ms.
+fn later_under_a_cap(sleeps: bool) -> f64 {
+    let mut p = Pacer::default();
+    p.display(Some(0.01));
+    p.set_ring(3);
+    p.shown(0.5, false);
+    p.set_target(Some(50.0));
+    if sleeps {
+        p.wake_at(1.0);
+    }
+    let after: Vec<f64> = (0..40)
+        .map(|n| {
+            let t = 1.0 + 0.04 * n as f64;
+            p.shown(t, true);
+            p.content(n, t);
+            report(&mut p, n, Some(1));
+            let late = if n == 20 { 0.02 } else { 0.0 };
+            p.present(t + 0.005 + late);
+            p.present(t + 0.005 + late);
+            p.placed_last().map_or(f64::NAN, |(at, _)| at - t)
+        })
+        .collect();
+    ((after[39] - after[19]) / 0.01).round()
+}
+
+/// Held in `Sleep`, the game begins the frames after the late one on time.
+/// Held at its presents alone it has only the times they are given to keep
+/// its pace by.
+#[test]
+fn a_capped_game_makes_up_for_a_late_frame_where_it_sleeps() {
+    assert_eq!(later_under_a_cap(true), 0.0);
+    assert_eq!(later_under_a_cap(false), 2.0);
+}
+
 #[test]
 fn uncapped_or_hidden_the_games_sleep_never_waits() {
     let (mut p, t) = pacing_3x();

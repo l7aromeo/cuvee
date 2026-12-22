@@ -593,6 +593,7 @@ impl Pacer {
         if self.sleep.shifting() {
             self.drain.read_anew();
         }
+        self.meter.set_sleeps();
         self.sleep.wake(now, span, self.meter.refresh())
     }
 

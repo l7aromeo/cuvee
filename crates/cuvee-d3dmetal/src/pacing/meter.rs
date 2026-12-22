@@ -97,6 +97,12 @@ pub const FRAMES: usize = 64;
 /// refresh, so the lead never grows (with no limit it was seen to grow to
 /// 590 ms after a hitch).
 pub const MOST_BATCHES: f64 = 2.0;
+/// The least time between two frames under a frame cap, in paces, in a game
+/// Reflex's `Sleep` holds to the cap: a frame that came late moves the ones
+/// after it, and each then comes a twentieth of a pace sooner after the last
+/// until they are at their own times again. Too little to see; a whole pace
+/// apart, they would stay late for good.
+pub const CATCH_UP: f64 = 0.95;
 /// Batches that may wait for the real frame of the one before. Streamline
 /// sets the swap chain's frame latency to a batch's presents, so the
 /// generator's encodes run about one batch ahead of D3DMetal's presents;
@@ -206,6 +212,8 @@ pub struct Meter {
     ideal: Option<f64>,
     /// Frames a second asked for (Reflex), when below the refresh.
     target: Option<f64>,
+    /// Whether Reflex's `Sleep` holds the game to its pace.
+    sleeps: bool,
     delay: f64,
     /// Content times of the batch before (named or estimated) and of this
     /// batch's real frame, once named.
@@ -279,6 +287,7 @@ impl Default for Meter {
             queue: None,
             ideal: None,
             target: None,
+            sleeps: false,
             delay: 0.0,
             previous: None,
             current: None,
@@ -333,6 +342,13 @@ impl Meter {
         self.target = rate.filter(|r| r.is_finite() && *r > 0.0);
     }
 
+    /// The game is held to its pace in Reflex's `Sleep`, so its frames'
+    /// own times keep it. One held only at its presents keeps it by the
+    /// times the meter gives them.
+    pub fn set_sleeps(&mut self) {
+        self.sleeps = true;
+    }
+
     /// The time between frames: a refresh, or the target's interval when
     /// that is longer.
     pub fn pace(&self) -> f64 {
@@ -340,6 +356,13 @@ impl Meter {
             Some(rate) => self.refresh.max(1.0 / rate),
             None => self.refresh,
         }
+    }
+
+    /// The least time between two frames: the pace, or a little less where
+    /// late frames may catch up ([`CATCH_UP`]).
+    fn apart(&self) -> f64 {
+        let least = if self.sleeps { CATCH_UP } else { 1.0 };
+        self.refresh.max(least * self.pace())
     }
 
     /// The ring's slots: how many frames can wait at once.
@@ -895,12 +918,12 @@ impl Meter {
             };
             self.need(need, frame);
         }
-        // The frame's time: no earlier than it can be shown, and a pace
-        // after the last frame's time; then the first refresh at or after
-        // it, never one already taken.
-        let pace = self.pace();
+        // The frame's time: no earlier than it can be shown, and about a
+        // pace after the last frame's time; then the first refresh at or
+        // after it, never one already taken.
+        let apart = self.apart();
         let place = |t: f64| {
-            let t = ideal.map_or(t, |i| t.max(i + pace));
+            let t = ideal.map_or(t, |i| t.max(i + apart));
             let at = next_refresh(anchor, refresh, t);
             (t, last.map_or(at, |last| at.max(last + refresh)))
         };
