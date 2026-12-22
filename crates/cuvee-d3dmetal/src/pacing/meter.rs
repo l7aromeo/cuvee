@@ -385,12 +385,17 @@ impl Meter {
     }
 
     /// Whether this batch is paced: frames scheduled, the game held to
-    /// the display. False without generation, for a batch that passes
-    /// through, and once a present comes past the batch's real frame with
-    /// no batch after it (the game stopped frame generation: a menu, a
-    /// pause).
+    /// the display. False without generation and for a batch that passes
+    /// through.
     pub fn pacing(&self) -> bool {
-        self.active() && !self.broken && self.generated >= 1 && self.seen <= self.encoded + 1
+        self.active() && !self.broken && self.generating()
+    }
+
+    /// Whether there is a batch: false without generation, and once a
+    /// present comes past the last batch's real frame with no batch after it
+    /// (the game stopped frame generation: a menu, a pause).
+    pub fn generating(&self) -> bool {
+        self.generated >= 1 && self.seen <= self.encoded + 1
     }
 
     /// When the next frame may be presented, at or after `now`: at once

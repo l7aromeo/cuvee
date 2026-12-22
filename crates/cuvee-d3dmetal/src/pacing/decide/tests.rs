@@ -739,6 +739,157 @@ fn the_games_vsync_adds_no_wait_to_paced_frames() {
     assert_eq!(held_4x(1), (paced, went));
 }
 
+/// A stretch of a game's run: how many real frames, how many generated
+/// before each (0: frame generation off, no batch reported), the game's
+/// present interval, and the real frames a second it would make.
+#[derive(Clone, Copy)]
+struct Stretch {
+    frames: usize,
+    generated: u32,
+    interval: u32,
+    rate: f64,
+}
+
+/// A frame presented at `at`, handed to Core Animation at `copied`, for the
+/// refresh at `slot` when it was scheduled.
+#[derive(Clone, Copy, Debug)]
+struct Went {
+    at: f64,
+    copied: f64,
+    slot: Option<f64>,
+}
+
+/// The presents of a game going through `stretches` on 144 Hz, one list a
+/// stretch. Each waits until `free_at` and for one of the ring's slots,
+/// `slots` of them; the display shows each at its refresh.
+fn went_through(stretches: &[Stretch], slots: usize) -> Vec<Vec<Went>> {
+    let mut p = Pacer::default();
+    p.display(Some(HZ144));
+    p.set_ring(slots);
+    p.set_latency(3);
+    p.shown(1.0, false);
+    let (mut now, mut started, mut frame): (f64, f64, u64) = (1.0, 0.0, 0);
+    let mut in_ring: Vec<f64> = Vec::new();
+    let mut on_screen: Vec<(f64, bool)> = Vec::new();
+    stretches
+        .iter()
+        .map(|s| {
+            p.set_interval(s.interval);
+            let mut went = Vec::new();
+            for _ in 0..s.frames {
+                frame += 1;
+                started = now.max(started + 1.0 / s.rate);
+                now = started + 0.0005;
+                p.content(frame, started);
+                if s.generated > 0 {
+                    report(&mut p, frame, Some(s.generated));
+                }
+                for _ in 0..=s.generated {
+                    now = now.max(p.free_at(now));
+                    in_ring.retain(|&copied| copied > now);
+                    if in_ring.len() >= slots {
+                        in_ring.sort_by(f64::total_cmp);
+                        now = in_ring.remove(0);
+                    }
+                    on_screen.retain(|&(shown, scheduled)| {
+                        if shown <= now {
+                            p.shown(shown, scheduled);
+                        }
+                        shown > now
+                    });
+                    let (copied, slot) = match p.present(now).0 {
+                        Fate::CopyAt { copy_at, slot } => (copy_at.max(now), Some(slot)),
+                        Fate::CopyNow => (now, None),
+                        Fate::Drop => panic!("dropped"),
+                    };
+                    in_ring.push(copied);
+                    let vblank = 1.0 + ((copied - 1.0) / HZ144).ceil() * HZ144;
+                    on_screen.push((slot.unwrap_or(vblank), slot.is_some()));
+                    let at = now;
+                    went.push(Went { at, copied, slot });
+                    now += 0.0001;
+                }
+            }
+            went
+        })
+        .collect()
+}
+
+/// The first frame handed over before the one ahead of it, or scheduled for
+/// no later refresh, and that one.
+fn overtaking(went: &[Vec<Went>]) -> Option<(Went, Went)> {
+    let all: Vec<Went> = went.iter().flatten().copied().collect();
+    all.windows(2)
+        .map(|w| (w[0], w[1]))
+        .find(|(a, b)| b.copied < a.copied || a.slot.zip(b.slot).is_some_and(|(a, b)| b <= a))
+}
+
+/// The longest a frame waited from its present until its refresh, or until
+/// its copy-out where it was not scheduled, in refreshes.
+fn longest_wait(went: &[Went]) -> f64 {
+    let wait = |w: &Went| (w.slot.unwrap_or(w.copied) - w.at) / HZ144;
+    went.iter().map(wait).fold(0.0, f64::max)
+}
+
+/// The wait of a frame presented as the copy-out of the one before it
+/// starts, half a refresh before that one's refresh, in refreshes.
+const ONE_BEHIND: f64 = 1.5;
+
+#[test]
+fn a_batch_that_passes_through_is_not_held_for_the_frames_before_it() {
+    // Frame 4 began before frame 3 by its marker, so its batch has no time
+    // to be paced by. Its frames go behind those of frame 3's, but the game
+    // keeps its lead: frame generation goes on, and the next batch needs it.
+    let mut p = Pacer::default();
+    p.display(Some(REFRESH));
+    p.set_ring(6);
+    p.shown(1.0, false);
+    for (frame, began) in [(1, 1.02), (2, 1.06), (3, 1.10)] {
+        p.content(frame, began);
+        report(&mut p, frame, Some(3));
+        for _ in 0..4 {
+            p.present(began + 0.02);
+        }
+    }
+    let last = p.meter().last().expect("placed");
+    let now = 1.13;
+    p.content(4, 1.09);
+    report(&mut p, 4, Some(3));
+    assert!(!p.meter().pacing());
+    assert_eq!(p.free_at(now), now);
+    let (Fate::CopyAt { slot, .. }, _) = p.present(now) else {
+        panic!("behind the frames scheduled");
+    };
+    assert!((slot - last - REFRESH).abs() < 1e-9, "{last} {slot}");
+}
+
+#[test]
+fn a_fast_game_is_not_left_a_ring_behind_when_frame_generation_ends() {
+    // At 300 frames a second each frame came before the display had shown
+    // the one before: all behind each other, the ring full, 6 refreshes
+    // from present to screen for as long as the game stayed that fast.
+    for generated in [1, 3] {
+        let on = Stretch {
+            frames: 60,
+            generated,
+            interval: 0,
+            rate: 60.0,
+        };
+        let off = Stretch {
+            frames: 600,
+            generated: 0,
+            interval: 0,
+            rate: 300.0,
+        };
+        let went = went_through(&[on, off], 6);
+        let wrong = overtaking(&went);
+        assert!(wrong.is_none(), "{generated}: {wrong:?}");
+        // Its first two frames find those of frame generation scheduled.
+        let longest = longest_wait(&went[1][2..]);
+        assert!(longest <= ONE_BEHIND + 1e-6, "{longest:.2}");
+    }
+}
+
 /// What became of a paced 4x run's copy-outs on a display flipping each at
 /// the first vblank after it ends.
 #[derive(Debug, Default)]

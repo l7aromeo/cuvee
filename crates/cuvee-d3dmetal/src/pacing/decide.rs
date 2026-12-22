@@ -549,6 +549,12 @@ impl Pacer {
     /// generation is paced, once a ring slot is free, so N frames a batch
     /// never outrun the display; with vsync, also once the queue holds
     /// fewer than the latency; at once otherwise.
+    ///
+    /// Without both, a frame still goes behind the last of frame
+    /// generation's. The one after it waits until its copy-out starts. A
+    /// game faster than the display, let on, would put each frame behind the
+    /// one before and stay the whole ring behind for as long as it was that
+    /// fast.
     pub fn free_at(&mut self, now: f64) -> f64 {
         if self.passes() {
             return now;
@@ -559,6 +565,8 @@ impl Pacer {
         }
         if self.meter.pacing() {
             free = free.max(self.meter.room_at(now));
+        } else if self.interval == 0 && !self.meter.generating() {
+            free = self.own_drawable_at(now);
         }
         free
     }
