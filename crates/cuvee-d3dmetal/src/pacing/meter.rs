@@ -695,8 +695,21 @@ impl Meter {
     /// long in content and come together, so the delays they need differ by
     /// most of it.
     fn span(&self, generated: u32) -> f64 {
-        let game = self.gaps.iter().copied().reduce(f64::min).unwrap_or(0.0);
-        (f64::from(generated + 1) * self.pace()).max(game)
+        (f64::from(generated + 1) * self.pace()).max(self.game())
+    }
+
+    /// How long the game's own frame takes, as the last [`GAPS`] tell; 0
+    /// before any does.
+    fn game(&self) -> f64 {
+        self.gaps.iter().copied().reduce(f64::min).unwrap_or(0.0)
+    }
+
+    /// Whether one frame more in every batch of `generated` would leave no
+    /// refresh without a new frame. Not in a game slower than that, nor
+    /// under a frame cap below the refresh rate, which leaves refreshes
+    /// empty on purpose.
+    pub fn fills(&self, generated: u32) -> bool {
+        self.pace() <= self.refresh && self.game() <= f64::from(generated + 2) * self.refresh
     }
 
     /// A present passed through without the meter's schedule, or one that

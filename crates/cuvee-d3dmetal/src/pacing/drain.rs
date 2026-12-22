@@ -27,13 +27,22 @@
 //!
 //! So the drain keeps [`SPARE`] frame queued past Core Animation's own
 //! ([`Depth::Spare`]): an empty slot of the game's then shows that frame,
-//! not a repeat. A frame read with the spare used up starts a round of one
+//! not a repeat. Frames shown with the spare used up start a round of one
 //! refill: the generator splits a batch's gap one more way (at 4x, fifths),
 //! Cuvee presents the extra frame itself on the slot of the frame before
 //! it, and Core Animation, given two frames for one refresh, queues one
 //! more: the spare is back with no repeat and no motion skipped, the
 //! batch's real frame on its own slot. A round is a drain's
 //! or a refill's, never both, and frames read during either start nothing.
+//!
+//! A game that begins one frame late mostly begins the next on time: that
+//! one shares a slot, and the spare the late frame used up is back by
+//! itself. So a refill waits for [`BARE`] frames in a row shown without it.
+//! A game a little slower than the display uses it up for good, again and
+//! again, and each refill puts a new frame where a repeat would be. One so
+//! slow that a frame more in every batch would still leave slots empty gets
+//! no refill: the spare would be gone before the next one, and the extra
+//! frame shown off its own moment.
 //!
 //! One frame's lateness is not the queue's depth. The schedule places a
 //! frame a refresh or two past its content slot for a few batches at a
@@ -42,10 +51,9 @@
 //! next frame on its slot reads the spare used up, the refill puts it back,
 //! and the next frame pushed reads too deep: a drain or a refill every few
 //! batches for as long as the game runs, each drain a frame not shown. So a
-//! round starts only from [`STEADY`] frames in a row that agree: a drain
-//! when the least late of them is too deep, a refill when the latest is too
-//! shallow, and nothing while they straddle the floor and the spare. Every
-//! round reads its frames anew.
+//! drain waits for [`STEADY`] frames in a row of which even the least late
+//! is too deep. A push only ever makes a frame later: one shown without the
+//! spare tells of the queue at once. Every round reads its frames anew.
 //! [`Depth::Full`] drains to Core Animation alone and never refills: the
 //! least latency, each empty slot of the game's shown as a repeat.
 //! [`DRAIN_ENV`] picks the depth.
@@ -197,13 +205,19 @@ impl Spacing {
     }
 }
 
-/// Frames in a row that must read the queue too deep, or too shallow,
-/// before a round starts: 0.22 s of them at 144 Hz. A frame's push past
-/// its content slot lasts about 12 frames at 4x (runs 024047 and 025827):
-/// read over 16 frames those runs would still start 0.4 and 2.5 drains a
-/// second, over 32 frames 0.02 and 0.5, against a window server stall
-/// about once a second.
+/// Frames in a row that must read the queue too deep before a round of
+/// drains starts: 0.22 s of them at 144 Hz. A frame's push past its content
+/// slot lasts about 12 frames at 4x (runs 024047 and 025827): read over 16
+/// frames those runs would still start 0.4 and 2.5 drains a second, over 32
+/// frames 0.02 and 0.5, against a window server stall about once a second.
 pub const STEADY: usize = 32;
+
+/// Frames in a row that must be shown with the spare used up before a
+/// refill: two batches at 4x. After a late frame the spare is back within a
+/// batch or so by itself, and one refilled sooner would only be drained
+/// again. Longer, and a game a little slower than the display shows more
+/// refreshes without a new frame.
+pub const BARE: usize = 8;
 
 /// Empty slots of the schedule's own remembered, to set against the next
 /// frame read: a few batches' worth.
@@ -212,6 +226,15 @@ const MOST_GAPS: usize = 16;
 /// Frames read remembered with their lateness, for a hole set down once
 /// the frame before it is shown: a few batches' worth.
 const MOST_SEEN: usize = 16;
+
+/// What a frame read of Core Animation's queue, in refreshes.
+#[derive(Clone, Copy, Debug)]
+struct Reading {
+    /// How late it was shown past its content slot.
+    late: f64,
+    /// That, less the schedule's own empty slots placed after it.
+    depth: f64,
+}
 
 /// An empty slot a drain left: the slots of the frames placed either side,
 /// and how late the one before was shown.
@@ -257,10 +280,12 @@ pub struct Drain {
     seen: std::collections::VecDeque<(f64, f64)>,
     /// The slot of the frame read that began the round.
     read: f64,
-    /// The queue's depth as each frame read since the last round found it,
-    /// less the empty slots placed since, oldest first; at most
+    /// What each frame since the last round read, oldest first; at most
     /// [`STEADY`].
-    steady: std::collections::VecDeque<f64>,
+    steady: std::collections::VecDeque<Reading>,
+    /// Whether an extra frame in every batch would leave no slot empty:
+    /// a slower game keeps no spare, and gets no refill.
+    fills: bool,
     /// Empty slots the schedule left of its own, by the slot after them,
     /// and how many, oldest first.
     gaps: std::collections::VecDeque<(f64, u32)>,
@@ -305,6 +330,7 @@ impl Default for Drain {
             probed: false,
             wait: PROBE_WAIT,
             steady: std::collections::VecDeque::new(),
+            fills: true,
             refresh: 0.0,
             drains: 0,
             refills: 0,
@@ -347,36 +373,22 @@ impl Drain {
     }
 
     /// Reads the frame of `slot`, shown `late` refreshes past it, and starts
-    /// a round once [`STEADY`] frames in a row agree: drains for each
-    /// refresh the shallowest of them is deeper than the floor and the
-    /// spare, a refill when the deepest has the spare used up. The empty
-    /// slots placed after a frame have drained what it read further
-    /// already.
+    /// a round: drains when the last frames read too deep, a refill when
+    /// they were shown with the spare used up.
     fn start(&mut self, slot: f64, late: f64, refresh: f64) {
         let depth = self.depth_at(slot, late, refresh);
         if self.steady.len() == STEADY {
             self.steady.pop_front();
         }
-        self.steady.push_back(depth);
-        if self.steady.len() < STEADY {
-            return;
-        }
+        self.steady.push_back(Reading { late, depth });
         let target = f64::from(self.floor + self.depth.spare());
-        let least = self.steady.iter().copied().fold(f64::INFINITY, f64::min);
-        let most = self
-            .steady
-            .iter()
-            .copied()
-            .fold(f64::NEG_INFINITY, f64::max);
-        // Whole refreshes, at most Core Animation's queue.
-        let over = (least - target).clamp(0.0, f64::from(MOST_FLOOR)) as u32;
-        let under = (target - most).clamp(0.0, f64::from(self.depth.spare())) as u32;
+        let over = self.over(target);
         // At the target, or either side of it, a refill of none: nothing
         // is owed.
         (self.kind, self.owed) = if over > 0 {
             (Ask::Drain, over)
         } else {
-            (Ask::Refill, under)
+            (Ask::Refill, self.under(target))
         };
         self.read = slot;
         self.round = self.owed > 0;
@@ -384,6 +396,40 @@ impl Drain {
         if self.round {
             self.steady.clear();
         }
+    }
+
+    /// The refreshes by which even the shallowest of the last [`STEADY`]
+    /// frames read the queue deeper than `target`, at most Core Animation's
+    /// queue. The empty slots placed after a frame have drained what it
+    /// read further already.
+    fn over(&self, target: f64) -> u32 {
+        if self.steady.len() < STEADY {
+            return 0;
+        }
+        let least = self
+            .steady
+            .iter()
+            .map(|read| read.depth)
+            .fold(f64::INFINITY, f64::min);
+        (least - target).clamp(0.0, f64::from(MOST_FLOOR)) as u32
+    }
+
+    /// The refreshes by which even the latest of the last [`BARE`] frames
+    /// was shown sooner than `target`, at most the spare; none where the
+    /// game keeps no spare. As shown: the empty slot of a late frame still
+    /// queued is mostly made up for by the game's next.
+    fn under(&self, target: f64) -> u32 {
+        if !self.fills || self.steady.len() < BARE {
+            return 0;
+        }
+        let most = self
+            .steady
+            .iter()
+            .rev()
+            .take(BARE)
+            .map(|read| read.late)
+            .fold(f64::NEG_INFINITY, f64::max);
+        (target - most).clamp(0.0, f64::from(self.depth.spare())) as u32
     }
 
     /// The refreshes of Core Animation's queue the frame of `slot`, shown
@@ -464,8 +510,8 @@ impl Drain {
         }
         self.gaps.push_back((after, empty));
         // Every frame read was placed before it: it drains what they read.
-        for depth in &mut self.steady {
-            *depth -= f64::from(empty);
+        for read in &mut self.steady {
+            read.depth -= f64::from(empty);
         }
         // A refill's round leaves the queue shallower still: the next round
         // reads it.
@@ -540,9 +586,11 @@ impl Drain {
         self.spacing = spacing;
     }
 
-    /// A batch began.
-    pub fn batch(&mut self) {
+    /// A batch began. `fills`: whether an extra frame in every batch would
+    /// leave no slot empty ([`Meter::fills`](super::meter::Meter::fills)).
+    pub fn batch(&mut self, fills: bool) {
         self.rest = self.rest.saturating_sub(1);
+        self.fills = fills;
     }
 
     /// What to set the generator's ask for its next batch to: raised to

@@ -220,8 +220,8 @@ impl Pacer {
     /// `ready`, its first encode, with `generated` frames before its real
     /// frame, as the generator makes them.
     pub fn batch(&mut self, start: u64, generated: u32, ready: f64) {
-        self.drain.batch();
         self.meter.batch(start, generated, ready);
+        self.drain.batch(self.meter.fills(generated));
     }
 
     /// Frame generation stopped (Streamline stops evaluating while the

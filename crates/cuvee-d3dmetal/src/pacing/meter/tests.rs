@@ -954,6 +954,27 @@ fn a_batch_lasts_as_long_as_the_games_frame_where_that_is_longer() {
     }
 }
 
+/// At 4x on 100 Hz a batch and a frame more take 50 ms on screen.
+#[test]
+fn a_game_fills_the_display_when_a_frame_more_in_each_batch_would() {
+    for (gaps, cap, fills, why) in [
+        (vec![], None, true, "nothing known yet"),
+        (vec![0.049; GAPS], None, true, "just fast enough"),
+        (vec![0.051; GAPS], None, false, "a little too slow"),
+        (
+            vec![0.04; GAPS],
+            Some(120.0),
+            true,
+            "a cap above the display",
+        ),
+        (vec![0.04; GAPS], Some(80.0), false, "a cap below it"),
+    ] {
+        let mut m = after_gaps(&gaps);
+        m.set_target(cap);
+        assert_eq!(m.fills(3), fills, "{why}");
+    }
+}
+
 /// A batch's frames come together once its real frame is done, so its first
 /// generated frame, the earliest in content, needs the longest delay: most
 /// of a game's frame time more than its real frame.

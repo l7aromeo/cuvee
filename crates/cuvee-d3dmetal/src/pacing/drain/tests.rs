@@ -326,7 +326,7 @@ fn spaced_a_batch_begins_between_two_drains() {
     assert!(drain.signal() == Some(Ask::Drain));
     drain.taken(Ask::Drain);
     assert!(drain.signal() != Some(Ask::Drain));
-    drain.batch();
+    drain.batch(true);
     assert!(drain.signal() == Some(Ask::Drain));
 }
 
@@ -437,11 +437,34 @@ fn a_refill_during_a_drain_round_waits_for_its_end() {
 }
 
 #[test]
-fn an_empty_slot_of_the_games_after_the_frame_read_asks_a_refill_not_a_drain() {
+fn an_empty_slot_of_the_games_asks_a_refill_only_of_frames_shown_after_it() {
     let mut drain = spare();
-    drain.gap(slot(3), 1);
     frame(&mut drain, 1, FLOOR + SPARE);
+    drain.gap(slot(3), 1);
+    // A frame placed before it, then those after it, the spare used up.
+    one(&mut drain, 2, FLOOR + SPARE);
+    assert_eq!(drain.wants(), Ask::Nothing);
+    for k in 0..NOT_BARE {
+        one(&mut drain, 3 + k, FLOOR);
+        assert_eq!(drain.wants(), Ask::Nothing, "frame {k}");
+    }
+    one(&mut drain, 3 + NOT_BARE, FLOOR);
     assert_eq!(drain.wants(), Ask::Refill);
+}
+
+#[test]
+fn a_game_too_slow_to_keep_the_spare_is_drained_but_not_refilled() {
+    let mut drain = spare();
+    drain.batch(false);
+    frame(&mut drain, 0, FLOOR);
+    assert_eq!(drain.wants(), Ask::Nothing);
+    drain.batch(true);
+    one(&mut drain, 1, FLOOR);
+    assert_eq!(drain.wants(), Ask::Refill, "it got faster");
+    let mut drain = spare();
+    drain.batch(false);
+    frame(&mut drain, 0, FLOOR + SPARE + 1);
+    assert_eq!(drain.wants(), Ask::Drain);
 }
 
 #[test]
@@ -939,8 +962,10 @@ fn a_composited_start_heals_without_a_window_signal() {
     assert_eq!(drain.floor(), FLOOR);
 }
 
-/// One frame fewer than a round starts from.
+/// One frame fewer than a round of drains starts from.
 const NOT_YET: u32 = STEADY as u32 - 1;
+/// One frame fewer than a refill does.
+const NOT_BARE: u32 = BARE as u32 - 1;
 
 #[test]
 fn a_round_starts_only_once_enough_frames_in_a_row_read_too_deep() {
@@ -976,14 +1001,24 @@ fn a_drain_owes_what_the_least_late_frame_is_over() {
 }
 
 #[test]
-fn a_refill_waits_until_every_frame_reads_the_spare_used_up() {
+fn a_refill_waits_until_every_one_of_the_last_frames_was_shown_without_the_spare() {
     let mut drain = spare();
-    one(&mut drain, 0, FLOOR + SPARE);
-    for k in 1..=NOT_YET {
-        one(&mut drain, k, FLOOR);
-        assert_eq!(drain.wants(), Ask::Nothing, "frame {k}");
+    let mut k = 0;
+    // The first frames of all, then those after one shown with it.
+    for _ in 0..2 {
+        for _ in 0..NOT_BARE {
+            one(&mut drain, k, FLOOR);
+            assert_eq!(drain.wants(), Ask::Nothing, "frame {k}");
+            k += 1;
+        }
+        one(&mut drain, k, FLOOR + SPARE);
+        k += 1;
     }
-    one(&mut drain, STEADY as u32, FLOOR);
+    for _ in 0..BARE {
+        assert_eq!(drain.wants(), Ask::Nothing, "frame {k}");
+        one(&mut drain, k, FLOOR);
+        k += 1;
+    }
     assert_eq!(drain.wants(), Ask::Refill);
 }
 

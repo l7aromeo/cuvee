@@ -1165,9 +1165,11 @@ struct Game {
     ahead: u64,
     /// Real frames in the run.
     frames: u64,
+    /// Real frames it makes a second by itself.
+    rate: f64,
     /// Whether it makes its frames faster than the display shows them and
     /// is held in Reflex's `Sleep` before each, as Streamline's games are;
-    /// else it keeps 36 a second by itself.
+    /// else it keeps its own rate.
     sleeps: bool,
     /// The most a frame begins off the time it keeps, in seconds, either
     /// way.
@@ -1178,6 +1180,7 @@ struct Game {
 const KEEPS_PACE: Game = Game {
     ahead: 0,
     frames: QUEUED_FRAMES,
+    rate: 36.0,
     sleeps: false,
     jitter: 0.0,
 };
@@ -1261,7 +1264,7 @@ fn queued_game(
             if misses {
                 missed += refresh;
             }
-            now = now.max(1.0 + frame.saturating_sub(game.ahead) as f64 / 36.0 + missed);
+            now = now.max(1.0 + frame.saturating_sub(game.ahead) as f64 / game.rate + missed);
             now += random.uniform(0.0, 2.0 * game.jitter);
         }
         if frame >= SETTLED {
@@ -1708,6 +1711,46 @@ fn where_the_game_leaves_slots_empty_the_spare_and_its_refill_add_no_repeats() {
         spare.delay_at(0.5),
         plain.delay_at(0.5)
     );
+}
+
+/// A game held in `Sleep` begins the frame after a late one on time: its
+/// frames share the slots, and the spare is back by itself. One that keeps
+/// its own pace is later from then on, and each spare used up is refilled.
+#[test]
+fn a_late_frame_is_refilled_only_where_the_game_stays_late() {
+    let held = queued_as(0, 0, 0, SPARE, MISS_EVERY, true);
+    // The spare is filled once, at the start.
+    assert_eq!((held.refills, held.drains), (1, 0), "{:?}", held.late);
+    let later = queued(0, 0, 0, SPARE, MISS_EVERY);
+    let late_frames = QUEUED_FRAMES / MISS_EVERY;
+    assert!(
+        later.refills >= late_frames - 1,
+        "{} refills for {late_frames} late frames",
+        later.refills
+    );
+    assert_eq!(later.drains, 0);
+}
+
+/// [`queued`]'s game at `rate` real frames a second on 144 Hz.
+fn queued_at(rate: f64) -> Queued {
+    let game = Game { rate, ..KEEPS_PACE };
+    queued_game(0, 0, 0, SPARE, 0, game)
+}
+
+/// 140 frames a second leave 4 refreshes a second empty: each uses the
+/// spare up, and it is back before the next.
+#[test]
+fn a_game_a_little_slower_than_the_display_shows_no_repeats() {
+    let slower = queued_at(35.0);
+    assert_eq!(slower.repeats, 0, "{:?}", slower.late);
+    assert_eq!(slower.drains, 0);
+}
+
+/// At 28.8 real frames a second a frame more in every batch fills 144 Hz.
+#[test]
+fn a_game_no_refill_keeps_up_is_not_refilled() {
+    assert!(queued_at(29.0).refills > 0);
+    assert_eq!(queued_at(28.6).refills, 0);
 }
 
 #[test]
