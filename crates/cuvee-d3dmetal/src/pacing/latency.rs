@@ -95,7 +95,7 @@ impl Frame {
             Kind::RenderSubmitEnd => &mut self.submit_end,
             Kind::PresentStart => &mut self.present_start,
             Kind::PresentEnd => &mut self.present_end,
-            Kind::Other => return None,
+            Kind::OutOfBandSubmitStart | Kind::OutOfBandSubmitEnd | Kind::Other => return None,
         })
     }
 
@@ -137,7 +137,8 @@ impl Latency {
     /// `PRESENT_END` completes it; a marker that comes again keeps its
     /// first time.
     pub fn mark(&mut self, id: u64, kind: Kind, t: f64) {
-        if kind == Kind::Other {
+        // A marker no report shows would begin a frame that never ends.
+        if Frame::default().time(kind).is_none() {
             return;
         }
         let at = match self.open.iter().rposition(|f| f.id == id) {

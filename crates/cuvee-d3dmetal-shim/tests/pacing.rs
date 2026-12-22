@@ -99,6 +99,7 @@ mod apple {
 
 use cuvee_d3dmetal::pacing::decide::PACING_ENV;
 use cuvee_d3dmetal::pacing::drain::{Ask, STEADY};
+use cuvee_d3dmetal::pacing::reflex::{SET_ASYNC_FRAME_MARKER, SET_LATENCY_MARKER, Seen};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{msg_send, sel};
@@ -398,12 +399,12 @@ fn a_batch_reaches_the_pacer() {
     // Three batches: two named by the start their evaluations saw, and one
     // evaluated late, after the next frame's start too, by its own.
     pacing::record_start(BATCH_FRAME);
-    pacing::batch(pacing::started(), 3);
+    pacing::batch(pacing::seen(), 3);
     pacing::record_start(BATCH_FRAME + 1);
-    pacing::batch(pacing::started(), 3);
+    pacing::batch(pacing::seen(), 3);
     pacing::record_start(BATCH_FRAME + 2);
     pacing::record_start(BATCH_FRAME + 3);
-    pacing::batch(pacing::started(), 3);
+    pacing::batch(pacing::seen(), 3);
     next(&layer);
     assert!(
         said("pacing passes frames through: the screen has no fixed refresh known"),
@@ -430,9 +431,9 @@ fn a_batch_reaches_the_pacer() {
         .collect();
     let want = [
         ("R", "1 0 0".to_string()),
-        ("G", format!("{first} 3 1 1")),
-        ("G", format!("{second} 3 2 2")),
-        ("G", format!("{third} 3 3 4")),
+        ("G", format!("{first} 3 1 1 0")),
+        ("G", format!("{second} 3 2 2 0")),
+        ("G", format!("{third} 3 3 4 0")),
         ("R", format!("1 3 {first}")),
     ]
     .map(|(kind, rest)| (kind.to_string(), rest));
@@ -1046,7 +1047,7 @@ fn copy_extra() {
 /// and the extra frame copied.
 fn refilled_batch() {
     pacing::record_start(BATCH_FRAME);
-    pacing::batch(pacing::started(), 3);
+    pacing::batch(pacing::seen(), 3);
     assert!(pacing::testing::keep_extra(), "{:#?}", log::lines());
     assert!(pacing::testing::refilled());
     pacing::encoded();
@@ -1115,7 +1116,7 @@ fn a_refill_whose_extra_frame_is_let_go_ends_on_its_real_frame() {
         "{:#?}",
         log::lines()
     );
-    pacing::batch(pacing::started(), 3);
+    pacing::batch(pacing::seen(), 3);
     pacing::encoded();
     pacing::encoded();
     for _ in 0..4 {
@@ -1141,7 +1142,7 @@ fn another_layers_extra_frame_is_not_presented() {
     // The second layer's batch is told refilled, and the extra frame at
     // hand is the first layer's.
     pacing::record_start(BATCH_FRAME);
-    pacing::batch(pacing::started(), 3);
+    pacing::batch(pacing::seen(), 3);
     assert!(pacing::testing::refilled());
     for _ in 0..3 {
         pacing::encoded();
@@ -1177,7 +1178,7 @@ fn batches_go_to_the_layer_drawn_on_alone() {
     draw(&first, &queue);
     draw(&second, &queue);
     pacing::record_start(BATCH_FRAME);
-    pacing::batch(pacing::started(), 3);
+    pacing::batch(pacing::seen(), 3);
     // The batch's first frame; then the first layer, which knows of no
     // batch; then the second again, whose batch ended when it was left.
     draw(&second, &queue);
@@ -1226,10 +1227,10 @@ fn a_batch_too_short_to_drain_is_not_retimed_and_the_next_is_asked() {
     for _ in 0..STEADY {
         pacing::testing::shown(key(&layer), LONG_AFTER + 1.0, LONG_AFTER);
     }
-    pacing::batch(pacing::started(), TWO_X);
+    pacing::batch(pacing::seen(), TWO_X);
     assert_eq!(pacing::asked(TWO_X), Ask::Nothing, "too short to drain");
     draw(&layer, &queue);
-    pacing::batch(pacing::started(), FOUR_X);
+    pacing::batch(pacing::seen(), FOUR_X);
     assert_eq!(pacing::asked(FOUR_X), Ask::Drain, "the next is asked");
 }
 
@@ -1410,7 +1411,7 @@ fn each_of_metals_copies_hands_a_frame_over_once() {
         buffer.beginCommandBufferWithAllocator(&allocator);
         let encoder = buffer.computeCommandEncoder().unwrap();
         pacing::watch_copies(&encoder);
-        pacing::batch(None, 1);
+        pacing::batch(Seen::default(), 1);
         pacing::made(&buffer, &output, 1);
         copy(&encoder, &output, &screen);
         encoder.endEncoding();
@@ -1477,6 +1478,88 @@ fn the_generators_first_encode_wraps_the_commits_without_pacing_or_reflex() {
         !pacing::testing::watching(),
         "the wrapper saw both buffers committed"
     );
+}
+
+windows! {
+    /// The type of NVAPI's `SetLatencyMarker`, the game's device and its
+    /// marker, and of `SetAsyncFrameMarker`, a command queue and its.
+    type SetMarker = fn(*mut std::ffi::c_void, *const u8) -> cuvee_d3dmetal::nvapi::Status;
+}
+
+/// `NV_LATENCY_MARKER_TYPE`'s PRESENT_START.
+const PRESENT_START: u32 = 4;
+/// `NV_LATENCY_MARKER_TYPE`'s OUT_OF_BAND_RENDERSUBMIT_START.
+const SUBMIT_START: u32 = 9;
+/// `NV_LATENCY_MARKER_TYPE`'s OUT_OF_BAND_RENDERSUBMIT_END.
+const SUBMIT_END: u32 = 10;
+
+/// Sends marker `kind` of frame `frame` through NVAPI's `id`, as its caller
+/// gets it once pacing runs, and gives the answer.
+fn mark(id: u32, frame: u64, kind: u32) -> cuvee_d3dmetal::nvapi::Status {
+    /// Version 1 of the larger of the two structs, `SetAsyncFrameMarker`'s.
+    /// Pacing reads as much of each as they share.
+    const BYTES: usize = 88;
+    let mut params = [0; BYTES];
+    params[0..4].copy_from_slice(&(BYTES as u32 | 1 << 16).to_le_bytes());
+    params[8..16].copy_from_slice(&frame.to_le_bytes());
+    params[16..20].copy_from_slice(&kind.to_le_bytes());
+    let Some(function) = pacing::function(id) else {
+        panic!("pacing does not answer {id:#x}");
+    };
+    // SAFETY: pacing's function for one of the two, which has their type.
+    let call = unsafe { std::mem::transmute::<*mut std::ffi::c_void, SetMarker>(function) };
+    // SAFETY: a marker's struct, alive for the call; pacing and D3DMetal's
+    // stand-in do not read the device or the queue.
+    unsafe { call(std::ptr::null_mut(), params.as_ptr()) }
+}
+
+/// At 2x Streamline evaluates each batch after the game's next present has
+/// begun, between its own markers of the batch's frame and on their
+/// thread: the batch goes by the frame they name.
+#[test]
+fn a_batch_goes_by_the_frame_frame_generation_marks() {
+    let (_folder, events) = events_file();
+    start_with_events(&events);
+    let [first, second, third] = [0, 1, 2].map(|later| BATCH_FRAME + later);
+    for frame in [first, second, third] {
+        mark(SET_LATENCY_MARKER, frame, PRESENT_START);
+    }
+    mark(SET_ASYNC_FRAME_MARKER, second, SUBMIT_START);
+    let marked = Seen {
+        own: Some(2),
+        last: Some(3),
+    };
+    assert_eq!(pacing::seen(), marked);
+    // The game's own thread evaluates no batch.
+    let unmarked = Seen {
+        own: None,
+        ..marked
+    };
+    let elsewhere = std::thread::spawn(pacing::seen).join();
+    assert_eq!(elsewhere.ok(), Some(unmarked));
+    pacing::batch(pacing::seen(), 1);
+    mark(SET_ASYNC_FRAME_MARKER, second, SUBMIT_END);
+    assert_eq!(pacing::seen(), unmarked, "past the frame's end marker");
+    let text = std::fs::read_to_string(&events).unwrap_or_default();
+    let batches: Vec<String> = text
+        .lines()
+        .filter(|l| l.starts_with("G "))
+        .map(|l| l.split(' ').skip(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(batches, [format!("{second} 1 2 3 2")], "{text}");
+}
+
+/// A marker pacing reads goes on to D3DMetal, whose answer the caller gets.
+#[test]
+fn markers_go_on_to_d3dmetal() {
+    use cuvee_d3dmetal::nvapi::Status;
+    start(Some("paced"));
+    for answer in [Status::OK, Status::ERROR] {
+        apple::ANSWER.store(answer.0, std::sync::atomic::Ordering::Relaxed);
+        for id in [SET_LATENCY_MARKER, SET_ASYNC_FRAME_MARKER] {
+            assert_eq!(mark(id, BATCH_FRAME, SUBMIT_START), answer, "{id:#x}");
+        }
+    }
 }
 
 windows! {

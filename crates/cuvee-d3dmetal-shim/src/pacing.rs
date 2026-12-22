@@ -54,7 +54,7 @@ use cuvee_d3dmetal::pacing::handoff::{Batch, Handoff};
 use cuvee_d3dmetal::pacing::layers::{Drawn, Turn};
 use cuvee_d3dmetal::pacing::meter::{self, Decision};
 use cuvee_d3dmetal::pacing::presenter::{self, RING_WAKE_EARLY, SHORT_SLEEP, Wake};
-use cuvee_d3dmetal::pacing::reflex::Numbers;
+use cuvee_d3dmetal::pacing::reflex::{Numbers, Seen};
 use cuvee_d3dmetal::pacing::ring::{Need, Refused, Ring, Use, Why};
 use cuvee_d3dmetal::pacing::{Fate, Pacer};
 use cuvee_d3dmetal::tally::Tally;
@@ -481,16 +481,16 @@ fn numbers() -> &'static Lock<Numbers> {
 }
 
 /// A batch begins, with `generated` frames before its real frame; its
-/// evaluation saw `PRESENT_START` number `seen` (None before any). Called
-/// at its first interpolator encode, on D3DMetal's thread, ahead of this
-/// batch's presents (the batch before's real frame may still come).
-pub(crate) fn batch(seen: Option<u64>, generated: u32) {
+/// evaluation saw the `PRESENT_START`s `seen`. Called at its first
+/// interpolator encode, on D3DMetal's thread, ahead of this batch's
+/// presents (the batch before's real frame may still come).
+pub(crate) fn batch(seen: Seen, generated: u32) {
     if !ON.load(Ordering::Relaxed) {
         return;
     }
     let start = numbers().lock().next(seen).unwrap_or(0);
     let frame = reflex::frame_of(start).unwrap_or(0);
-    events::batch(clock::now(), frame, generated, start, seen.unwrap_or(0));
+    events::batch(clock::now(), frame, generated, start, seen);
     BATCHES.push(Batch::Begins { start, generated });
     handover::begun();
 }
@@ -525,10 +525,10 @@ pub(crate) fn watch_copies(encoder: &ProtocolObject<dyn objc2_metal::MTL4Compute
     handover::watch(AsRef::<objc2::runtime::AnyObject>::as_ref(encoder).class());
 }
 
-/// The number of the game's last `PRESENT_START`, once it has made one and
-/// while pacing reads its markers.
-pub(crate) fn started() -> Option<u64> {
-    reflex::started()
+/// What an evaluation on this thread sees of the game's `PRESENT_START`s:
+/// none before the first, or while pacing does not read its markers.
+pub(crate) fn seen() -> Seen {
+    reflex::seen()
 }
 
 /// Records a `PRESENT_START` of frame `frame`, as the game's marker does.

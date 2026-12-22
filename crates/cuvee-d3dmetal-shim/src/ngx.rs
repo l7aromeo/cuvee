@@ -11,9 +11,9 @@
 //!   runs;
 //! - have the frame generator wait for the GPU and let go of its
 //!   generators before a feature is released or NGX shuts down;
-//! - note with each evaluation the real frame the game is presenting, for
-//!   pacing to learn of each batch at its first encode, and tell pacing
-//!   that frame generation ended with a release or a shutdown.
+//! - note with each evaluation the real frame it is for, for pacing to
+//!   learn of each batch at its first encode, and tell pacing that frame
+//!   generation ended with a release or a shutdown.
 //!
 //! The parameters are D3DMetal's own objects. Their methods are reached
 //! through D3DMetal's exported names, never their vtables, which a bottle's
@@ -164,7 +164,7 @@ fn call(params: *const c_void) -> Call {
         index: number(params, key::MULTI_FRAME_INDEX),
         mvec_jittered: number(params, key::MVEC_JITTERED).map(|jittered| jittered != 0),
         reset: number(params, key::RESET).is_some_and(|reset| reset != 0),
-        start: pacing::started(),
+        seen: pacing::seen(),
         // Pacing decides it at the batch's encode.
         ask: Ask::Nothing,
     }

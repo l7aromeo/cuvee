@@ -46,6 +46,7 @@ use cuvee_d3dmetal::mfg::layer::{
 };
 use cuvee_d3dmetal::mfg::trace::Event;
 use cuvee_d3dmetal::pacing::drain::Ask;
+use cuvee_d3dmetal::pacing::reflex::Seen;
 /// 2x's phase.
 const TWO_X: [f32; 1] = [0.5];
 /// Bytes per texel of RGBA8, R32F and RG16F.
@@ -2312,7 +2313,7 @@ fn a_generator_idle_for_its_time_frees_its_memory() {
                 index: Some(index),
                 mvec_jittered: None,
                 reset: false,
-                start: None,
+                seen: Seen::default(),
                 ask: Ask::Nothing,
             };
             let mut backend = OnGpu {

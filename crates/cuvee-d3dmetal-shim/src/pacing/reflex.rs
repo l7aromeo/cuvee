@@ -1,13 +1,15 @@
-//! `SetLatencyMarker` and `SetSleepMode`, read on their way to D3DMetal:
-//! each real frame's content time and the game's Reflex mode and frame
+//! `SetLatencyMarker`, `SetAsyncFrameMarker` and `SetSleepMode`, read on
+//! their way to D3DMetal: each real frame's content time, the frame that
+//! frame generation makes a batch of, and the game's Reflex mode and frame
 //! cap, for pacing. `Sleep` after D3DMetal's, which returns at once: the
 //! game is held there until its next frame may begin, and it answers OK.
 //! `GetSleepStatus` and `GetLatency` are answered here, from what the game
 //! set and the markers it sent.
 //!
-//! Both run on the game's thread, so they only add to a short list under
+//! They run on the game's threads, so they only add to a short list under
 //! a lock of their own; D3DMetal's thread takes it into the pacers.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -16,9 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use cuvee_d3dmetal::nvapi::{Status, check_version};
 use cuvee_d3dmetal::pacing::latency::{GET_LATENCY, Latency, LatencyParams};
 use cuvee_d3dmetal::pacing::reflex::{
-    GET_SLEEP_STATUS, Kind, MARKER_BYTES, MOST_STARTS, SET_LATENCY_MARKER, SET_SLEEP_MODE, SLEEP,
-    SLEEP_BYTES, SleepMode, SleepStatus, SleepStatusParams, Starts, read_marker, sleep_mode,
-    sleep_status,
+    GET_SLEEP_STATUS, Kind, MARKER_BYTES, MOST_STARTS, SET_ASYNC_FRAME_MARKER, SET_LATENCY_MARKER,
+    SET_SLEEP_MODE, SLEEP, SLEEP_BYTES, Seen, SleepMode, SleepStatus, SleepStatusParams, Starts,
+    read_marker, sleep_mode, sleep_status,
 };
 
 use super::lock::Lock;
@@ -36,9 +38,20 @@ fn starts() -> &'static Lock<Starts> {
     STARTS.get_or_init(|| Lock::new(Starts::default()))
 }
 
-/// The number of the game's last `PRESENT_START`, once it has made one.
-pub(super) fn started() -> Option<u64> {
-    starts().lock().last()
+thread_local! {
+    /// The frame whose batch this thread submits for frame generation,
+    /// between its markers of that. Streamline sends them on the thread
+    /// that evaluates the batch.
+    static SUBMITS: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// What an evaluation on this thread sees of the game's `PRESENT_START`s.
+pub(super) fn seen() -> Seen {
+    let starts = starts().lock();
+    Seen {
+        own: SUBMITS.get().and_then(|frame| starts.number(frame)),
+        last: starts.last(),
+    }
 }
 
 /// The frame of `PRESENT_START` number `start`, while it is kept.
@@ -100,8 +113,9 @@ pub(super) fn take() -> Told {
 }
 
 windows! {
-    /// The type of `SetLatencyMarker` and `SetSleepMode`: a device and a
-    /// parameters struct.
+    /// The type of `SetLatencyMarker` and `SetSleepMode`, a device and a
+    /// parameters struct, and of `SetAsyncFrameMarker`, a command queue and
+    /// one.
     type Call = fn(*mut c_void, *const u8) -> Status;
 }
 
@@ -121,6 +135,7 @@ windows! {
 }
 
 static MARKER: OnceLock<Call> = OnceLock::new();
+static ASYNC_MARKER: OnceLock<Call> = OnceLock::new();
 static MODE: OnceLock<Call> = OnceLock::new();
 static WAIT: OnceLock<Wait> = OnceLock::new();
 
@@ -138,7 +153,10 @@ pub(super) fn function(id: u32) -> Option<*mut c_void> {
                 .cast(),
         );
     }
-    if !matches!(id, SET_LATENCY_MARKER | SET_SLEEP_MODE | SLEEP) {
+    if !matches!(
+        id,
+        SET_LATENCY_MARKER | SET_ASYNC_FRAME_MARKER | SET_SLEEP_MODE | SLEEP
+    ) {
         return None;
     }
     let theirs = apple::look_up(id);
@@ -154,10 +172,10 @@ pub(super) fn function(id: u32) -> Option<*mut c_void> {
         // SAFETY: D3DMetal's function for this id, which NVAPI defines
         // with this type.
         let theirs = unsafe { std::mem::transmute::<*mut c_void, Call>(theirs) };
-        let (original, ours): (&OnceLock<Call>, Call) = if id == SET_LATENCY_MARKER {
-            (&MARKER, set_latency_marker)
-        } else {
-            (&MODE, set_sleep_mode)
+        let (original, ours): (&OnceLock<Call>, Call) = match id {
+            SET_LATENCY_MARKER => (&MARKER, set_latency_marker),
+            SET_ASYNC_FRAME_MARKER => (&ASYNC_MARKER, set_async_frame_marker),
+            _ => (&MODE, set_sleep_mode),
         };
         let _ = original.set(theirs);
         ours as *const ()
@@ -222,6 +240,29 @@ windows! {
         match MARKER.get() {
             // SAFETY: D3DMetal's function, with the game's arguments.
             Some(theirs) => unsafe { theirs(device, params) },
+            None => Status::ERROR,
+        }
+    }
+}
+
+windows! {
+    /// Records the frame whose batch this thread submits, for the batch's
+    /// evaluations to be numbered by, then D3DMetal's call.
+    ///
+    /// # Safety
+    ///
+    /// As for NVAPI's `D3D12_SetAsyncFrameMarker`.
+    fn set_async_frame_marker(queue: *mut c_void, params: *const u8) -> Status {
+        // SAFETY: the caller's own argument, as NVAPI defines it.
+        let read = unsafe { read::<MARKER_BYTES>(params) }.and_then(|bytes| read_marker(&bytes));
+        match read {
+            Some((frame, Kind::OutOfBandSubmitStart)) => SUBMITS.set(Some(frame)),
+            Some((_, Kind::OutOfBandSubmitEnd)) => SUBMITS.set(None),
+            _ => {}
+        }
+        match ASYNC_MARKER.get() {
+            // SAFETY: D3DMetal's function, with the caller's arguments.
+            Some(theirs) => unsafe { theirs(queue, params) },
             None => Status::ERROR,
         }
     }

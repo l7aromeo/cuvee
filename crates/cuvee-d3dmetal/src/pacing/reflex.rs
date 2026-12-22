@@ -1,7 +1,8 @@
 //! What pacing reads from the game's Reflex calls: each real frame's
 //! content time and the frame whose present comes next from
-//! `SetLatencyMarker`, and the game's Reflex mode and frame cap from
-//! `SetSleepMode`. Both calls still go to D3DMetal; pacing only reads
+//! `SetLatencyMarker`, the frame that frame generation makes a batch of
+//! from its `SetAsyncFrameMarker`, and the game's Reflex mode and frame cap
+//! from `SetSleepMode`. The calls still go to D3DMetal; pacing only reads
 //! their arguments. `Sleep` goes to D3DMetal too, which returns at once,
 //! and then holds the game ([`sleep`](super::sleep)), answering OK.
 //! `GetSleepStatus` is answered here, from what the game set.
@@ -20,6 +21,10 @@ mod tests;
 
 /// `NvAPI_D3D_SetLatencyMarker`'s interface id.
 pub const SET_LATENCY_MARKER: u32 = 0xd998_4c05;
+/// `NvAPI_D3D12_SetAsyncFrameMarker`'s interface id: `SetLatencyMarker`
+/// for work off the game's own queue. Streamline marks its frame
+/// generation's with it, each step with the game's frame it is for.
+pub const SET_ASYNC_FRAME_MARKER: u32 = 0x13c9_8f73;
 /// `NvAPI_D3D_SetSleepMode`'s interface id.
 pub const SET_SLEEP_MODE: u32 = 0xac1c_a9e0;
 /// `NvAPI_D3D_Sleep`'s interface id.
@@ -27,8 +32,8 @@ pub const SLEEP: u32 = 0x852c_d1d2;
 /// `NvAPI_D3D_GetSleepStatus`'s interface id.
 pub const GET_SLEEP_STATUS: u32 = 0xaef9_6ca1;
 
-/// Bytes of `NV_LATENCY_MARKER_PARAMS` pacing reads: version, frame id
-/// at 8 and marker type at 16.
+/// Bytes of `NV_LATENCY_MARKER_PARAMS` and `NV_ASYNC_FRAME_MARKER_PARAMS`
+/// pacing reads: version, frame id at 8 and marker type at 16.
 pub const MARKER_BYTES: usize = 20;
 /// Bytes of `NV_SET_SLEEP_MODE_PARAMS` pacing reads: version, low latency
 /// mode at 4, Boost at 5, the minimum interval in microseconds at 8, and
@@ -39,7 +44,7 @@ pub const SLEEP_BYTES: usize = 13;
 /// the version word (its low half is the struct's size).
 const VERSION_1: u32 = 1;
 
-/// A `SetLatencyMarker`'s type, as `NV_LATENCY_MARKER_TYPE` has it.
+/// A marker's type, as `NV_LATENCY_MARKER_TYPE` has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// The game begins a frame's simulation: the time its content shows.
@@ -52,7 +57,13 @@ pub enum Kind {
     PresentStart,
     PresentEnd,
     InputSample,
-    /// Flash, latency ping and out-of-band markers, which no report shows.
+    /// Frame generation begins the work it submits for a frame: on the
+    /// same thread, the evaluations of that frame's batch follow, up to
+    /// its [`OutOfBandSubmitEnd`](Self::OutOfBandSubmitEnd).
+    OutOfBandSubmitStart,
+    OutOfBandSubmitEnd,
+    /// Flash, latency ping and out-of-band present markers, which pacing
+    /// and the reports have no use for.
     Other,
 }
 
@@ -67,6 +78,8 @@ impl Kind {
             4 => Self::PresentStart,
             5 => Self::PresentEnd,
             6 => Self::InputSample,
+            9 => Self::OutOfBandSubmitStart,
+            10 => Self::OutOfBandSubmitEnd,
             _ => Self::Other,
         }
     }
@@ -83,8 +96,8 @@ pub enum Marker {
     Other,
 }
 
-/// Reads a `SetLatencyMarker`'s parameters: its frame and type, None for
-/// a struct pacing does not know.
+/// Reads a marker's parameters: its frame and type, None for a struct
+/// pacing does not know.
 pub fn read_marker(bytes: &[u8; MARKER_BYTES]) -> Option<(u64, Kind)> {
     let version = u32_at(bytes, 0);
     let size = (version & 0xffff) as usize;
@@ -228,72 +241,62 @@ impl Starts {
         let at = number.checked_sub(oldest)?;
         self.frames.get(usize::try_from(at).ok()?).copied()
     }
+
+    /// The number of frame `frame`'s start, the last one when the game used
+    /// the id again, while it is kept.
+    pub fn number(&self, frame: u64) -> Option<u64> {
+        let since = self.frames.iter().rev().position(|&f| f == frame)?;
+        Some(self.count - since as u64)
+    }
+}
+
+/// The starts ([`Starts`]) an evaluation tells its batch's number by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// The start of the frame it is for, when frame generation says which
+    /// ([`Kind::OutOfBandSubmitStart`]).
+    pub own: Option<u64>,
+    /// The game's last start as it came: its own frame's, or a later one's.
+    pub last: Option<u64>,
 }
 
 /// The most frames an evaluation is late by: Streamline holds one frame
 /// waiting and one being presented. A batch that saw a start further on
 /// comes after frames presented without one (frame generation was off).
 pub const LATEST: u64 = 2;
-/// Batches in a row that saw a later start than their own before their
-/// numbers follow it: a fifth of a second at a 36 base. Late evaluations
-/// come alone or a few together; a frame presented without a batch leaves
-/// every batch after it seeing a later start.
-pub const FOLLOW: u32 = 8;
 
-/// Numbers each batch by its real frame's `PRESENT_START` ([`Starts`]).
+/// Numbers each batch by its real frame's `PRESENT_START` ([`Starts`]):
+/// the one frame generation says it is for, else by count.
 ///
 /// Frame generation makes one batch of each frame the game presents, and
-/// evaluates it after that frame's start. So a batch's number is the one
-/// after the last batch's, and never past the start its evaluation saw.
-/// An evaluation that comes late sees the next frame's start as well:
-/// followed at once, it would put this batch and all after it a frame
-/// ahead of their own, with nothing to bring them back. Batches a frame or
-/// two ahead get their content times only once they are being shown, or
-/// later, so the steady delay learns from few of them or none.
+/// evaluates it after that frame's start. So counted, a batch's number is
+/// the one after the last batch's, and never past the start its evaluation
+/// saw. That start is no number by itself: an evaluation can come after the
+/// next frame's start, at 2x for minutes on end, and a batch named by it
+/// would take the next frame's content time, which the next batch then has
+/// again. A frame presented without a batch leaves the count a frame
+/// behind, which keeps the pace: the steady delay is learned a frame longer
+/// too.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Numbers {
     /// The last batch's number: 0 before any.
     last: u64,
-    /// Batches in a row that saw a later start than their own.
-    later: u32,
-    /// The least any of those saw it later by.
-    least: u64,
 }
 
 impl Numbers {
     pub const fn new() -> Self {
-        Self {
-            last: 0,
-            later: 0,
-            least: 0,
-        }
+        Self { last: 0 }
     }
 
-    /// The number of the next batch, whose evaluation saw start `seen`:
-    /// None before any start.
-    pub fn next(&mut self, seen: Option<u64>) -> Option<u64> {
-        let seen = seen?;
-        let own = self.last + 1;
-        let by = seen.saturating_sub(own);
-        self.last = if self.last == 0 || by == 0 || by > LATEST {
-            // In step; ahead of the start just seen, so numbered too far
-            // until now; or the first after a while without batches.
-            self.later = 0;
-            seen
-        } else {
-            self.least = if self.later == 0 {
-                by
-            } else {
-                self.least.min(by)
-            };
-            self.later += 1;
-            if self.later == FOLLOW {
-                self.later = 0;
-                own + self.least
-            } else {
-                own
-            }
-        };
+    /// The number of the next batch, whose evaluation saw `seen`: None
+    /// before any start.
+    pub fn next(&mut self, seen: Seen) -> Option<u64> {
+        let last = seen.last?;
+        let counted = self.last + 1;
+        // The first batch, or the first after a while without any; or
+        // counted too far until now.
+        let begins = self.last == 0 || last > counted + LATEST || last < counted;
+        self.last = seen.own.unwrap_or(if begins { last } else { counted });
         Some(self.last)
     }
 }

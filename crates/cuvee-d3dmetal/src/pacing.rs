@@ -24,11 +24,11 @@
 //! come, until the need fits again; the trace says so once.
 //!
 //! The NGX layer hands each batch's count over without waiting, at the
-//! batch's first interpolator encode on D3DMetal's thread, its real frame
-//! named by the game's last `PRESENT_START` when it evaluated ([`handoff`],
-//! [`reflex`]); only then is frame generation known to be on, and with
-//! which N. Which frame of its batch each present shows is told by the
-//! copies that hand the frames over to be presented ([`handed`]).
+//! batch's first interpolator encode on D3DMetal's thread, with the
+//! `PRESENT_START` its real frame goes by ([`handoff`], [`reflex`]); only
+//! then is frame generation known to be on, and with which N. Which frame
+//! of its batch each present shows is told by the copies that hand the
+//! frames over to be presented ([`handed`]).
 //!
 //! Everything here is safe code on values: times in seconds on the host
 //! clock, slot numbers, pixel formats by their `MTLPixelFormat` values.

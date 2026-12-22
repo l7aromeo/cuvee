@@ -113,7 +113,7 @@ mod tests {
             index: Some(index),
             mvec_jittered: None,
             reset: false,
-            start: None,
+            seen: crate::pacing::reflex::Seen::default(),
             ask: crate::pacing::drain::Ask::Nothing,
         }
     }

@@ -7,9 +7,11 @@
 //! - `H <t> <held>`: a ring drawable handed out at `t`, the game held
 //!   `held` seconds for its slot;
 //! - `D <t> <ring drawable> r`: D3DMetal presented a ring drawable;
-//! - `G <t> <frame> <generated> <start> <seen>`: real frame `frame`'s batch
-//!   began, with `generated` frames before it (frame 0: not known yet),
-//!   named by `PRESENT_START` number `start`; its evaluation saw `seen`;
+//! - `G <t> <frame> <generated> <start> <seen> <own>`: real frame
+//!   `frame`'s batch began, with `generated` frames before it (frame 0: not
+//!   known yet), named by `PRESENT_START` number `start`; its evaluation
+//!   saw number `seen`, and frame generation said it was for number `own`
+//!   (0: it did not say);
 //! - `R <ring drawable> <P|A|X> <at> <index> <generated> <frame>`: copied
 //!   at once (P), scheduled to be copied at `at` (A), or not shown, a
 //!   drained batch's dropped frame (X), as the frame `index`
@@ -56,7 +58,7 @@ use cuvee_d3dmetal::pacing::Fate;
 use cuvee_d3dmetal::pacing::drain::Drain;
 use cuvee_d3dmetal::pacing::handed::Handed;
 use cuvee_d3dmetal::pacing::meter::Decision;
-use cuvee_d3dmetal::pacing::reflex::Kind;
+use cuvee_d3dmetal::pacing::reflex::{Kind, Seen};
 
 use super::lock::Lock;
 use crate::log;
@@ -135,11 +137,13 @@ pub(super) fn completed(ring: *const c_void, start: f64, end: f64, t: f64) {
 }
 
 /// Real frame `frame`'s batch began at `t` (frame 0: not known yet),
-/// named by `PRESENT_START` number `start`; its evaluation saw number
-/// `seen`: later than `start` for a batch evaluated late.
-pub(super) fn batch(t: f64, frame: u64, generated: u32, start: u64, seen: u64) {
+/// named by `PRESENT_START` number `start`; its evaluation saw `seen`.
+pub(super) fn batch(t: f64, frame: u64, generated: u32, start: u64, seen: Seen) {
     if on() {
-        write(format_args!("G {t:.7} {frame} {generated} {start} {seen}"));
+        let (last, own) = (seen.last.unwrap_or(0), seen.own.unwrap_or(0));
+        write(format_args!(
+            "G {t:.7} {frame} {generated} {start} {last} {own}"
+        ));
     }
 }
 

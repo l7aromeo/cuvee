@@ -170,24 +170,34 @@ fn a_marker_that_comes_again_keeps_its_first_time() {
 
 #[test]
 fn markers_no_report_shows_begin_no_frame() {
-    let mut latency = Latency::default();
-    for id in 0..REPORT_FRAMES as u64 {
-        latency.mark(1_000 + id, Kind::Other, 1.0);
-        frame(&mut latency, id, 1.0);
+    for kind in [
+        Kind::OutOfBandSubmitStart,
+        Kind::OutOfBandSubmitEnd,
+        Kind::Other,
+    ] {
+        let mut latency = Latency::default();
+        for id in 0..REPORT_FRAMES as u64 {
+            latency.mark(1_000 + id, kind, 1.0);
+            frame(&mut latency, id, 1.0);
+        }
+        for id in 0..MOST_OPEN as u64 {
+            latency.mark(2_000 + id, kind, 1.0);
+        }
+        // A frame begun before those markers still completes.
+        latency.mark(500, Kind::SimulationStart, 4.0);
+        for id in 0..MOST_OPEN as u64 {
+            latency.mark(2_000 + id, kind, 4.5);
+        }
+        latency.mark(500, Kind::PresentEnd, 5.0);
+        let mut params = params(LATENCY_V1);
+        assert_eq!(latency.report(&mut params, &Frames::default()), Ok(()));
+        let last = &params.frame_report[REPORT_FRAMES - 1];
+        assert_eq!(
+            (last.frame_id, last.sim_start_time),
+            (500, 4_000_000),
+            "{kind:?}"
+        );
     }
-    for id in 0..MOST_OPEN as u64 {
-        latency.mark(2_000 + id, Kind::Other, 1.0);
-    }
-    // A frame begun before those markers still completes.
-    latency.mark(500, Kind::SimulationStart, 4.0);
-    for id in 0..MOST_OPEN as u64 {
-        latency.mark(2_000 + id, Kind::Other, 4.5);
-    }
-    latency.mark(500, Kind::PresentEnd, 5.0);
-    let mut params = params(LATENCY_V1);
-    assert_eq!(latency.report(&mut params, &Frames::default()), Ok(()));
-    let last = &params.frame_report[REPORT_FRAMES - 1];
-    assert_eq!((last.frame_id, last.sim_start_time), (500, 4_000_000));
 }
 
 #[test]

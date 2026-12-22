@@ -221,7 +221,7 @@ unsafe extern "C-unwind" fn encode(
     // makes it.
     if let Some(call) = &mut call {
         if let Some(generated) = batch_of(call.count, call.index) {
-            pacing::batch(call.start, generated);
+            pacing::batch(call.seen, generated);
             let cuvee = on()
                 && matches!(
                     route(call.count, Some(1), Ask::Nothing),

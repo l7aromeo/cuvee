@@ -88,14 +88,33 @@ fn every_marker_type_a_report_shows_is_read() {
             Some((3, kind))
         );
     }
-    // TRIGGER_FLASH, PC_LATENCY_PING and OUT_OF_BAND_PRESENT_END.
-    for number in [7, 8, 12] {
+    // TRIGGER_FLASH, PC_LATENCY_PING, OUT_OF_BAND_PRESENT_START and
+    // OUT_OF_BAND_PRESENT_END.
+    for number in [7, 8, 11, 12] {
         assert_eq!(
             read_marker(&marker_bytes(MARKER_V1, 3, number)),
             Some((3, Kind::Other))
         );
     }
     assert_eq!(read_marker(&marker_bytes(80 | 2 << 16, 3, 0)), None);
+}
+
+/// `SetAsyncFrameMarker`'s struct begins as `SetLatencyMarker`'s.
+#[test]
+fn frame_generations_markers_name_the_frame_it_submits_for() {
+    /// `NV_ASYNC_FRAME_MARKER_PARAMS_V1`: 88 bytes, version 1.
+    const ASYNC_V1: u32 = 88 | 1 << 16;
+    // OUT_OF_BAND_RENDERSUBMIT_START and OUT_OF_BAND_RENDERSUBMIT_END.
+    let kinds = [
+        (9, Kind::OutOfBandSubmitStart),
+        (10, Kind::OutOfBandSubmitEnd),
+    ];
+    for (number, kind) in kinds {
+        let bytes = marker_bytes(ASYNC_V1, 717, number);
+        assert_eq!(read_marker(&bytes), Some((717, kind)));
+        // They say nothing of the game's own frames.
+        assert_eq!(marker(&bytes), Marker::Other);
+    }
 }
 
 #[test]
@@ -253,11 +272,39 @@ fn only_the_last_starts_are_kept() {
     assert_eq!(starts.frame(MOST_STARTS as u64 + 2), frames.last().copied());
 }
 
-/// The numbers of batches whose evaluations saw starts `seen`.
+/// The number a frame id's start is found by, whatever the ids do.
+#[test]
+fn a_frames_start_is_found_by_its_id() {
+    let starts = starts(&[24, 30, 2, 24]);
+    assert_eq!(starts.number(30), Some(2));
+    assert_eq!(starts.number(2), Some(3));
+    assert_eq!(starts.number(24), Some(4), "an id used again is its last");
+    assert_eq!(starts.number(25), None);
+    assert_eq!(Starts::default().number(24), None);
+}
+
+#[test]
+fn a_start_aged_out_is_not_found_by_its_id() {
+    let frames: Vec<u64> = (100..100 + MOST_STARTS as u64 + 2).collect();
+    let starts = starts(&frames);
+    assert_eq!(starts.number(101), None, "aged out");
+    assert_eq!(starts.number(102), Some(3), "the oldest kept");
+}
+
+/// What an evaluation that saw start `last` tells, of a frame generation
+/// that does not say whose batch it is.
+fn saw(last: u64) -> Seen {
+    Seen {
+        own: None,
+        last: Some(last),
+    }
+}
+
+/// The numbers of batches whose evaluations saw starts `seen`, counted.
 fn numbers(seen: &[u64]) -> Vec<u64> {
     let mut numbers = Numbers::new();
     seen.iter()
-        .filter_map(|&seen| numbers.next(Some(seen)))
+        .filter_map(|&last| numbers.next(saw(last)))
         .collect()
 }
 
@@ -269,14 +316,30 @@ fn batches_in_step_take_the_start_they_saw() {
 #[test]
 fn a_batch_before_any_start_has_no_number() {
     let mut numbers = Numbers::new();
-    assert_eq!(numbers.next(None), None);
-    assert_eq!(
-        numbers.next(Some(3)),
-        Some(3),
-        "the first takes what it saw"
-    );
-    assert_eq!(numbers.next(None), None);
-    assert_eq!(numbers.next(Some(4)), Some(4), "the count goes on");
+    let none = Seen::default();
+    assert_eq!(numbers.next(none), None);
+    assert_eq!(numbers.next(saw(3)), Some(3), "the first takes what it saw");
+    assert_eq!(numbers.next(none), None);
+    assert_eq!(numbers.next(saw(4)), Some(4), "the count goes on");
+}
+
+/// Named by frame generation, a batch takes its own frame's start however
+/// late its evaluation, from the first one on: the traced sequence of a
+/// run's first batches, each evaluated after later frames' starts.
+#[test]
+fn a_batch_takes_the_start_frame_generation_names() {
+    let mut numbers = Numbers::new();
+    let named = |own, last| Seen {
+        own: Some(own),
+        last: Some(last),
+    };
+    for (own, last) in [(1, 3), (2, 3), (3, 4), (4, 4), (5, 6)] {
+        assert_eq!(numbers.next(named(own, last)), Some(own));
+    }
+    // Frames 6 and 7 had no batch, and frame 8's is no frame behind.
+    assert_eq!(numbers.next(named(8, 9)), Some(8));
+    // One it does not name is counted on from the last it named.
+    assert_eq!(numbers.next(saw(10)), Some(9));
 }
 
 #[test]
@@ -297,45 +360,15 @@ fn a_first_batch_evaluated_late_is_put_right_by_the_next() {
     assert_eq!(numbers(&[24, 24, 26, 26, 27]), [24, 24, 25, 26, 27]);
 }
 
+/// At 2x a batch can be evaluated after the next frame's start for minutes
+/// on end, with one before it now and then.
 #[test]
-fn frames_presented_without_a_batch_are_followed_after_a_few() {
-    // Frame 25 had no batch: each one after it sees a start one later.
-    let seen: Vec<u64> = std::iter::once(24).chain(26..46).collect();
-    let numbers = numbers(&seen);
-    let follow = FOLLOW as usize;
-    for (k, (&seen, &number)) in seen.iter().zip(&numbers).enumerate().skip(1) {
-        let behind = u64::from(k < follow);
-        assert_eq!(number, seen - behind, "batch {k}");
-    }
-}
-
-#[test]
-fn batches_follow_by_the_least_they_were_late() {
-    // Every other evaluation late on top of one frame without a batch.
-    let seen: Vec<u64> = std::iter::once(24)
-        .chain((0..20).map(|k| 26 + k + k % 2))
+fn evaluations_steadily_late_put_no_batch_ahead() {
+    let own: Vec<u64> = (24..2000).collect();
+    let seen: Vec<u64> = own
+        .iter()
+        .map(|&frame| frame + u64::from(frame % 600 != 24))
         .collect();
-    let numbers = numbers(&seen);
-    let follow = FOLLOW as usize;
-    assert_eq!(numbers[follow - 1], 24 + u64::from(FOLLOW) - 1);
-    for (k, &number) in numbers.iter().enumerate().skip(follow) {
-        assert_eq!(number, 25 + k as u64, "batch {k}");
-    }
-}
-
-#[test]
-fn one_batch_in_step_among_late_ones_keeps_the_numbers() {
-    let mut frame = 24;
-    let mut seen = vec![frame];
-    for _ in 0..3 {
-        for _ in 1..FOLLOW {
-            frame += 1;
-            seen.push(frame + 1);
-        }
-        frame += 1;
-        seen.push(frame);
-    }
-    let own: Vec<u64> = (24..=frame).collect();
     assert_eq!(numbers(&seen), own);
 }
 
@@ -356,7 +389,7 @@ fn a_batch_is_never_numbered_past_the_start_it_saw() {
         // Frames without a batch now and then, evaluations up to two late.
         frame += 1 + u64::from(random.uniform(0.0, 1.0) < 0.01);
         let seen = frame + (3.0 * random.uniform(0.0, 1.0).powi(6)) as u64;
-        let number = numbers.next(Some(seen));
+        let number = numbers.next(saw(seen));
         assert!(number.is_some_and(|n| n <= seen), "{number:?} past {seen}");
     }
 }

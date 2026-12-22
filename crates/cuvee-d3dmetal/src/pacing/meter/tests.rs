@@ -1040,6 +1040,46 @@ fn a_batch_named_by_a_start_that_comes_after_its_report_is_paced() {
     assert!(matches!(d.what, What::PresentAt(_)), "{d:?}");
 }
 
+/// Batches named by the frame before their own, as those counted after a
+/// frame presented without a batch are: the delay learned is a frame longer,
+/// so each of their frames is shown where its own name would put it.
+#[test]
+fn batches_named_a_frame_behind_are_shown_at_their_own_times() {
+    const GENERATED: u32 = 3;
+    /// 4x just under the display's 144 a second, so no refresh and content
+    /// time fall together.
+    const BASE: f64 = 35.0;
+    let slots = |behind: u64| {
+        let mut m = Meter::default();
+        m.display(REFRESH);
+        m.set_ring(ring_for(GENERATED));
+        m.shown(1.0, false);
+        let mut slots = Vec::new();
+        for n in 1..=3 * WINDOW as u64 {
+            let mut now = 1.0 + n as f64 / BASE;
+            m.content(n, now);
+            m.start(n, n);
+            m.batch(n - behind, Some(GENERATED));
+            now += WORK;
+            for k in 0..=GENERATED {
+                if (1..GENERATED).contains(&k) {
+                    m.encoded();
+                }
+                now = now.max(m.room_at(now));
+                slots.push(at(m.present(now)));
+            }
+        }
+        // Past the frames both runs learn their delay from.
+        (m.delay(), slots.split_off(2 * WINDOW))
+    };
+    let ((own, own_slots), (behind, behind_slots)) = (slots(0), slots(1));
+    assert!((behind - own - 1.0 / BASE).abs() < 1e-6, "{own} {behind}");
+    for (n, (own, behind)) in own_slots.iter().zip(&behind_slots).enumerate() {
+        let apart = own.zip(*behind).map(|(own, behind)| (own - behind).abs());
+        assert!(apart.is_some_and(|s| s < 1e-6), "{n}: {own:?} {behind:?}");
+    }
+}
+
 /// A batch whose start has not come when its frames are presented has no
 /// frame: it is paced by its estimated content time.
 #[test]

@@ -69,6 +69,7 @@ use std::time::Duration;
 use super::Unsupported;
 use super::trace::{Event, Mode, Step};
 use crate::pacing::drain::Ask;
+use crate::pacing::reflex::Seen;
 
 /// 3x's phases, between the previous real frame (0) and the newest (1).
 pub const THREE_X: [f32; 2] = [1.0 / 3.0, 2.0 / 3.0];
@@ -113,10 +114,9 @@ pub struct Call {
     /// `DLSSG.Reset`: the game says the previous frame does not lead to
     /// this one (a camera cut).
     pub reset: bool,
-    /// The number of the game's last `PRESENT_START` when it asked, as
-    /// NGX evaluates inside the game's present; None before any. Pacing
-    /// numbers the call's batch by it ([`crate::pacing::reflex::Numbers`]).
-    pub start: Option<u64>,
+    /// The game's `PRESENT_START`s the call saw, by which pacing numbers
+    /// its batch ([`Numbers`](crate::pacing::reflex::Numbers)).
+    pub seen: Seen,
     /// What pacing asked of the call's batch, drained or refilled: set at
     /// its encode, not by NGX (see the module's doc).
     pub ask: Ask,
@@ -721,7 +721,7 @@ mod tests {
             index: Some(index),
             mvec_jittered: None,
             reset: false,
-            start: None,
+            seen: Seen::default(),
             ask: Ask::Nothing,
         }
     }
@@ -878,7 +878,7 @@ mod tests {
                 index: Some(1),
                 mvec_jittered: None,
                 reset: false,
-                start: None,
+                seen: Seen::default(),
                 ask: Ask::Nothing,
             },
             Call {
@@ -886,7 +886,7 @@ mod tests {
                 index: None,
                 mvec_jittered: None,
                 reset: false,
-                start: None,
+                seen: Seen::default(),
                 ask: Ask::Nothing,
             },
             call(0, 1),
