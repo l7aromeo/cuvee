@@ -1050,15 +1050,15 @@ impl Meter {
         if named {
             // From the present as it would have come with none held since
             // the batch was reported: a hold for a slot is the wait L itself
-            // makes (frames waiting in the ring for their delay), and
-            // counted in L it kept L, and the game a batch ahead, for good.
+            // makes (frames waiting in the ring for their delay). Counted in
+            // L, it would keep L, and the game a batch ahead, for good.
             //
             // To the instant, not the refresh after it: content time and L
             // are rounded up to a refresh together, below. With the need
-            // rounded up too, L put the frame that began soonest after a
-            // refresh right on one, and all the others, begun a little
+            // rounded up too, L would put the frame that begins soonest after
+            // a refresh right on one, and all the others, begun a little
             // later, a refresh further on: in a sample scene held to the
-            // display, nearly every frame was shown a refresh late.
+            // display, nearly every frame a refresh late.
             let need = now - self.held + self.ahead - content;
             // In time for the refresh after the last frame's, it leaves none
             // without a new frame, and more delay would only show every

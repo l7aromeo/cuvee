@@ -24,8 +24,8 @@
 //! batch can be reported with frames of the game still to be presented
 //! from before it, plain ones when frame generation was just switched on,
 //! and the next batch before the last frames of this one. Told without a
-//! number, one such frame counted in the wrong place left every frame
-//! after it a batch out for as long as frame generation ran.
+//! number, one such frame counted in the wrong place would leave every
+//! frame after it a batch out for as long as frame generation runs.
 //!
 //! D3DMetal encodes on several threads at once, each into a command buffer
 //! of its own, so the order the encodes and copies are seen in is not the

@@ -6,8 +6,8 @@
 //! rounds them to either side of it: one slot is left empty and another gets
 //! two frames, in turn, with the queue as deep after both as before. A
 //! traced minute at 4x had about 600 of each. Told of the empty ones alone,
-//! the drain took the queue for shallower than it was: it refilled a spare
-//! that was there, and left alone the frames it should have drained.
+//! the drain would take the queue for shallower than it is: refill a spare
+//! that is there, and leave alone the frames it should drain.
 //!
 //! So slots are counted on balance, an empty one against a shared one, and
 //! the drain is told only where the balance passes the most it was in the
