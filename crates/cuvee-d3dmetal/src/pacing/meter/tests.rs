@@ -914,6 +914,89 @@ fn l_takes_a_late_frame_up_to_a_batch_past_the_least_needed() {
     }
 }
 
+/// [`on_100_hz`] in a 4x batch, 40 ms on screen, after real frames `gaps`
+/// apart, with nothing learned yet of the delay they need.
+fn after_gaps(gaps: &[f64]) -> Meter {
+    let mut m = on_100_hz(3, 1.02);
+    let mut t = 1.02;
+    for (frame, gap) in (3..).zip(gaps) {
+        for _ in 0..4 {
+            m.present(t);
+        }
+        t += gap;
+        m.content(frame, t);
+        report(&mut m, frame, Some(3));
+    }
+    m.needs.clear();
+    m
+}
+
+#[test]
+fn a_batch_lasts_as_long_as_the_games_frame_where_that_is_longer() {
+    let hitch = [&[0.03; GAPS - 1][..], &[0.5]].concat();
+    let slower = |frames: usize| [&[0.03; GAPS][..], &vec![0.1; frames]].concat();
+    for (gaps, span, why) in [
+        (vec![0.03; GAPS], 0.04, "the game fills the display"),
+        (vec![0.1; GAPS], 0.1, "it does not"),
+        (vec![0.1, 0.03, 0.1], 0.04, "as fast as its shortest frame"),
+        (hitch, 0.04, "one long frame"),
+        (slower(GAPS - 1), 0.04, "a few long frames"),
+        (slower(GAPS), 0.1, "slower for good"),
+    ] {
+        let mut m = after_gaps(&gaps);
+        let lead = MOST_BATCHES * span;
+        assert!((m.most_lead() - lead).abs() < 1e-9, "{why}: the lead");
+        m.need(0.02);
+        m.need(0.02 + span);
+        assert_eq!(m.delay(), 0.02 + span, "{why}: a frame's own delay");
+        m.need(0.021 + span);
+        assert_eq!(m.delay(), 0.02 + span, "{why}: a hitch");
+    }
+}
+
+/// A batch's frames come together once its real frame is done, so its first
+/// generated frame, the earliest in content, needs the longest delay: most
+/// of a game's frame time more than its real frame.
+#[test]
+fn every_frame_keeps_its_moment_however_much_faster_the_display_is() {
+    for (hz, base, generated) in [
+        (340.0, 36.0, 3),
+        (340.0, 72.0, 1),
+        (240.0, 45.0, 2),
+        (144.0, 20.0, 3),
+        (144.0, 36.0, 3),
+    ] {
+        let what = format!("{generated} generated at {base} a second on {hz} Hz");
+        let (refresh, frame) = (1.0 / hz, 1.0 / base);
+        let mut m = Meter::default();
+        m.display(refresh);
+        m.set_ring(ring_for(generated));
+        m.shown(0.5, false);
+        for n in 0..4 * RECENT as u64 {
+            let t = 1.0 + n as f64 * frame;
+            m.content(n, t);
+            report(&mut m, n, Some(generated));
+            for k in 0..=generated {
+                let now = t + WORK + f64::from(k) * 0.0002;
+                assert_eq!(m.room_at(now), now, "{what}: never held");
+                let d = m.present(now);
+                // The first batch has no gap to divide, and L is learned
+                // from the first few.
+                if n < RECENT as u64 {
+                    continue;
+                }
+                let content = t - frame + frame * f64::from(k + 1) / f64::from(generated + 1);
+                let off = at(d).expect("paced") - content - m.delay();
+                assert!(
+                    (-1e-9..refresh).contains(&off),
+                    "{what}: frame {k} of batch {n} {off} s off"
+                );
+            }
+        }
+        assert_eq!(m.restarts(), 0, "{what}");
+    }
+}
+
 #[test]
 fn a_hitch_among_the_first_frames_is_left_out_once_one_comes_on_time() {
     assert_eq!(delay_after(&[0.1]), 0.1, "nothing to tell it by");

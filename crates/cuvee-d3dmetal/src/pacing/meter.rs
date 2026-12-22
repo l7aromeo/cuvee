@@ -74,14 +74,19 @@ pub const WINDOW: usize = 256;
 /// longer than a hitch's own frames, and short enough to follow a game
 /// whose frames take longer from then on.
 pub const RECENT: usize = 32;
+/// Real frames in a row whose gaps tell how long the game's own frame
+/// takes: the shortest of them, so that one or a few that took longer, a
+/// hitch, never pass for it.
+pub const GAPS: usize = 8;
 /// Real frames whose content time is remembered, for a batch that starts a
 /// few markers after its frame's `SIMULATION_START`.
 pub const FRAMES: usize = 64;
 /// How far ahead of its present call a frame may be scheduled, in batch
-/// spans on screen (generated + 1 refreshes). A steady batch waits at most
-/// one, all the ring holds. Past this L starts again and the frame takes
-/// the earliest free refresh, so the lead never grows (with no limit it was
-/// seen to grow to 590 ms after a hitch).
+/// spans: the refreshes a batch takes on screen, or the game's own frame
+/// where that is longer. A steady batch waits at most one, all the ring
+/// holds. Past this L starts again and the frame takes the earliest free
+/// refresh, so the lead never grows (with no limit it was seen to grow to
+/// 590 ms after a hitch).
 pub const MOST_BATCHES: f64 = 2.0;
 /// Batches that may wait for the real frame of the one before. Streamline
 /// sets the swap chain's frame latency to a batch's presents, so the
@@ -192,6 +197,8 @@ pub struct Meter {
     /// The last gap between the content times of two named real frames in a
     /// row.
     gap: Option<f64>,
+    /// The last [`GAPS`] such gaps, oldest first.
+    gaps: VecDeque<f64>,
     /// The `PRESENT_START` that names this batch's real frame, 0 for none.
     start: u64,
     /// This batch's real frame, once its start has come.
@@ -249,6 +256,7 @@ impl Default for Meter {
             previous_named: false,
             estimate: None,
             gap: None,
+            gaps: VecDeque::new(),
             start: 0,
             frame: None,
             counted: false,
@@ -653,7 +661,12 @@ impl Meter {
             _ => true,
         };
         if let (false, true, Some(previous)) = (self.broken, self.previous_named, self.previous) {
-            self.gap = Some(current - previous);
+            let gap = current - previous;
+            self.gap = Some(gap);
+            if self.gaps.len() == GAPS {
+                self.gaps.pop_front();
+            }
+            self.gaps.push_back(gap);
         }
     }
 
@@ -673,7 +686,17 @@ impl Meter {
     /// scheduled: [`MOST_BATCHES`] batch spans, of the larger count in the
     /// first batch after a change.
     pub fn most_lead(&self) -> f64 {
-        MOST_BATCHES * f64::from(self.lead_count + 1) * self.pace()
+        MOST_BATCHES * self.span(self.lead_count)
+    }
+
+    /// How long a batch of `generated` frames lasts: the refreshes it takes
+    /// on screen, or the game's own frame where that is longer, as on a
+    /// display faster than the game fills. Its frames are spread over that
+    /// long in content and come together, so the delays they need differ by
+    /// most of it.
+    fn span(&self, generated: u32) -> f64 {
+        let game = self.gaps.iter().copied().reduce(f64::min).unwrap_or(0.0);
+        (f64::from(generated + 1) * self.pace()).max(game)
     }
 
     /// A present passed through without the meter's schedule, or one that
@@ -888,12 +911,12 @@ impl Meter {
     /// keeps L at the largest of the last [`WINDOW`]: steady, and enough
     /// for each of them to make its refresh.
     ///
-    /// A hitch's are left out: more than a batch's span on screen past the
-    /// least that any of the last [`RECENT`] frames needed. The ring holds a
-    /// batch, so no steady delay is longer than that past it. How long a
-    /// frame takes from its start to its present is the game's own, and
-    /// tells no hitch: at 4x on a 36 base in a sample scene, a batch and a
-    /// half.
+    /// A hitch's are left out: more than a batch's span ([`Meter::span`])
+    /// past the least that any of the last [`RECENT`] frames needed. The
+    /// ring holds a batch, so no steady delay is longer than that past it.
+    /// How long a frame takes from its start to its present is the game's
+    /// own, and tells no hitch: at 4x on a 36 base in a sample scene, a
+    /// batch and a half.
     ///
     /// Left out once, a frame stays out. That least moves a refresh up and
     /// down from frame to frame, and a hitch's frame near the limit, let
@@ -918,7 +941,7 @@ impl Meter {
                 need.hitch = false;
             }
         }
-        let most = least.late + f64::from(self.own_generated() + 1) * self.pace();
+        let most = least.late + self.span(self.own_generated());
         for need in &mut self.needs {
             need.hitch |= past(need.late, most);
         }
