@@ -142,9 +142,12 @@ pub struct Pacer {
     /// was placed at and its content slot, [`Meter::pushed`] before it,
     /// which the drain counts lateness from.
     placed: VecDeque<(f64, f64)>,
-    /// The content slot of the frame before the drained batch under way.
-    drained_from: Option<f64>,
+    /// The drained batch under way, by its number, and the content slot of
+    /// the frame before it.
+    drained_from: Option<(u64, f64)>,
     skips: Skips,
+    /// Whether there was a batch at the last present ([`Meter::generating`]).
+    generating: bool,
 }
 
 impl Pacer {
@@ -218,22 +221,40 @@ impl Pacer {
         self.meter.start(number, frame);
     }
 
-    /// The batch named by `PRESENT_START` number `start` was reported at
-    /// `ready`, its first encode, with `generated` frames before its real
+    /// Batch `number`, named by `PRESENT_START` number `start`, was reported
+    /// at `ready`, its first encode, with `generated` frames before its real
     /// frame, as the generator makes them.
-    pub fn batch(&mut self, start: u64, generated: u32, ready: f64) {
-        self.meter.batch(start, generated, ready);
+    pub fn batch(&mut self, number: u64, start: u64, generated: u32, ready: f64) {
+        self.meter.batch(number, start, generated, ready);
         self.drain.batch(self.meter.fills(generated));
     }
 
-    /// Frame generation stopped (Streamline stops evaluating while the
-    /// window is not active), or its batches were lost: nothing is paced
-    /// until the next batch, and the drain starts over from Core
-    /// Animation's own refresh.
+    /// Frame generation stopped (its feature was let go), or its batches
+    /// were lost: nothing is paced until the next batch.
     pub fn ended(&mut self) {
+        self.meter.ended();
+        self.start_over();
+    }
+
+    /// The drain starts over from Core Animation's own refresh: what it read
+    /// and asked for tells nothing of the frames that come once frame
+    /// generation is back.
+    fn start_over(&mut self) {
         self.drain.reset();
         self.skips = Skips::default();
-        self.meter.ended();
+        self.drained_from = None;
+        self.generating = false;
+    }
+
+    /// A present was decided. Past the last batch, frame generation has
+    /// stopped without a word, as when a game switches it off in a menu or
+    /// Streamline stops evaluating while the window is not active.
+    fn decided(&mut self) {
+        let generating = self.meter.generating();
+        if self.generating && !generating {
+            self.start_over();
+        }
+        self.generating = generating;
     }
 
     /// What to set the generator's ask for its next batch to
@@ -350,16 +371,17 @@ impl Pacer {
         }
     }
 
-    /// The present about to be decided shows `handed`
-    /// ([`Meter::handed`]). A refilled batch that loses its extra frame is
-    /// owed its refill again, and a drained batch whose frame to drop
-    /// never came has had its drop: the frame is not shown either way.
-    pub fn handed(&mut self, handed: Handed) -> Lost {
+    /// The present of D3DMetal's about to be decided shows `handed`, or was
+    /// told nothing ([`Meter::handed`]). A refilled batch that loses its
+    /// extra frame is owed its refill again, and a drained batch whose frame
+    /// to drop never came has had its drop: the frame is not shown either
+    /// way.
+    pub fn handed(&mut self, handed: Option<Handed>) -> Lost {
         let lost = self.meter.handed(handed);
-        if lost.extra {
+        for _ in 0..lost.extras {
             self.drain.cancelled();
         }
-        if lost.drop {
+        for _ in 0..lost.drops {
             self.drain
                 .dropped(self.meter.last().map(|at| self.content_slot(at)));
         }
@@ -374,6 +396,7 @@ impl Pacer {
         if self.meter.pass().what == What::Dropped {
             self.drain.dropped(self.meter.last());
         }
+        self.decided();
     }
 
     /// Tells the drain where a refilled batch's extra frame went, once the
@@ -392,6 +415,12 @@ impl Pacer {
 
     /// D3DMetal presented a frame of the ring at `now`.
     pub fn present(&mut self, now: f64) -> (Fate, Decision) {
+        let decided = self.decide(now);
+        self.decided();
+        decided
+    }
+
+    fn decide(&mut self, now: f64) -> (Fate, Decision) {
         self.silent = self.silent.saturating_add(1);
         if self.interval == 0 {
             self.meter.follow_queue();
@@ -442,16 +471,21 @@ impl Pacer {
 
     /// Tells the drain what the frame of `decision`, placed with content
     /// slot `content` after one with `before`, makes of the slots between
-    /// them: those left empty for good, and the hole of a drained batch.
+    /// them: those left empty for good, and the hole of a drained batch. A
+    /// plain one goes right after the last scheduled, and leaves none.
     fn placed_after(&mut self, before: f64, content: f64, decision: Decision) {
-        let drained = self.meter.drained();
-        // Its first frame shown: the first by count, or a later one when
-        // that never came.
-        if drained && !decision.real && (decision.index == 1 || self.drained_from.is_none()) {
-            self.drained_from = Some(before);
+        if decision.index == 0 {
+            return;
+        }
+        let (drained, number) = (self.meter.drained(), self.meter.number());
+        // Its first frame shown, which is not its first when that never
+        // came.
+        if drained && !decision.real && self.drained_from.is_none_or(|(of, _)| of != number) {
+            self.drained_from = Some((number, before));
         }
         if decision.real
-            && let Some(from) = self.drained_from.take()
+            && let Some((of, from)) = self.drained_from.take()
+            && of == number
         {
             self.drain.hole(from, content);
         }

@@ -99,6 +99,7 @@ mod apple {
 
 use cuvee_d3dmetal::pacing::decide::PACING_ENV;
 use cuvee_d3dmetal::pacing::drain::{Ask, STEADY};
+use cuvee_d3dmetal::pacing::meter::MOST_PLAIN;
 use cuvee_d3dmetal::pacing::reflex::{SET_ASYNC_FRAME_MARKER, SET_LATENCY_MARKER, Seen};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Imp, ProtocolObject, Sel};
@@ -405,6 +406,7 @@ fn a_batch_reaches_the_pacer() {
     pacing::record_start(BATCH_FRAME + 2);
     pacing::record_start(BATCH_FRAME + 3);
     pacing::batch(pacing::seen(), 3);
+    pacing::testing::hand(0, Some(1));
     next(&layer);
     assert!(
         said("pacing passes frames through: the screen has no fixed refresh known"),
@@ -412,8 +414,8 @@ fn a_batch_reaches_the_pacer() {
         log::lines()
     );
     // Before the batches: no frame, no count. Then the batches, as named
-    // at their encodes, and the first present at place 1 of 3 generated,
-    // of the first batch's real frame.
+    // at their encodes, each with its number, and the present after them,
+    // told as the last one's first frame, at place 1 of 3 generated.
     let text = std::fs::read_to_string(&events).unwrap_or_default();
     let kinds: Vec<Vec<&str>> = text
         .lines()
@@ -431,10 +433,11 @@ fn a_batch_reaches_the_pacer() {
         .collect();
     let want = [
         ("R", "1 0 0".to_string()),
-        ("G", format!("{first} 3 1 1 0")),
-        ("G", format!("{second} 3 2 2 0")),
-        ("G", format!("{third} 3 3 4 0")),
-        ("R", format!("1 3 {first}")),
+        ("G", format!("{first} 3 1 1 0 1")),
+        ("G", format!("{second} 3 2 2 0 2")),
+        ("G", format!("{third} 3 3 4 0 3")),
+        ("V", "G 1 3".to_string()),
+        ("R", format!("1 3 {third}")),
     ]
     .map(|(kind, rest)| (kind.to_string(), rest));
     assert_eq!(got, want, "{text}");
@@ -1179,6 +1182,33 @@ fn draw(layer: &CAMetalLayer, queue: &ProtocolObject<dyn MTL4CommandQueue>) {
     });
 }
 
+/// The newest batch's frames as D3DMetal hands them over at 4x: its three
+/// generated ones, then its real one.
+const WHOLE: [Option<u32>; 4] = [Some(1), Some(2), Some(3), None];
+
+/// Draws and presents `frames` of the newest batch on `layer`, each handed
+/// over for its present, None for the real one.
+fn draw_batch(
+    layer: &CAMetalLayer,
+    queue: &ProtocolObject<dyn MTL4CommandQueue>,
+    frames: &[Option<u32>],
+) {
+    draw_older(0, layer, queue, frames);
+}
+
+/// [`draw_batch`] of the batch `older` before the newest.
+fn draw_older(
+    older: u64,
+    layer: &CAMetalLayer,
+    queue: &ProtocolObject<dyn MTL4CommandQueue>,
+    frames: &[Option<u32>],
+) {
+    for &index in frames {
+        pacing::testing::hand(older, index);
+        draw(layer, queue);
+    }
+}
+
 /// Pacing's key for `layer`: its address.
 fn key(layer: &CAMetalLayer) -> usize {
     std::ptr::from_ref(layer) as usize
@@ -1236,10 +1266,7 @@ fn a_refills_extra_frame_is_presented_on_the_layer_drawn_on() {
     draw(&second, &queue);
     refilled_batch();
     assert_eq!(pacing::testing::extra_layer(), Some(key(&second)));
-    // D3DMetal's four presents: three generated frames, then the real one.
-    for _ in 0..4 {
-        draw(&second, &queue);
-    }
+    draw_batch(&second, &queue, &WHOLE);
     assert_eq!(
         places(&events),
         ["1 of 4", "2 of 4", "3 of 4", "4 of 4", "5 of 4"],
@@ -1264,9 +1291,7 @@ fn a_refill_whose_extra_frame_is_let_go_ends_on_its_real_frame() {
     draw(&layer, &queue);
     refilled_batch();
     pacing::testing::drop_extra();
-    for _ in 0..4 {
-        draw(&layer, &queue);
-    }
+    draw_batch(&layer, &queue, &WHOLE);
     assert_eq!(
         places(&events),
         ["1 of 4", "2 of 4", "3 of 4", "4 of 3"],
@@ -1282,50 +1307,114 @@ fn a_refill_whose_extra_frame_is_let_go_ends_on_its_real_frame() {
     pacing::batch(pacing::seen(), 3);
     pacing::encoded();
     pacing::encoded();
-    for _ in 0..4 {
-        draw(&layer, &queue);
-    }
+    draw_batch(&layer, &queue, &WHOLE);
     assert_eq!(places(&events), ["1 of 3", "2 of 3", "3 of 3", "4 of 3"]);
 }
 
-/// An extra frame kept for a layer drawn on no longer is not presented in
-/// a batch of the layer that took over, which ends on its real frame.
+/// Switched off, frame generation can leave a refilled batch made that is
+/// never presented. Its extra frame is a picture of then: it is let go
+/// rather than shown among the plain frames that follow.
 #[test]
-fn another_layers_extra_frame_is_not_presented() {
+fn a_refilled_batch_that_never_comes_shows_no_extra_frame() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    start_with_events(&events);
+    let layer = layer(&device);
+    draw(&layer, &queue);
+    pacing::record_start(BATCH_FRAME);
+    pacing::batch(pacing::seen(), 3);
+    draw_batch(&layer, &queue, &WHOLE);
+    refilled_batch();
+    let presents = || {
+        let text = std::fs::read_to_string(&events).unwrap_or_default();
+        text.lines().filter(|l| l.starts_with("D ")).count()
+    };
+    let before = presents();
+    for _ in 0..MOST_PLAIN {
+        draw(&layer, &queue);
+    }
+    assert!(
+        pacing::testing::extra_slot().is_some(),
+        "the batch may still come"
+    );
+    // One more, and it does not.
+    draw(&layer, &queue);
+    assert_eq!(pacing::testing::extra_slot(), None, "its slot is free");
+    draw(&layer, &queue);
+    assert_eq!(presents() - before, MOST_PLAIN as usize + 2);
+    let places = places(&events);
+    assert!(
+        places[..=MOST_PLAIN as usize]
+            .iter()
+            .all(|p| p.starts_with("0 of ")),
+        "{places:?}"
+    );
+}
+
+/// An extra frame is presented in its own batch alone: asked for the batch
+/// after before this one's came, it is that one's, and this one ends on its
+/// real frame.
+#[test]
+fn an_extra_frame_is_presented_in_its_own_batch() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    start_with_events(&events);
+    let layer = layer(&device);
+    draw(&layer, &queue);
+    // A batch for the ring to grow to the slots of 4x.
+    pacing::batch(pacing::seen(), FOUR_X);
+    draw_batch(&layer, &queue, &WHOLE);
+    refilled_batch();
+    refilled_batch();
+    draw_older(1, &layer, &queue, &WHOLE);
+    draw_batch(&layer, &queue, &WHOLE);
+    assert_eq!(
+        places(&events),
+        [
+            "1 of 4", "2 of 4", "3 of 4", "4 of 3", "1 of 4", "2 of 4", "3 of 4", "4 of 4",
+            "5 of 4"
+        ],
+        "{:#?}",
+        log::lines()
+    );
+    let said = |line: &str| log::lines().iter().any(|l| l.contains(line));
+    assert!(
+        said("a refill's extra frame was not there to present"),
+        "{:#?}",
+        log::lines()
+    );
+}
+
+/// An extra frame whose batch is over, as frame generation is let go or
+/// another layer is drawn on, is not shown, and gives its slot back at the
+/// next present: kept, it held a frame's memory and the layer left with it.
+#[test]
+fn an_extra_frame_of_a_batch_that_is_over_gives_its_slot_back() {
     let Some((device, queue)) = gpu() else {
         return;
     };
     let (_folder, events) = events_file();
     start_with_events(&events);
     let (first, second) = (layer(&device), layer(&device));
-    draw(&first, &queue);
-    assert!(pacing::testing::keep_extra(), "{:#?}", log::lines());
-    copy_extra();
-    draw(&second, &queue);
-    // The second layer's batch is told refilled, and the extra frame at
-    // hand is the first layer's.
-    pacing::record_start(BATCH_FRAME);
-    pacing::batch(pacing::seen(), 3);
-    assert!(pacing::testing::refilled());
-    for _ in 0..3 {
-        pacing::encoded();
+    for moves in [false, true] {
+        draw(&first, &queue);
+        refilled_batch();
+        draw_batch(&first, &queue, &WHOLE[..1]);
+        assert_eq!(pacing::testing::extra_layer(), Some(key(&first)));
+        let next = if moves {
+            &second
+        } else {
+            pacing::ended();
+            &first
+        };
+        draw(next, &queue);
+        assert_eq!(pacing::testing::extra_layer(), None, "moves {moves}");
+        assert_eq!(places(&events), ["1 of 4", "1 of 0"], "moves {moves}");
     }
-    assert_eq!(pacing::testing::extra_layer(), Some(key(&first)));
-    for _ in 0..4 {
-        draw(&second, &queue);
-    }
-    assert_eq!(
-        places(&events),
-        ["1 of 4", "2 of 4", "3 of 4", "4 of 3"],
-        "{:#?}",
-        log::lines()
-    );
-    let said = |line: &str| log::lines().iter().any(|l| l.contains(line));
-    assert!(
-        said("a refill's extra frame was another layer's to present"),
-        "{:#?}",
-        log::lines()
-    );
 }
 
 /// The batches are the layer's D3DMetal draws on: another layer is told
@@ -1344,7 +1433,7 @@ fn batches_go_to_the_layer_drawn_on_alone() {
     pacing::batch(pacing::seen(), 3);
     // The batch's first frame; then the first layer, which knows of no
     // batch; then the second again, whose batch ended when it was left.
-    draw(&second, &queue);
+    draw_batch(&second, &queue, &WHOLE[..1]);
     draw(&first, &queue);
     draw(&second, &queue);
     assert_eq!(
@@ -1589,7 +1678,7 @@ fn each_of_metals_copies_hands_a_frame_over_once() {
             encoder.copyFromTexture_toTexture(from, to);
         }),
     ];
-    for (name, copy) in copies {
+    for ((name, copy), batch) in copies.into_iter().zip(1..) {
         let allocator = device.newCommandAllocator().unwrap();
         let buffer = device.newCommandBuffer().unwrap();
         buffer.beginCommandBufferWithAllocator(&allocator);
@@ -1607,7 +1696,7 @@ fn each_of_metals_copies_hands_a_frame_over_once() {
         commit_four(&device, &queue);
         assert_eq!(
             pacing::testing::handed(),
-            (Some(Handed::Generated(1)), 0),
+            (Some(Handed::Generated { batch, index: 1 }), 0),
             "the {name} copy"
         );
     }
@@ -1732,7 +1821,7 @@ fn a_batch_goes_by_the_frame_frame_generation_marks() {
         .filter(|l| l.starts_with("G "))
         .map(|l| l.split(' ').skip(2).collect::<Vec<_>>().join(" "))
         .collect();
-    assert_eq!(batches, [format!("{second} 1 2 3 2")], "{text}");
+    assert_eq!(batches, [format!("{second} 1 2 3 2 1")], "{text}");
 }
 
 /// A marker pacing reads goes on to D3DMetal, whose answer the caller gets.
@@ -1959,12 +2048,10 @@ fn a_thread_is_held_with_no_file_descriptor_left() {
 fn held_layer(device: &ProtocolObject<dyn MTLDevice>, queue: &Queue) -> Retained<CAMetalLayer> {
     pacing::testing::screen(REFRESH);
     let layer = layer(device);
-    let shown = || {
-        draw(&layer, queue);
-        // Off screen Core Animation shows none; a refresh long past tells
-        // the display's phase as well as any.
-        pacing::testing::shown(key(&layer), REFRESH, REFRESH);
-    };
+    // Off screen Core Animation shows none; a refresh long past tells the
+    // display's phase as well as any.
+    let shown = || pacing::testing::shown(key(&layer), REFRESH, REFRESH);
+    draw(&layer, queue);
     shown();
     for frame in [BATCH_FRAME, BATCH_FRAME + 1] {
         for kind in [SIMULATION_START, PRESENT_START] {
@@ -1974,7 +2061,8 @@ fn held_layer(device: &ProtocolObject<dyn MTLDevice>, queue: &Queue) -> Retained
         for _ in 1..FOUR_X {
             pacing::encoded();
         }
-        for _ in 0..=FOUR_X {
+        for frame in WHOLE {
+            draw_batch(&layer, queue, &[frame]);
             shown();
         }
     }

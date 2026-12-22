@@ -11,7 +11,7 @@ fn report(m: &mut Meter, frame: u64, generated: Option<u32>) {
     // Start number `frame` presented frame `frame`: the batch names it.
     m.start(frame, frame);
     match generated {
-        Some(generated) => m.batch(frame, generated, READY),
+        Some(generated) => m.batch(frame, frame, generated, READY),
         None => m.ended(),
     }
     for _ in 1..generated.unwrap_or(0) {
@@ -402,6 +402,7 @@ fn a_batch_never_reported_carries_nothing_over() {
     assert!(matches!(m.present(1.024).what, What::PresentAt(_)));
     assert!(matches!(m.present(1.025).what, What::PresentAt(_)));
     m.content(3, 1.04);
+    m.start(3, 3);
     let unreported = m.present(1.044);
     assert!(!unreported.real);
     m.content(4, 1.06);
@@ -449,7 +450,7 @@ fn a_batch_named_after_its_first_present_is_paced_from_its_first() {
         m.content(3, 1.04);
     }
     report(&mut early, 3, Some(1));
-    late.batch(3, 1, READY);
+    late.batch(3, 3, 1, READY);
     let (e1, l1) = (early.present(1.044), late.present(1.044));
     assert_eq!(l1.frame, 0, "not named yet");
     late.start(3, 3);
@@ -475,7 +476,7 @@ fn the_estimate_adds_the_gap_between_named_frames() {
     report(&mut m, 4, Some(1));
     m.present(1.074);
     m.present(1.075);
-    m.batch(5, 1, READY);
+    m.batch(5, 5, 1, READY);
     let mut named = m.clone();
     named.content(5, 1.09);
     named.start(5, 5);
@@ -750,7 +751,7 @@ fn short_batches_do_not_overrule_the_generators_count() {
         m.content(frame, t);
         let short = frame >= 7;
         m.start(frame, frame);
-        m.batch(frame, 3, READY);
+        m.batch(frame, frame, 3, READY);
         for _ in 0..if short { 1 } else { 2 } {
             m.encoded();
         }
@@ -1588,7 +1589,7 @@ fn a_batch_named_by_a_start_that_comes_after_its_report_is_paced() {
     m.present(1.024);
     m.present(1.025);
     m.content(30, 1.04);
-    m.batch(3, 1, READY);
+    m.batch(3, 3, 1, READY);
     m.start(3, 30);
     let d = m.present(1.044);
     assert_eq!(d.frame, 30);
@@ -1614,7 +1615,7 @@ fn batches_named_a_frame_behind_are_shown_at_their_own_times() {
             let mut now = 1.0 + n as f64 / BASE;
             m.content(n, now);
             m.start(n, n);
-            m.batch(n - behind, GENERATED, READY);
+            m.batch(n, n - behind, GENERATED, READY);
             now += WORK;
             for k in 0..=GENERATED {
                 if (1..GENERATED).contains(&k) {
@@ -1643,7 +1644,7 @@ fn a_batch_whose_start_never_came_is_paced_by_its_estimate() {
     m.present(1.024);
     m.present(1.025);
     m.content(3, 1.04);
-    m.batch(3, 1, READY);
+    m.batch(3, 3, 1, READY);
     let d = m.present(1.044);
     assert_eq!(d.frame, 0, "{d:?}");
     assert!(at(d).is_some(), "paced by its estimate: {d:?}");
@@ -1660,7 +1661,7 @@ fn only_the_last_starts_name_batches() {
     for number in 4..4 + MOST_STARTS as u64 {
         m.start(number, number);
     }
-    m.batch(3, 1, READY);
+    m.batch(3, 3, 1, READY);
     assert_eq!(m.present(1.044).frame, 0, "start 3 aged out");
     let mut m = begun(Some(1));
     m.present(1.024);
@@ -1669,7 +1670,7 @@ fn only_the_last_starts_name_batches() {
     for number in 3..3 + MOST_STARTS as u64 {
         m.start(number, number);
     }
-    m.batch(3, 1, READY);
+    m.batch(3, 3, 1, READY);
     assert_eq!(m.present(1.044).frame, 3, "start 3 is the oldest kept");
 }
 
@@ -1740,7 +1741,7 @@ fn need_of_place_1(ready: f64, holds: &[(f64, f64)]) -> f64 {
     m.present(1.0);
     m.content(2, 1.02);
     m.start(2, 2);
-    m.batch(2, 3, ready);
+    m.batch(2, 2, 3, ready);
     for &(from, until) in holds {
         m.held(from, until);
     }
@@ -1769,7 +1770,7 @@ fn a_batch_reported_while_the_one_before_is_held_leaves_that_hold_out() {
     // reported at 1.03: 20 ms of the hold are batch 3's too.
     m.content(3, 1.04);
     m.start(3, 3);
-    m.batch(3, 3, 1.03);
+    m.batch(3, 3, 3, 1.03);
     for _ in 1..3 {
         m.encoded();
     }
@@ -1890,7 +1891,7 @@ fn unnamed_on_100_hz() -> Meter {
     report(&mut m, 1, Some(0));
     m.present(1.0);
     m.content(2, 1.02);
-    m.batch(2, 3, READY);
+    m.batch(2, 2, 3, READY);
     for _ in 1..3 {
         m.encoded();
     }
@@ -2267,38 +2268,69 @@ fn a_batch_is_drainable_from_two_generated_frames() {
     );
 }
 
-/// Presents batch 3 of [`after_a_4x_batch`] as told: each present with what
-/// it shows, None for one told nothing.
-fn told(m: &mut Meter, shows: &[Option<Handed>]) -> Vec<(Lost, Decision)> {
+/// What a present shows.
+#[derive(Clone, Copy, Debug)]
+enum Shows {
+    /// The generated frame of this place, told.
+    Generated(u32),
+    /// The batch's real frame, told.
+    Real,
+    /// A frame of the game's, told nothing.
+    Untold,
+    /// A refilled batch's extra frame, Cuvee's own.
+    Extra,
+}
+
+/// A 4x batch presented as it was made.
+const WHOLE: [Shows; 4] = [
+    Shows::Generated(1),
+    Shows::Generated(2),
+    Shows::Generated(3),
+    Shows::Real,
+];
+
+/// Presents that show `shows`, told as frames of batch `batch`.
+fn told(m: &mut Meter, batch: u64, shows: &[Shows]) -> Vec<(Lost, Decision)> {
     shows
         .iter()
         .enumerate()
         .map(|(k, shows)| {
-            let lost = shows.map_or_else(Lost::default, |shows| m.handed(shows));
+            let lost = match *shows {
+                Shows::Generated(index) => m.handed(Some(Handed::Generated { batch, index })),
+                Shows::Real => m.handed(Some(Handed::Real { batch })),
+                Shows::Untold => m.handed(None),
+                Shows::Extra => Lost::default(),
+            };
             (lost, m.present(1.05 + 0.001 * k as f64))
         })
         .collect()
 }
 
-/// The places and real frames of `presents`.
+/// The places of `presents`, and whether each is a real frame.
 fn told_places(presents: &[(Lost, Decision)]) -> Vec<(u32, bool)> {
     presents.iter().map(|(_, d)| (d.index, d.real)).collect()
 }
 
-const GENERATED: [Option<Handed>; 3] = [
-    Some(Handed::Generated(1)),
-    Some(Handed::Generated(2)),
-    Some(Handed::Generated(3)),
-];
-const REAL: Option<Handed> = Some(Handed::Real);
+/// `presents` lost nothing.
+fn nothing_lost(presents: &[(Lost, Decision)]) -> bool {
+    presents.iter().all(|(lost, _)| *lost == Lost::default())
+}
+
+/// The places of a 4x batch presented as it was made.
+const WHOLE_PLACES: [(u32, bool); 4] = [(1, false), (2, false), (3, false), (4, true)];
+
+/// Batch `batch` reported, a gap of four refreshes after the one before.
+fn report_after(m: &mut Meter, batch: u64) {
+    m.content(batch, 1.02 + (batch - 2) as f64 * 4.0 * REFRESH);
+    report(m, batch, Some(3));
+}
 
 #[test]
 fn a_batch_told_in_full_is_placed_as_it_is_counted() {
     let mut counted = after_a_4x_batch();
     let mut m = counted.clone();
-    let shows = [GENERATED[0], GENERATED[1], GENERATED[2], REAL];
-    let presents = told(&mut m, &shows);
-    assert!(presents.iter().all(|(lost, _)| *lost == Lost::default()));
+    let presents = told(&mut m, 3, &WHOLE);
+    assert!(nothing_lost(&presents));
     let decisions: Vec<Decision> = presents.iter().map(|(_, d)| *d).collect();
     assert_eq!(decisions, batch_3(&mut counted));
 }
@@ -2308,43 +2340,30 @@ fn a_batch_whose_last_generated_frame_never_came_ends_at_its_real_frame() {
     // The game ran late and left the third generated frame out: the real
     // frame is the batch's third present.
     let mut m = after_a_4x_batch();
-    let presents = told(&mut m, &[GENERATED[0], GENERATED[1], REAL]);
+    let short = [Shows::Generated(1), Shows::Generated(2), Shows::Real];
+    let presents = told(&mut m, 3, &short);
     assert_eq!(told_places(&presents), [(1, false), (2, false), (3, true)]);
     assert_eq!(
         presents[2].0,
         Lost {
             generated: 1,
-            extra: false,
-            drop: false
+            ..Lost::default()
         }
     );
     assert_eq!(presents[2].1.frame, 3);
     // The batch after it starts at its own first frame.
-    m.content(4, 1.02 + 8.0 * REFRESH);
-    report(&mut m, 4, Some(3));
-    let next = told(&mut m, &[GENERATED[0], GENERATED[1], GENERATED[2], REAL]);
-    assert_eq!(
-        told_places(&next),
-        [(1, false), (2, false), (3, false), (4, true)]
-    );
-    assert!(
-        next.iter()
-            .all(|(lost, d)| *lost == Lost::default() && d.frame == 4)
-    );
-}
-
-#[test]
-fn counted_alone_a_short_batch_takes_the_next_batchs_first_frame_for_its_real_one() {
-    // What the hand-overs are for: the same presents, told nothing.
-    let mut m = after_a_4x_batch();
-    let presents = told(&mut m, &[None, None, None]);
-    assert_eq!(told_places(&presents), [(1, false), (2, false), (3, false)]);
+    report_after(&mut m, 4);
+    let next = told(&mut m, 4, &WHOLE);
+    assert_eq!(told_places(&next), WHOLE_PLACES);
+    assert!(nothing_lost(&next));
+    assert!(next.iter().all(|(_, d)| d.frame == 4));
 }
 
 #[test]
 fn a_generated_frame_takes_its_own_place_past_one_that_never_came() {
     let mut m = after_a_4x_batch();
-    let presents = told(&mut m, &[GENERATED[0], GENERATED[2], REAL]);
+    let short = [Shows::Generated(1), Shows::Generated(3), Shows::Real];
+    let presents = told(&mut m, 3, &short);
     assert_eq!(told_places(&presents), [(1, false), (3, false), (4, true)]);
     assert_eq!(presents[1].0.generated, 1);
     assert_eq!(presents[2].0, Lost::default());
@@ -2357,7 +2376,7 @@ fn a_generated_frame_takes_its_own_place_past_one_that_never_came() {
 #[test]
 fn a_batch_whose_first_frames_never_came_starts_at_the_frame_told() {
     let mut m = after_a_4x_batch();
-    let presents = told(&mut m, &[GENERATED[2], REAL]);
+    let presents = told(&mut m, 3, &[Shows::Generated(3), Shows::Real]);
     assert_eq!(told_places(&presents), [(3, false), (4, true)]);
     assert_eq!(presents[0].0.generated, 2);
 }
@@ -2365,81 +2384,83 @@ fn a_batch_whose_first_frames_never_came_starts_at_the_frame_told() {
 #[test]
 fn a_batch_with_no_generated_frame_presented_is_its_real_frame_alone() {
     let mut m = after_a_4x_batch();
-    let presents = told(&mut m, &[REAL]);
+    let presents = told(&mut m, 3, &[Shows::Real]);
     assert_eq!(told_places(&presents), [(1, true)]);
     assert_eq!(presents[0].0.generated, 3);
     assert_eq!(presents[0].1.frame, 3);
 }
 
 #[test]
-fn a_first_frame_told_while_the_batch_before_waits_for_its_real_frame_begins_the_next() {
-    // Batch 3's real frame is never told nor presented; batch 4 waits
-    // behind it. Its first frame, told, begins it.
+fn a_told_frame_of_a_batch_waiting_begins_it() {
+    // Batch 3's real frame is never presented; batch 4 waits behind it.
     let mut m = after_a_4x_batch();
-    told(&mut m, &[GENERATED[0], GENERATED[1], GENERATED[2]]);
-    m.content(4, 1.02 + 8.0 * REFRESH);
-    report(&mut m, 4, Some(3));
-    let presents = told(&mut m, &[GENERATED[0], GENERATED[1]]);
+    told(&mut m, 3, &WHOLE[..3]);
+    report_after(&mut m, 4);
+    let presents = told(&mut m, 4, &WHOLE[..2]);
     assert_eq!(told_places(&presents), [(1, false), (2, false)]);
     assert!(presents.iter().all(|(_, d)| d.frame == 4));
-    // Counted, the first of them is batch 3's real frame.
-    let mut counted = after_a_4x_batch();
-    told(&mut counted, &[None, None, None]);
-    counted.content(4, 1.02 + 8.0 * REFRESH);
-    report(&mut counted, 4, Some(3));
-    let d = counted.present(1.08);
-    assert!(d.real && d.frame == 3, "{d:?}");
+    assert!(nothing_lost(&presents));
+}
+
+/// The batches before the one a frame is told of are over, each with what of
+/// it never came: here a refilled one with its extra frame, a drained one
+/// with its frame to drop, and the first two frames of the one told.
+#[test]
+fn a_told_frame_leaves_every_batch_before_its_own() {
+    let mut m = after_a_4x_batch();
+    assert!(m.ask(Ask::Refill));
+    m.encoded();
+    told(&mut m, 3, &WHOLE[..1]);
+    report_after(&mut m, 4);
+    assert!(m.ask(Ask::Drain));
+    report_after(&mut m, 5);
+    let presents = told(&mut m, 5, &[Shows::Generated(3), Shows::Real]);
+    assert_eq!(
+        presents[0].0,
+        Lost {
+            generated: 2 + 3 + 2,
+            extras: 1,
+            drops: 1,
+        }
+    );
+    assert_eq!(told_places(&presents), [(3, false), (4, true)]);
+    assert!(presents.iter().all(|(_, d)| d.frame == 5));
+    assert!(!m.refilled() && !m.drained());
+    // The gap is the one after batch 4, though none of its frames came.
+    assert!((m.gap.unwrap() - 4.0 * REFRESH).abs() < 1e-9);
 }
 
 #[test]
-fn a_frame_told_of_a_place_the_batch_had_with_no_batch_after_is_counted() {
+fn a_frame_told_of_a_batch_not_known_is_a_plain_one() {
     let mut m = after_a_4x_batch();
-    let presents = told(&mut m, &[GENERATED[0], GENERATED[1], GENERATED[1]]);
-    assert_eq!(told_places(&presents), [(1, false), (2, false), (3, false)]);
-    assert_eq!(presents[2].0, Lost::default());
+    for shows in [Shows::Generated(1), Shows::Real] {
+        let presents = told(&mut m, 9, &[shows]);
+        assert_eq!(told_places(&presents), [(0, false)], "{shows:?}");
+        assert_eq!(presents[0].1.frame, 0);
+        assert!(nothing_lost(&presents));
+    }
+    assert_eq!(told_places(&told(&mut m, 3, &WHOLE)), WHOLE_PLACES);
+    // Nor is there one while frame generation is off.
+    let mut m = begun(None);
+    let presents = told(&mut m, 3, &[Shows::Real, Shows::Generated(1)]);
+    assert_eq!(told_places(&presents), [(0, false), (0, false)]);
+    assert!(presents.iter().all(|(_, d)| d.what == What::PassThrough));
 }
 
 #[test]
 fn a_frame_told_of_a_place_the_batch_does_not_have_is_counted() {
     let mut m = after_a_4x_batch();
-    let presents = told(
-        &mut m,
-        &[Some(Handed::Generated(0)), Some(Handed::Generated(4))],
-    );
+    let presents = told(&mut m, 3, &[Shows::Generated(0), Shows::Generated(4)]);
     assert_eq!(told_places(&presents), [(1, false), (2, false)]);
-    assert!(presents.iter().all(|(lost, _)| *lost == Lost::default()));
-}
-
-#[test]
-fn a_real_frame_told_past_the_batchs_own_is_counted() {
-    let mut m = after_a_4x_batch();
-    let presents = told(
-        &mut m,
-        &[GENERATED[0], GENERATED[1], GENERATED[2], REAL, REAL],
-    );
-    assert_eq!(
-        told_places(&presents),
-        [(1, false), (2, false), (3, false), (4, true), (5, false)]
-    );
-    assert_eq!(presents[4].0, Lost::default());
-}
-
-#[test]
-fn what_is_told_of_a_batch_without_a_count_changes_nothing() {
-    let mut m = begun(None);
-    assert_eq!(m.handed(Handed::Real), Lost::default());
-    let d = m.present(1.024);
-    assert_eq!((d.index, d.real, d.what), (1, true, What::PassThrough));
-    assert_eq!(m.handed(Handed::Generated(1)), Lost::default());
-    assert_eq!(m.present(1.025).index, 2);
+    assert!(nothing_lost(&presents));
 }
 
 #[test]
 fn a_present_passed_through_follows_what_it_is_told() {
     let mut m = after_a_4x_batch();
-    m.handed(Handed::Generated(1));
+    m.handed(Some(Handed::Generated { batch: 3, index: 1 }));
     assert_eq!((m.pass().index, m.pass().index), (1, 2));
-    assert_eq!(m.handed(Handed::Real).generated, 1);
+    assert_eq!(m.handed(Some(Handed::Real { batch: 3 })).generated, 1);
     let d = m.pass();
     assert!(d.real && d.index == 3, "{d:?}");
 }
@@ -2448,15 +2469,16 @@ fn a_present_passed_through_follows_what_it_is_told() {
 fn a_drained_batch_whose_frame_to_drop_never_came_drops_nothing() {
     let mut m = after_a_4x_batch();
     assert!(m.ask(Ask::Drain));
-    let presents = told(&mut m, &[GENERATED[0], GENERATED[1], REAL]);
+    let short = [Shows::Generated(1), Shows::Generated(2), Shows::Real];
+    let presents = told(&mut m, 3, &short);
     assert_eq!(told_places(&presents), [(1, false), (2, false), (3, true)]);
     assert!(presents.iter().all(|(_, d)| d.what != What::Dropped));
     assert_eq!(
         presents[2].0,
         Lost {
             generated: 1,
-            extra: false,
-            drop: true
+            extras: 0,
+            drops: 1,
         }
     );
 }
@@ -2465,17 +2487,18 @@ fn a_drained_batch_whose_frame_to_drop_never_came_drops_nothing() {
 fn a_drained_batch_a_frame_short_still_drops_its_last_generated_frame() {
     let mut m = after_a_4x_batch();
     assert!(m.ask(Ask::Drain));
-    let presents = told(&mut m, &[GENERATED[0], GENERATED[2], REAL]);
+    let short = [Shows::Generated(1), Shows::Generated(3), Shows::Real];
+    let presents = told(&mut m, 3, &short);
     assert_eq!(told_places(&presents), [(1, false), (3, false), (4, true)]);
     assert_eq!(presents[1].1.what, What::Dropped);
-    assert!(presents.iter().all(|(lost, _)| !lost.drop));
+    assert!(presents.iter().all(|(lost, _)| lost.drops == 0));
 }
 
 #[test]
 fn a_drained_batch_whose_drop_is_done_loses_no_drop_at_its_real_frame() {
     let mut m = after_a_4x_batch();
     assert!(m.ask(Ask::Drain));
-    let presents = told(&mut m, &[GENERATED[0], GENERATED[1], GENERATED[2], REAL]);
+    let presents = told(&mut m, 3, &WHOLE);
     assert_eq!(presents[2].1.what, What::Dropped);
     assert_eq!(presents[3].0, Lost::default());
     assert!(presents[3].1.real);
@@ -2486,14 +2509,15 @@ fn a_refilled_batch_whose_last_generated_frame_never_came_loses_its_extra_frame(
     let mut m = after_a_4x_batch();
     assert!(m.ask(Ask::Refill));
     m.encoded();
-    let presents = told(&mut m, &[GENERATED[0], GENERATED[1], REAL]);
+    let short = [Shows::Generated(1), Shows::Generated(2), Shows::Real];
+    let presents = told(&mut m, 3, &short);
     assert_eq!(told_places(&presents), [(1, false), (2, false), (3, true)]);
     assert_eq!(
         presents[2].0,
         Lost {
             generated: 1,
-            extra: true,
-            drop: false
+            extras: 1,
+            drops: 0,
         }
     );
     assert!(!m.refilled());
@@ -2505,18 +2529,18 @@ fn a_refilled_batch_is_told_its_own_frames_and_shows_its_extra_one_after_them() 
     let mut m = after_a_4x_batch();
     assert!(m.ask(Ask::Refill));
     m.encoded();
-    // The extra frame is Cuvee's own present, told nothing; a place past
-    // the batch's own frames is not D3DMetal's to be told of.
-    assert_eq!(m.handed(Handed::Generated(4)), Lost::default());
-    let presents = told(
-        &mut m,
-        &[GENERATED[0], GENERATED[1], GENERATED[2], None, REAL],
-    );
+    // A place past the batch's own frames is the extra frame's, which is
+    // Cuvee's and never told.
+    let past = Some(Handed::Generated { batch: 3, index: 4 });
+    assert_eq!(m.handed(past), Lost::default());
+    let mut shows = WHOLE.to_vec();
+    shows.insert(3, Shows::Extra);
+    let presents = told(&mut m, 3, &shows);
     assert_eq!(
         told_places(&presents),
         [(1, false), (2, false), (3, false), (4, false), (5, true)]
     );
-    assert!(presents.iter().all(|(lost, _)| *lost == Lost::default()));
+    assert!(nothing_lost(&presents));
     assert!(m.refilled());
 }
 
@@ -2525,13 +2549,31 @@ fn a_refilled_batch_a_frame_short_in_the_middle_keeps_its_extra_frame() {
     let mut m = after_a_4x_batch();
     assert!(m.ask(Ask::Refill));
     m.encoded();
-    let presents = told(&mut m, &[GENERATED[0], GENERATED[2], None, REAL]);
+    let short = [
+        Shows::Generated(1),
+        Shows::Generated(3),
+        Shows::Extra,
+        Shows::Real,
+    ];
+    let presents = told(&mut m, 3, &short);
     assert_eq!(
         told_places(&presents),
         [(1, false), (3, false), (4, false), (5, true)]
     );
     assert_eq!(presents[1].0.generated, 1);
-    assert!(!presents[3].0.extra && m.refilled());
+    assert!(presents[3].0.extras == 0 && m.refilled());
+}
+
+/// Batch 3 begun by its first encode, with no other counted yet.
+fn after_a_4x_batch_one_encoded() -> Meter {
+    let mut m = begun(Some(3));
+    for k in 0..4 {
+        m.present(1.024 + 0.001 * f64::from(k));
+    }
+    m.content(3, 1.02 + 4.0 * REFRESH);
+    m.start(3, 3);
+    m.batch(3, 3, 3, READY);
+    m
 }
 
 /// The frames left out are told as lost though their encodes were not
@@ -2539,25 +2581,18 @@ fn a_refilled_batch_a_frame_short_in_the_middle_keeps_its_extra_frame() {
 #[test]
 fn a_real_frame_told_before_every_encode_is_counted_loses_the_rest() {
     for refill in [false, true] {
-        let mut m = begun(Some(3));
-        for k in 0..4 {
-            m.present(1.024 + 0.001 * f64::from(k));
-        }
-        m.content(3, 1.02 + 4.0 * REFRESH);
-        m.start(3, 3);
-        // Its first encode begins the batch; no other is counted.
-        m.batch(3, 3, READY);
+        let mut m = after_a_4x_batch_one_encoded();
         if refill {
             assert!(m.ask(Ask::Refill));
         }
-        let presents = told(&mut m, &[GENERATED[0], REAL]);
+        let presents = told(&mut m, 3, &[Shows::Generated(1), Shows::Real]);
         assert_eq!(presents[0].0, Lost::default());
         assert_eq!(
             presents[1].0,
             Lost {
                 generated: 2,
-                extra: refill,
-                drop: false,
+                extras: u32::from(refill),
+                drops: 0,
             },
             "refilled {refill}"
         );
@@ -2567,18 +2602,302 @@ fn a_real_frame_told_before_every_encode_is_counted_loses_the_rest() {
 
 #[test]
 fn a_batch_whose_encodes_were_not_all_counted_takes_the_place_it_is_told() {
-    // The third frame's encode is not counted yet when it is presented.
-    let mut m = begun(Some(3));
-    for k in 0..4 {
-        m.present(1.024 + 0.001 * f64::from(k));
-    }
-    m.content(3, 1.02 + 4.0 * REFRESH);
-    m.start(3, 3);
-    m.batch(3, 3, READY);
+    let mut m = after_a_4x_batch_one_encoded();
     m.encoded();
-    let presents = told(&mut m, &[GENERATED[0], GENERATED[1], GENERATED[2], REAL]);
+    assert_eq!(told_places(&told(&mut m, 3, &WHOLE)), WHOLE_PLACES);
+}
+
+/// [`after_a_4x_batch`] with batch 2 told, so the game's frames are known to
+/// be told as they come.
+fn after_a_told_batch() -> Meter {
+    let mut m = begun(Some(3));
+    told(&mut m, 2, &WHOLE);
+    report_after(&mut m, 3);
+    m
+}
+
+/// Switched on, frame generation reports its first batch while the game's
+/// last plain frames are still on their way: in a sample scene, one or two
+/// were presented after the report. Counted as the batch's, they left every
+/// frame after them a batch out for as long as frame generation ran.
+#[test]
+fn plain_frames_before_a_batchs_first_take_no_place_in_it() {
+    for m in [after_a_4x_batch(), after_a_told_batch()] {
+        for plain in 1..=MOST_PLAIN as usize {
+            let mut m = m.clone();
+            let before = told(&mut m, 3, &vec![Shows::Untold; plain]);
+            assert!(before.iter().all(|(_, d)| (d.index, d.real) == (0, false)));
+            assert!(before.iter().all(|(_, d)| d.frame == 0));
+            assert!(nothing_lost(&before));
+            assert!(m.pacing(), "the batch is still to come");
+            let presents = told(&mut m, 3, &WHOLE);
+            assert_eq!(told_places(&presents), WHOLE_PLACES, "{plain} plain");
+            assert!(nothing_lost(&presents));
+            assert!(presents.iter().all(|(_, d)| d.frame == 3));
+        }
+    }
+}
+
+#[test]
+fn a_plain_frame_passed_through_takes_no_place_either() {
+    let mut m = after_a_told_batch();
+    m.handed(None);
+    let d = m.pass();
+    assert_eq!((d.index, d.real, d.what), (0, false, What::PassThrough));
+    assert_eq!(m.pass().index, 1, "told of the one present alone");
+}
+
+/// Switched off, frame generation can leave a batch reported that is never
+/// presented. It holds the game no longer than the plain frames that may
+/// come before a batch, and what was made for it is accounted for.
+#[test]
+fn a_batch_that_never_comes_is_over() {
+    for ask in [Ask::Nothing, Ask::Drain, Ask::Refill] {
+        let mut m = after_a_told_batch();
+        assert_eq!(m.ask(ask), ask != Ask::Nothing);
+        let plain = vec![Shows::Untold; MOST_PLAIN as usize];
+        assert!(nothing_lost(&told(&mut m, 3, &plain)));
+        assert!(m.generating() && m.pacing());
+        let presents = told(&mut m, 3, &[Shows::Untold; 3]);
+        assert!(!m.generating() && !m.pacing());
+        assert_eq!(
+            presents[0].0,
+            Lost {
+                generated: 3,
+                extras: u32::from(ask == Ask::Refill),
+                drops: u32::from(ask == Ask::Drain),
+            },
+            "{ask:?}"
+        );
+        assert!(nothing_lost(&presents[1..]), "once");
+        assert!(presents.iter().all(|(_, d)| !d.real && d.frame != 2));
+        // The next one is paced from its own first frame.
+        report_after(&mut m, 4);
+        assert!(m.pacing());
+        let presents = told(&mut m, 4, &WHOLE);
+        assert_eq!(told_places(&presents), WHOLE_PLACES);
+        assert!(presents.iter().all(|(_, d)| d.frame == 4));
+    }
+}
+
+/// A batch's generated frames are to come until its last is presented, a
+/// refill's extra one included, or the batch is over; the frames of one
+/// waiting behind it are too.
+#[test]
+fn a_batchs_generated_frames_are_to_come_until_its_last() {
+    for refill in [false, true] {
+        let mut m = after_a_told_batch();
+        let mut shows = WHOLE.to_vec();
+        if refill {
+            assert!(m.ask(Ask::Refill));
+            m.encoded();
+            shows.insert(3, Shows::Extra);
+        }
+        report_after(&mut m, 4);
+        let coming: Vec<_> = shows
+            .iter()
+            .map(|&show| {
+                let coming = (m.to_come(3), m.to_come(4));
+                told(&mut m, 3, &[show]);
+                coming
+            })
+            .collect();
+        let mut expected = vec![(true, true); shows.len()];
+        expected[shows.len() - 1] = (false, true);
+        assert_eq!(coming, expected, "refilled {refill}");
+        assert_eq!(
+            [2, 3, 4, 5].map(|n| m.to_come(n)),
+            [false, false, true, false]
+        );
+        m.ended();
+        assert!(![0, 4].iter().any(|&n| m.to_come(n)));
+    }
+    let mut m = after_a_told_batch();
+    told(&mut m, 3, &[Shows::Untold; MOST_PLAIN as usize]);
+    assert!(m.to_come(3));
+    told(&mut m, 3, &[Shows::Untold]);
+    assert!(!m.to_come(3), "it never comes");
+}
+
+#[test]
+fn a_batch_taken_for_over_that_comes_after_all_takes_its_places() {
+    let mut m = after_a_told_batch();
+    told(&mut m, 3, &[Shows::Untold; MOST_PLAIN as usize + 2]);
+    assert!(!m.generating());
+    let presents = told(&mut m, 3, &WHOLE);
+    assert_eq!(told_places(&presents), WHOLE_PLACES);
+    assert!(m.generating());
+}
+
+/// Every generated frame is told, so one told nothing within a batch is its
+/// real one: the first after the game's textures were made new.
+#[test]
+fn a_frame_told_nothing_after_a_batchs_first_is_its_real_one() {
+    let mut m = after_a_told_batch();
+    let short = [Shows::Generated(1), Shows::Generated(2), Shows::Untold];
+    let presents = told(&mut m, 3, &short);
+    assert_eq!(told_places(&presents), [(1, false), (2, false), (3, true)]);
+    assert_eq!(presents[2].0.generated, 1);
+    // One more is no frame of the batch.
+    let presents = told(&mut m, 3, &[Shows::Untold]);
+    assert!(!presents[0].1.real && !m.generating());
+    assert!(nothing_lost(&presents));
+}
+
+/// Where the game's frames are not seen handed over, they are counted: the
+/// first few are taken for plain ones, until one more comes.
+#[test]
+fn frames_never_told_are_counted() {
+    // Batch 3's four are all here.
+    let mut m = after_a_4x_batch();
+    let presents = told(&mut m, 3, &[Shows::Untold; 4]);
     assert_eq!(
         told_places(&presents),
-        [(1, false), (2, false), (3, false), (4, true)]
+        [(0, false), (0, false), (0, false), (4, true)]
     );
+    assert!(nothing_lost(&presents));
+    report_after(&mut m, 4);
+    let presents = told(&mut m, 4, &[Shows::Untold; 4]);
+    assert_eq!(told_places(&presents), WHOLE_PLACES);
+    assert!(nothing_lost(&presents));
+}
+
+/// At 2x the plain ones are more than a batch: the count goes on from the
+/// frame it would have come to.
+#[test]
+fn frames_never_told_are_counted_past_the_batch_the_first_were_of() {
+    let mut m = begun(Some(1));
+    let (mut places, mut t) = (Vec::new(), 1.02);
+    for batch in 2..6 {
+        if batch > 2 {
+            t += 2.0 * REFRESH;
+            m.content(batch, t);
+            report(&mut m, batch, Some(1));
+        }
+        for shown in told(&mut m, batch, &[Shows::Untold; 2]) {
+            places.push((shown.1.index, shown.1.real, shown.1.frame));
+        }
+    }
+    assert_eq!(
+        places,
+        [
+            (0, false, 0),
+            (0, false, 0),
+            (0, false, 0),
+            (2, true, 3),
+            (1, false, 4),
+            (2, true, 4),
+            (1, false, 5),
+            (2, true, 5)
+        ]
+    );
+}
+
+#[test]
+fn a_told_frame_takes_its_own_place_whatever_was_counted() {
+    // Counted to its end by frames told nothing.
+    let mut m = after_a_4x_batch();
+    let presents = told(&mut m, 3, &[Shows::Untold; 4]);
+    assert_eq!(told_places(&presents)[3], (4, true));
+    let mut late = m.clone();
+    assert_eq!(told_places(&told(&mut m, 3, &WHOLE)), WHOLE_PLACES);
+    let real = told(&mut late, 3, &[Shows::Real]);
+    assert_eq!(told_places(&real), [(4, true)]);
+    assert!(nothing_lost(&real));
+    // From then on the frames are known to be told.
+    report_after(&mut m, 4);
+    let plain = told(&mut m, 4, &[Shows::Untold]);
+    assert_eq!(told_places(&plain), [(0, false)]);
+}
+
+/// [`after_a_told_batch`] with frame generation off from batch 3 on: frames
+/// 3 to 5 plain, `gap` seconds apart, and batch 6 reported a gap of four
+/// refreshes after frame 5. Whether `known`, frame 5's time.
+fn after_a_pause(gap: f64, known: bool) -> Meter {
+    let mut m = begun(Some(3));
+    told(&mut m, 2, &WHOLE);
+    let mut t = 1.02;
+    for frame in 3..=5 {
+        t += gap;
+        if known || frame < 5 {
+            m.content(frame, t);
+        }
+        m.start(frame, frame);
+        m.handed(None);
+        m.present(t + WORK);
+    }
+    m.content(6, t + 4.0 * REFRESH);
+    report(&mut m, 6, Some(3));
+    m
+}
+
+/// The first batch after plain frames starts from the last of those, not
+/// from the last batch's real frame, seconds older: its generated frames
+/// are between frames 5 and 6 on screen.
+#[test]
+fn a_batch_after_plain_frames_starts_from_the_last_of_them() {
+    let gap = 0.5;
+    let m = after_a_pause(gap, true);
+    assert!(m.pacing());
+    let from = 1.02 + 3.0 * gap;
+    for k in 1..=3 {
+        let content = from + f64::from(k) * REFRESH;
+        assert_eq!(
+            m.content_of(k, false)
+                .map(|(t, named)| ((t - content).abs() < 1e-9, named)),
+            Some((true, true)),
+            "place {k}"
+        );
+    }
+}
+
+/// The time between plain frames, or from one to a batch's real frame, says
+/// nothing of how far apart batches come.
+#[test]
+fn the_time_from_a_plain_frame_is_no_gap_between_batches() {
+    let gap = |m: &Meter| m.gap.unwrap();
+    let before = {
+        let mut m = begun(Some(3));
+        told(&mut m, 2, &WHOLE);
+        gap(&m)
+    };
+    let mut m = after_a_pause(0.5, true);
+    assert!((gap(&m) - before).abs() < 1e-9);
+    told(&mut m, 6, &WHOLE);
+    m.content(7, 1.02 + 3.0 * 0.5 + 8.0 * REFRESH);
+    report(&mut m, 7, Some(3));
+    assert!((gap(&m) - 4.0 * REFRESH).abs() < 1e-9);
+}
+
+#[test]
+fn a_batch_after_a_plain_frame_of_no_known_time_passes_through() {
+    let mut m = after_a_pause(0.5, false);
+    assert!(!m.pacing());
+    let presents = told(&mut m, 6, &WHOLE);
+    assert_eq!(told_places(&presents), WHOLE_PLACES);
+    // The next one starts from its real frame.
+    m.content(7, 1.02 + 3.0 * 0.5 + 8.0 * REFRESH);
+    report(&mut m, 7, Some(3));
+    assert!(m.pacing());
+}
+
+/// How late the game's frames came before a pause says nothing of those
+/// after it; the delay they needed does, as long as the count is the same.
+#[test]
+fn a_pause_forgets_how_late_frames_came_and_keeps_the_delay() {
+    let (m, late) = known_late(0.02, 0.0);
+    assert!(late > 0 && m.delay() > 0.0);
+    for plain in [false, true] {
+        let mut after = m.clone();
+        let mut t = 1.02 + 0.02 * 29.0;
+        if plain {
+            after.handed(None);
+            after.present(t);
+            t += 1.0;
+        }
+        after.content(31, t);
+        report(&mut after, 31, Some(1));
+        assert_eq!(after.latest(), if plain { 0 } else { late });
+        assert_eq!(after.delay(), m.delay());
+    }
 }

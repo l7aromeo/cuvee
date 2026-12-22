@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 /// rather than spin for ever on a broken queue.
 const STALL: Duration = Duration::from_secs(2);
 
-/// Batch `start`, ready at a time of its own.
+/// The batch of start `start`, with a number and a time of its own.
 fn begins(start: u64, generated: u32) -> Batch {
     Batch::Begins {
+        number: start + 1000,
         start,
         generated,
         ready: 497_595.883_870_5 + start as f64,
@@ -121,7 +122,7 @@ fn threads_pushing_at_once_lose_nothing_and_keep_their_own_order() {
             ) => {
                 let t = u64::from(generated);
                 assert_eq!(start, t * EACH + next[t as usize]);
-                // Its own time, not one of a batch pushed since.
+                // Its own number and time, not those of a batch pushed since.
                 assert_eq!(batch, begins(start, generated));
                 next[t as usize] += 1;
                 seen += 1;

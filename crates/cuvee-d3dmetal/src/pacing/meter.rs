@@ -50,18 +50,25 @@
 //! slot.
 //!
 //! Which present is which is told by what the frame generation hands over
-//! ([`handed`](super::handed), [`Meter::handed`]). A game running late
-//! leaves generated frames out, so a batch can bring fewer presents than
-//! its count, and presents counted alone would be a frame out from there
-//! on.
+//! ([`handed`](super::handed), [`Meter::handed`]): the batch, by its number,
+//! and the frame's place in it. A game running late leaves generated frames
+//! out, so a batch can bring fewer presents than its count, and presents
+//! counted alone would be a frame out from there on.
 //!
-//! A present told nothing is counted, by the generator's encodes: D3DMetal
-//! presents a batch's generated frames, each after its own encode, then
-//! its real frame, then the next batch's. So it is a generated frame while
-//! the batch has one encoded and not yet presented, and its real frame
-//! otherwise. The encodes run ahead of the presents while the game is
-//! held, so the next batch can begin before this one's real frame is
-//! presented: it waits ([`Meter::batch`]).
+//! A present told nothing is a plain one while the batch waits for its
+//! first frame: one the game made before the batch, still on its way when
+//! frame generation was switched on, or one after it was switched off. It
+//! has no place in a batch. After the batch's first frame it is the real
+//! one, which can come from a texture not known yet; a generated one never
+//! does.
+//!
+//! Where nothing is told, presents are counted by the generator's encodes:
+//! D3DMetal presents a batch's generated frames, each after its own encode,
+//! then its real frame, then the next batch's. So one is a generated frame
+//! while the batch has one encoded and not yet presented, and its real frame
+//! otherwise. The encodes run ahead of the presents while the game is held,
+//! so the next batch can begin before this one's real frame is presented: it
+//! waits ([`Meter::batch`]).
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -108,6 +115,10 @@ pub const CATCH_UP: f64 = 0.95;
 /// generator's encodes run about one batch ahead of D3DMetal's presents;
 /// past this many a real frame was lost, and the oldest batch begins.
 pub const MOST_QUEUED: usize = 3;
+/// Presents told nothing in a row that may be the game's own from before a
+/// batch, after it was reported: as many as DXGI lets a game queue, its
+/// default maximum frame latency.
+pub const MOST_PLAIN: u32 = 3;
 
 /// What becomes of one present.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,7 +138,7 @@ pub struct Decision {
     pub what: What,
     /// Whether it is the batch's real frame (its last present).
     pub real: bool,
-    /// Its place in the batch, from 1.
+    /// Its place in the batch, from 1; 0 for a plain one, which has none.
     pub index: u32,
     /// The batch's generated frames.
     pub generated: u32,
@@ -138,6 +149,8 @@ pub struct Decision {
 /// A batch as it was reported at its first encode.
 #[derive(Clone, Copy, Debug)]
 struct Reported {
+    /// Its number, which its frames are told by.
+    number: u64,
     /// The `PRESENT_START` that names its real frame, 0 for none.
     start: u64,
     generated: u32,
@@ -167,14 +180,23 @@ struct Waiting {
 /// ([`Meter::handed`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Lost {
-    /// Frames of the batch D3DMetal was to present before this one that
-    /// never came.
+    /// Frames D3DMetal was to present before this one that never came.
     pub generated: u32,
-    /// The batch was refilled and its last generated frame never came: its
-    /// extra frame is not shown, and it counts its own frames alone.
-    pub extra: bool,
-    /// The batch was drained and the frame it was to drop never came.
-    pub drop: bool,
+    /// Refilled batches whose last generated frame never came: their extra
+    /// frame is not shown, and they count their own frames alone.
+    pub extras: u32,
+    /// Drained batches whose frame to drop never came.
+    pub drops: u32,
+}
+
+/// Whether the game's frames are told as they come ([`Meter::handed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tells {
+    /// None was yet, or the last batch waited for never came.
+    Unknown,
+    Yes,
+    /// They have to be counted.
+    No,
 }
 
 /// The delay a frame needed.
@@ -229,6 +251,8 @@ pub struct Meter {
     gap: Option<f64>,
     /// The last [`GAPS`] such gaps, oldest first.
     gaps: VecDeque<f64>,
+    /// This batch's number, 0 for none.
+    number: u64,
     /// The `PRESENT_START` that names this batch's real frame, 0 for none.
     start: u64,
     /// This batch's real frame, once its start has come.
@@ -243,6 +267,14 @@ pub struct Meter {
     lead_count: u32,
     /// Presents seen in this batch.
     seen: u32,
+    /// Whether the last batch's real frame was the frame shown before this
+    /// batch's: no plain one came between.
+    follows: bool,
+    tells: Tells,
+    /// Plain presents that came while this batch waited for its first frame.
+    early: u32,
+    /// Whether the present to come is a plain one.
+    plain: bool,
     /// Whether this batch passes through (no count, or no usable times).
     broken: bool,
     /// Batches reported while this one waits for its real frame, oldest
@@ -295,6 +327,7 @@ impl Default for Meter {
             estimate: None,
             gap: None,
             gaps: VecDeque::new(),
+            number: 0,
             start: 0,
             frame: None,
             counted: false,
@@ -302,6 +335,10 @@ impl Default for Meter {
             encoded: 0,
             lead_count: 0,
             seen: 0,
+            follows: false,
+            tells: Tells::Unknown,
+            early: 0,
+            plain: false,
             broken: true,
             queued: VecDeque::new(),
             ask: Ask::Nothing,
@@ -385,6 +422,11 @@ impl Meter {
         self.refresh
     }
 
+    /// The current batch's number, 0 for none.
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
     /// The current batch's generated frames: what the ring is sized for.
     pub fn generated(&self) -> u32 {
         self.generated
@@ -433,8 +475,9 @@ impl Meter {
     }
 
     /// Whether there is a batch: false without generation, and once a
-    /// present comes past the last batch's real frame with no batch after it
-    /// (the game stopped frame generation: a menu, a pause).
+    /// present comes past the last batch's real frame with no batch after
+    /// it, or in place of a batch that never came (the game stopped frame
+    /// generation: a menu, a pause).
     pub fn generating(&self) -> bool {
         self.generated >= 1 && self.seen <= self.encoded + 1
     }
@@ -483,14 +526,14 @@ impl Meter {
         }
     }
 
-    /// The batch named by `PRESENT_START` number `start` (0: none) was
-    /// reported at its first encode, at `ready`, with `generated` frames
+    /// Batch `number`, named by `PRESENT_START` number `start` (0: none),
+    /// was reported at its first encode, at `ready`, with `generated` frames
     /// before its real frame, as the generator makes them. It waits behind
     /// the batches reported before it and begins once the real frame of the
-    /// one before is presented, at once when it is. Its frame is looked up
-    /// from its start as it begins, or as the start comes, which can be
-    /// after the report.
-    pub fn batch(&mut self, start: u64, generated: u32, ready: f64) {
+    /// one before is presented, at once when it is, or once one of its own
+    /// is told. Its real frame is looked up from its start as it begins, or
+    /// as the start comes, which can be after the report.
+    pub fn batch(&mut self, number: u64, start: u64, generated: u32, ready: f64) {
         if self.queued.len() == MOST_QUEUED
             && let Some(oldest) = self.queued.pop_front()
         {
@@ -500,6 +543,7 @@ impl Meter {
         // current batch's real frame, with an older one still waiting, is
         // not next.
         self.queued.push_back(Reported {
+            number,
             start,
             generated,
             encoded: generated.min(1),
@@ -515,6 +559,7 @@ impl Meter {
     pub fn ended(&mut self) {
         self.queued.clear();
         let none = Reported {
+            number: 0,
             start: 0,
             generated: 0,
             encoded: 0,
@@ -560,6 +605,12 @@ impl Meter {
     /// Whether the current batch is drained.
     pub fn drained(&self) -> bool {
         self.ask == Ask::Drain
+    }
+
+    /// Whether generated frames of batch `number` are still to be presented.
+    pub fn to_come(&self, number: u64) -> bool {
+        self.queued.iter().any(|batch| batch.number == number)
+            || (number == self.number && self.waits() && self.seen < self.generated)
     }
 
     /// Whether the current batch is refilled.
@@ -629,55 +680,108 @@ impl Meter {
         }
     }
 
-    /// The present about to be counted shows `handed`, as the frame
-    /// generation's hand-overs say ([`super::handed`]): the batch's count
-    /// follows it. A game running late leaves generated frames out, so a
-    /// batch can bring fewer presents than its count; counted alone, every
-    /// present after such a batch would be taken for the frame before it.
+    /// The present of D3DMetal's about to come shows `handed`, as the frame
+    /// generation's hand-overs say ([`super::handed`]), or was told nothing.
     ///
-    /// A generated frame takes its own place, past the places of frames
-    /// that never came; one whose place this batch already had is the next
-    /// batch's first, its real frame not having been told. The real frame
-    /// ends its batch wherever the count stands. What is told of a batch
-    /// without a count, or of a place the batch does not have, changes
-    /// nothing: such a present is counted as always.
-    pub fn handed(&mut self, handed: Handed) -> Lost {
-        self.advance();
+    /// A frame told takes its own place in its own batch, whatever was
+    /// counted before it: batches before that one are over, and frames
+    /// skipped never came. One of a batch not known here takes none.
+    ///
+    /// One told nothing is a plain present while a batch waits for its first
+    /// frame, up to [`MOST_PLAIN`] of them. One more, and the batch is not
+    /// coming, as when frame generation was switched off right after it was
+    /// reported: it is over, and holds the game no longer. Unless frames are
+    /// not told at all: then those were the batch's, and all are counted.
+    /// After the batch's first frame, one told nothing is its real frame.
+    pub fn handed(&mut self, handed: Option<Handed>) -> Lost {
         let mut lost = Lost::default();
-        if !self.counted {
-            return lost;
-        }
+        self.plain = false;
         match handed {
-            Handed::Generated(index) => {
-                if index >= 1
-                    && index <= self.seen
-                    && let Some(next) = self.queued.pop_front()
-                {
-                    self.begin(next, true);
+            Some(Handed::Generated { batch, index }) => {
+                self.tells = Tells::Yes;
+                if self.go_to(batch, &mut lost) && index >= 1 && index <= self.own_generated() {
+                    lost.generated += (index - 1).saturating_sub(self.seen);
+                    self.seen = index - 1;
+                    self.encoded = self.encoded.max(index);
                 }
-                // D3DMetal's own frames: a refill's extra frame is Cuvee's.
-                let own = self.generated - u32::from(self.ask == Ask::Refill);
-                if index <= self.seen || index > own {
-                    return lost;
-                }
-                lost.generated = index - 1 - self.seen;
-                self.seen = index - 1;
-                self.encoded = self.encoded.max(index);
             }
-            Handed::Real => {
-                // Past its real frame already, with no batch after it.
-                if self.seen > self.encoded {
-                    return lost;
+            Some(Handed::Real { batch }) => {
+                self.tells = Tells::Yes;
+                if self.go_to(batch, &mut lost) {
+                    self.real_next(&mut lost);
                 }
-                if self.seen < self.generated {
-                    lost.extra = self.extra_lost();
-                    lost.drop = self.ask == Ask::Drain;
-                    lost.generated = self.generated - self.seen;
-                }
-                self.encoded = self.seen;
             }
+            None => self.untold(&mut lost),
         }
         lost
+    }
+
+    /// Goes on to batch `number`, one waiting or the current one, leaving
+    /// those before it. Whether it is there: a frame of another batch is a
+    /// plain present.
+    fn go_to(&mut self, number: u64, lost: &mut Lost) -> bool {
+        if number == self.number {
+            return true;
+        }
+        let Some(ahead) = self.queued.iter().position(|b| b.number == number) else {
+            self.plain = true;
+            return false;
+        };
+        for _ in 0..=ahead {
+            self.cut(lost);
+            if let Some(next) = self.queued.pop_front() {
+                self.begin(next, true);
+            }
+        }
+        true
+    }
+
+    /// No more frames come before this batch's real one, when that is still
+    /// to be presented: what of it never came is `lost`.
+    fn cut(&mut self, lost: &mut Lost) {
+        if !self.waits() || self.seen >= self.generated {
+            return;
+        }
+        lost.extras += u32::from(self.extra_lost());
+        lost.drops += u32::from(self.ask == Ask::Drain);
+        lost.generated += self.generated - self.seen;
+    }
+
+    /// The present to come shows this batch's real frame.
+    fn real_next(&mut self, lost: &mut Lost) {
+        self.cut(lost);
+        self.seen = self.seen.min(self.encoded);
+        self.encoded = self.seen;
+    }
+
+    /// The present to come was told nothing.
+    fn untold(&mut self, lost: &mut Lost) {
+        self.advance();
+        if self.tells == Tells::No || self.generated == 0 {
+            return;
+        }
+        if self.seen > 0 {
+            if self.tells == Tells::Yes && self.waits() {
+                self.real_next(lost);
+            }
+            return;
+        }
+        if self.early < MOST_PLAIN {
+            self.early += 1;
+            self.plain = true;
+        } else if self.tells == Tells::Yes {
+            self.tells = Tells::Unknown;
+            self.plain = true;
+            self.cut(lost);
+            // Past the place after its real frame.
+            self.seen = self.encoded + 2;
+        } else {
+            self.tells = Tells::No;
+            for _ in 0..self.early {
+                self.advance();
+                self.seen += 1;
+            }
+        }
     }
 
     /// Whether this batch's real frame is still to be presented.
@@ -701,6 +805,8 @@ impl Meter {
         // The counts the generator gave, without a refill's extra frame.
         let was = self.generated - u32::from(self.ask == Ask::Refill);
         let given = batch.generated - u32::from(batch.ask == Ask::Refill);
+        self.follows = self.counted && self.seen <= self.encoded + 1;
+        self.number = batch.number;
         self.start = batch.start;
         self.ask = batch.ask;
         self.ready = batch.ready;
@@ -708,8 +814,11 @@ impl Meter {
         self.frame = None;
         self.counted = counted;
         self.encoded = batch.encoded;
-        self.previous_named = self.current.is_some();
-        self.previous = self.current.or(self.estimate);
+        // The frame shown before this batch's, whose batch was the last or
+        // which had none; where it is not known, only the last batch's own.
+        let before = self.time_before(batch.start);
+        self.previous_named = before.is_some() || (self.follows && self.current.is_some());
+        self.previous = before.or(self.current.or(self.estimate).filter(|_| self.follows));
         self.current = None;
         self.estimate = self.previous.zip(self.gap).map(|(p, gap)| p + gap);
         // Paced from its first present when its time can be estimated;
@@ -721,6 +830,10 @@ impl Meter {
         if given != was {
             self.needs.clear();
             self.delay = 0.0;
+        }
+        // Nor does how early the frames of the old pace came, or came before
+        // a pause, tell which of the new ones are late.
+        if given != was || !self.follows {
             self.late.clear();
         }
         // The frames the old pace scheduled are still ahead, and this
@@ -730,8 +843,16 @@ impl Meter {
         self.lead_count = self.generated.max(batch.generated);
         self.generated = batch.generated;
         self.seen = 0;
+        self.early = 0;
         self.could = None;
         self.name();
+    }
+
+    /// The content time of the frame presented before `PRESENT_START` number
+    /// `start`, when both are known.
+    fn time_before(&self, start: u64) -> Option<f64> {
+        let before = self.starts.get(&start.checked_sub(1)?)?;
+        self.times.get(before).copied()
     }
 
     /// Names this batch's real frame once its start has come, with that
@@ -754,7 +875,11 @@ impl Meter {
             (true, Some(previous)) => current <= previous,
             _ => true,
         };
-        if let (false, true, Some(previous)) = (self.broken, self.previous_named, self.previous) {
+        // The time from a plain frame is no batch's.
+        if self.broken || !self.previous_named || !self.follows {
+            return;
+        }
+        if let Some(previous) = self.previous {
             let gap = current - previous;
             self.gap = Some(gap);
             if self.gaps.len() == GAPS {
@@ -810,6 +935,9 @@ impl Meter {
     /// bypasses the ring (it had no slot): it takes its place in the
     /// batch, and nothing is scheduled.
     pub fn pass(&mut self) -> Decision {
+        if std::mem::take(&mut self.plain) {
+            return self.beside(What::PassThrough);
+        }
         self.advance();
         self.seen += 1;
         let real = self.seen == self.encoded + 1;
@@ -824,6 +952,17 @@ impl Meter {
             index: self.seen,
             generated: self.generated,
             frame: self.frame.unwrap_or(0),
+        }
+    }
+
+    /// What becomes of a plain present: `what`, with no place in the batch.
+    fn beside(&self, what: What) -> Decision {
+        Decision {
+            what,
+            real: false,
+            index: 0,
+            generated: self.generated,
+            frame: 0,
         }
     }
 
@@ -874,6 +1013,10 @@ impl Meter {
     /// refresh of its own, after every frame scheduled before it.
     pub fn present(&mut self, now: f64) -> Decision {
         let asked = now - std::mem::take(&mut self.own_hold);
+        if std::mem::take(&mut self.plain) {
+            let what = self.behind_scheduled(now);
+            return self.beside(what);
+        }
         self.advance();
         self.seen += 1;
         let index = self.seen;

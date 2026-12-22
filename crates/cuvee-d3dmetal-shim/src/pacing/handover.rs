@@ -38,21 +38,22 @@ static STAGED: AtomicBool = AtomicBool::new(false);
 /// Batches begun, counted on D3DMetal's encode thread: the newest's number.
 static BATCH: AtomicU64 = AtomicU64::new(0);
 
-/// A batch begins, at its first interpolator encode.
-pub(super) fn begun() {
-    BATCH.fetch_add(1, Ordering::Relaxed);
+/// A batch begins, at its first interpolator encode: its number, which its
+/// frames are told by.
+pub(super) fn begun() -> u64 {
+    BATCH.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// The number of the newest batch begun, 0 before the first.
+pub(super) fn newest() -> u64 {
+    BATCH.load(Ordering::Relaxed)
 }
 
 /// The newest batch's generated frame `index` was encoded into `buffer`,
 /// to be made into the texture `output`.
 pub(super) fn made(buffer: *const AnyObject, output: *const AnyObject, index: u32) {
     let mut handovers = handovers().lock();
-    handovers.encoded(
-        buffer as usize,
-        output as usize,
-        BATCH.load(Ordering::Relaxed),
-        index,
-    );
+    handovers.encoded(buffer as usize, output as usize, newest(), index);
     let mut outputs = handovers.outputs();
     for known in &KNOWN {
         known.store(outputs.next().unwrap_or(0), Ordering::Relaxed);
@@ -99,6 +100,26 @@ pub(super) fn committed(buffers: &[*const AnyObject]) {
 /// over, and how many hand-overs before it no present here took.
 pub(super) fn take() -> (Option<Handed>, usize) {
     handovers().lock().take()
+}
+
+/// Hands frame `index`, None for the real one, of the batch `older` before
+/// the newest over, as its encode, the copy out of its output and their
+/// commit do. Buffers and textures are only named, so none need be there.
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "for tests/pacing.rs, which builds pacing on its own; the library's tests do not call it"
+)]
+pub(super) fn hand(older: u64, index: Option<u32>) {
+    const BUFFER: usize = 1;
+    const OUTPUT: usize = 2;
+    const SCREEN: usize = 3;
+    let mut handovers = handovers().lock();
+    if let Some(index) = index {
+        handovers.encoded(BUFFER, OUTPUT, newest() - older, index);
+    }
+    handovers.copied(BUFFER, OUTPUT, SCREEN);
+    handovers.committed([BUFFER]);
 }
 
 /// Frame generation stopped.

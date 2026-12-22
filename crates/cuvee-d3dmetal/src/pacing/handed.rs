@@ -13,10 +13,19 @@
 //! as the picture jumping, or stepping back.
 //!
 //! So the presenter is told. An interpolator encode leaves its frame
-//! waiting in its output. A copy out of an output hands a frame over: the
-//! frame waiting there when it is of the newest batch encoded, else the
-//! real frame (the texture holds one again, and what waited there was
-//! never handed over).
+//! waiting in its output. A copy out of an output hands a frame over, and
+//! frames are handed over in the order they are shown: a batch's generated
+//! frames, its real frame, the next batch's. So it is the frame waiting
+//! there when that one comes after the last handed over, else the real
+//! frame (the texture holds one again, and what waited there was never
+//! handed over).
+//!
+//! Each is told with its batch's number, counted as the batches begin. A
+//! batch can be reported with frames of the game still to be presented
+//! from before it, plain ones when frame generation was just switched on,
+//! and the next batch before the last frames of this one. Told without a
+//! number, one such frame counted in the wrong place left every frame
+//! after it a batch out for as long as frame generation ran.
 //!
 //! D3DMetal encodes on several threads at once, each into a command buffer
 //! of its own, so the order the encodes and copies are seen in is not the
@@ -56,13 +65,18 @@ pub const MOST_STAGED: usize = 64;
 /// presenter; the oldest go.
 pub const MOST_READY: usize = 8;
 
+/// The real frame's place among a batch's frames: after every generated one.
+const REAL: u32 = u32::MAX;
+/// Before the first batch, which is number 1: no frame of it is to come.
+const NONE_YET: (u64, u32) = (0, REAL);
+
 /// What one of D3DMetal's presents shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handed {
-    /// The generated frame of this index in its batch, from 1.
-    Generated(u32),
-    /// The batch's real frame.
-    Real,
+    /// The generated frame `index` (from 1) of batch `batch`.
+    Generated { batch: u64, index: u32 },
+    /// The real frame of batch `batch`.
+    Real { batch: u64 },
 }
 
 /// What a command buffer holds, in the order it was encoded.
@@ -81,7 +95,7 @@ enum Event {
 /// The frames handed over, from the encodes and copies as they are seen
 /// and their buffers as they are committed. Textures and buffers are named
 /// by their addresses and never reached.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Handovers {
     /// The textures last encoded into, oldest first.
     outputs: VecDeque<usize>,
@@ -90,20 +104,36 @@ pub struct Handovers {
     waiting: Vec<(usize, u64, u32)>,
     /// What the buffers not committed yet hold, in the order seen.
     staged: VecDeque<(usize, Event)>,
-    /// The newest batch with an encode committed.
+    /// The last frame handed over: its batch and its index, [`REAL`] for the
+    /// real one.
+    last: (u64, u32),
+    /// The newest batch any frame was made of.
     newest: u64,
     /// The frames handed over since the last present, oldest first.
     ready: VecDeque<Handed>,
 }
 
+impl Default for Handovers {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Handovers {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            outputs: VecDeque::new(),
+            waiting: Vec::new(),
+            staged: VecDeque::new(),
+            last: NONE_YET,
+            newest: NONE_YET.0,
+            ready: VecDeque::new(),
+        }
     }
 
     /// The generated frame `index` (from 1) of batch `batch` was encoded
     /// into `buffer`, to be made into the texture `output`. Batches are
-    /// numbered in the order they begin.
+    /// numbered in the order they begin, from 1.
     pub fn encoded(&mut self, buffer: usize, output: usize, batch: u64, index: u32) {
         self.outputs.retain(|known| *known != output);
         if self.outputs.len() == OUTPUTS
@@ -199,11 +229,26 @@ impl Handovers {
             }
             Event::Copied { source, .. } => {
                 let waits = self.waiting.iter().position(|(at, ..)| *at == source);
-                // A frame of an older batch left waiting was never handed
-                // over: the texture holds the real frame now.
-                let handed = match waits.map(|at| self.waiting.swap_remove(at)) {
-                    Some((_, batch, index)) if batch == self.newest => Handed::Generated(index),
-                    _ => Handed::Real,
+                let waited = waits.map(|at| self.waiting.swap_remove(at));
+                // One left waiting from before the last handed over never
+                // was: the texture holds a real frame now. It is of the batch
+                // whose frames are being handed over, or of the next once
+                // that one's was; with no such batch made, it is the game's
+                // own, of none.
+                let handed = match waited.filter(|&(_, batch, index)| (batch, index) > self.last) {
+                    Some((_, batch, index)) => {
+                        self.last = (batch, index);
+                        Handed::Generated { batch, index }
+                    }
+                    None => {
+                        let (batch, index) = self.last;
+                        let batch = if index == REAL { batch + 1 } else { batch };
+                        if batch > self.newest {
+                            return;
+                        }
+                        self.last = (batch, REAL);
+                        Handed::Real { batch }
+                    }
                 };
                 if self.ready.len() == MOST_READY {
                     self.ready.pop_front();
@@ -225,10 +270,12 @@ impl Handovers {
     }
 
     /// Frame generation stopped: nothing waits to be handed over or
-    /// presented. The outputs are remembered for when it starts again.
+    /// presented, and no more frames come of the batches made. The outputs
+    /// are remembered for when it starts again.
     pub fn ended(&mut self) {
         self.waiting.clear();
         self.staged.clear();
         self.ready.clear();
+        self.last = (self.newest, REAL);
     }
 }

@@ -20,7 +20,8 @@
 //! for it ([`asked`]), the generator copies the extra phase into it with
 //! the batch's last index, D3DMetal's queue signals it with the next
 //! drawable it signals, and it is presented right after D3DMetal's last
-//! generated frame, as that frame's own present would be.
+//! generated frame of that batch, as that frame's own present would be. When
+//! the batch ends without that, the extra frame is let go ([`left_extra`]).
 //!
 //! The batches, what the drain asks of them and the extra frame are the
 //! layer's D3DMetal last took a drawable of
@@ -52,7 +53,7 @@ use cuvee_d3dmetal::pacing::decide::{Mode, PACING_ENV, Said};
 use cuvee_d3dmetal::pacing::drain::{Ask, DRAIN_ENV, Depth, SPACING_ENV, Spacing};
 use cuvee_d3dmetal::pacing::handoff::{Batch, Handoff};
 use cuvee_d3dmetal::pacing::layers::{Drawn, Turn};
-use cuvee_d3dmetal::pacing::meter::{self, Decision};
+use cuvee_d3dmetal::pacing::meter::{self, Decision, Lost};
 use cuvee_d3dmetal::pacing::presenter::{self, RING_WAKE_EARLY, SHORT_SLEEP, Wake};
 use cuvee_d3dmetal::pacing::reflex::{Numbers, Seen};
 use cuvee_d3dmetal::pacing::ring::{Need, Refused, Ring, Use, Why};
@@ -115,10 +116,11 @@ fn ask(signal: Option<Ask>) {
     }
 }
 
-/// A refilled batch's extra frame: its ring slot, the residency the
-/// generator's copy into it needs on D3DMetal's command buffer, and how
-/// far it has come.
+/// A refilled batch's extra frame: its batch, by its number, its ring slot,
+/// the residency the generator's copy into it needs on D3DMetal's command
+/// buffer, and how far it has come.
 struct Extra {
+    batch: u64,
     drawable: Option<Retained<Drawable>>,
     residency: Retained<ProtocolObject<dyn MTLResidencySet>>,
     copied: bool,
@@ -399,10 +401,11 @@ impl State {
             };
             match batch {
                 Batch::Begins {
+                    number,
                     start,
                     generated,
                     ready,
-                } => layer.pacer.batch(start, generated, ready),
+                } => layer.pacer.batch(number, start, generated, ready),
                 Batch::Encoded => layer.pacer.encoded(),
                 Batch::Drained => {
                     let _ = layer.pacer.asked(Ask::Drain);
@@ -438,15 +441,16 @@ pub(crate) fn batch(seen: Seen, generated: u32) {
         return;
     }
     let ready = clock::now();
+    let number = handover::begun();
     let start = numbers().lock().next(seen).unwrap_or(0);
     let frame = reflex::frame_of(start).unwrap_or(0);
-    events::batch(ready, frame, generated, start, seen);
+    events::batch(ready, number, frame, generated, start, seen);
     BATCHES.push(Batch::Begins {
+        number,
         start,
         generated,
         ready,
     });
-    handover::begun();
 }
 
 /// A generated frame of the newest batch, its `index` from 1, was encoded
@@ -616,6 +620,7 @@ fn keep_extra_of(paced: impl Fn(&Layer) -> bool) -> bool {
     drop(state);
     let old = EXTRA.lock().ok().and_then(|mut extra| {
         extra.replace(Extra {
+            batch: handover::newest(),
             drawable: Some(drawable),
             residency,
             copied: false,
@@ -627,13 +632,24 @@ fn keep_extra_of(paced: impl Fn(&Layer) -> bool) -> bool {
     true
 }
 
-/// Lets the kept extra frame go, unshown.
+/// Lets the extra frame kept for the batch being encoded go, unshown.
 fn drop_extra() {
-    let drawable = EXTRA
+    // Dropped outside the lock: an unpresented frame frees its slot.
+    let extra = EXTRA
         .lock()
         .ok()
-        .and_then(|mut extra| extra.as_mut().and_then(|e| e.drawable.take()));
-    drop(drawable);
+        .and_then(|mut extra| extra.as_mut()?.drawable.take());
+    drop(extra);
+}
+
+/// The kept extra frame, when its batch is over by `meter`, the one of the
+/// layer drawn on: it was not shown and will not be. To be dropped with no
+/// lock held, which frees its slot. One being copied into right now is left
+/// for the next present.
+fn left_extra(meter: &meter::Meter) -> Option<Retained<Drawable>> {
+    let mut extra = EXTRA.try_lock().ok()?;
+    let over = extra.as_mut().filter(|e| !meter.to_come(e.batch))?;
+    over.drawable.take()
 }
 
 /// Runs `copy` with the kept extra frame's texture and residency set, on
@@ -687,11 +703,12 @@ fn signal_extra(queue: &objc2::runtime::AnyObject) {
     extra.signaled = true;
 }
 
-/// The extra frame to present after D3DMetal's last generated frame of a
-/// refilled batch, once copied.
-fn take_extra() -> Option<Retained<Drawable>> {
+/// The extra frame to present after D3DMetal's last generated frame of
+/// batch `batch`, a refilled one, once copied.
+fn take_extra(batch: u64) -> Option<Retained<Drawable>> {
     let mut extra = EXTRA.lock().ok()?;
-    extra.as_mut().filter(|e| e.copied)?.drawable.take()
+    let extra = extra.as_mut().filter(|e| e.copied && e.batch == batch)?;
+    extra.drawable.take()
 }
 
 /// The frame generator encoded into `buffer`, one of D3DMetal's Metal 4
@@ -1068,9 +1085,8 @@ static PASSED: Tally = Tally::new();
 /// (0 without vsync): its fate and the pacer's decision, or None when the
 /// ring no longer holds it (a second present, or a ring rebuilt since).
 /// The fate is followed by a refilled batch's extra frame, when this was
-/// the batch's last frame of D3DMetal's and the extra frame is this
-/// layer's. One that is not there, or is another layer's, will not come:
-/// the pacer is told, so the batch does not wait for it.
+/// the batch's last frame of D3DMetal's. One that is not there will not
+/// come: the pacer is told, so the batch does not wait for it.
 fn presented(
     frame: &Frame,
     now: f64,
@@ -1087,18 +1103,15 @@ fn presented(
     l.pacer.set_interval(interval);
     // What the frame generation handed over for this present: only
     // D3DMetal's own presents on the layer it generates for have one.
-    let (shows, passed) = if drawn && by == By::D3DMetal {
-        handover::take()
+    let (lost, passed) = if drawn && by == By::D3DMetal {
+        let (shows, passed) = handover::take();
+        if let Some(shows) = shows {
+            events::told(now, shows);
+        }
+        (l.pacer.handed(shows), passed)
     } else {
-        (None, 0)
+        (Lost::default(), 0)
     };
-    let lost = shows.map(|shows| {
-        events::told(now, shows);
-        l.pacer.handed(shows)
-    });
-    let lost = lost.unwrap_or_default();
-    // Its extra frame is not shown: the slot kept for it is let go.
-    let unshown = if lost.extra { take_extra() } else { None };
     let (fate, decision) = l.pacer.present(now);
     if let (Fate::CopyAt { slot, .. }, Some((placed, content))) = (fate, l.pacer.placed_last())
         && placed.to_bits() == slot.to_bits()
@@ -1110,15 +1123,16 @@ fn presented(
     // Taken under the state lock, so no present of this layer's comes
     // between the batch's last generated frame and what became of its
     // extra frame.
-    let (extra, stray) = match extra_next.then(take_extra) {
-        None => (None, None),
-        Some(Some(extra)) if extra.ivars().key == frame.key => (Some(extra), None),
-        Some(other) => {
-            l.pacer.extra_lost();
-            (None, Some(other))
-        }
-    };
+    let extra = extra_next
+        .then(|| take_extra(l.pacer.meter().number()))
+        .flatten();
+    let absent = extra_next && extra.is_none();
+    if absent {
+        l.pacer.extra_lost();
+    }
+    let mut unshown = None;
     if drawn {
+        unshown = left_extra(l.pacer.meter());
         ask(l.pacer.drain_signal());
     }
     if decision.real
@@ -1147,17 +1161,10 @@ fn presented(
     }
     // Dropped outside the lock: an unpresented frame frees its slot.
     drop(unshown);
-    if let Some(stray) = stray {
+    if absent {
         log::say(format_args!(
-            "pacing: a refill's extra frame was {} to present; its batch is shown without it, and the next is asked",
-            if stray.is_some() {
-                "another layer's"
-            } else {
-                "not there"
-            }
+            "pacing: a refill's extra frame was not there to present; its batch is shown without it, and the next is asked"
         ));
-        // Dropped outside the lock: an unpresented frame frees its slot.
-        drop(stray);
     }
     Some((fate, decision, extra))
 }
@@ -1319,6 +1326,12 @@ pub(crate) mod testing {
     /// hand-overs before it had no present.
     pub(crate) fn handed() -> (Option<cuvee_d3dmetal::pacing::handed::Handed>, usize) {
         super::handover::take()
+    }
+
+    /// Hands frame `index`, None for the real one, of the batch `older`
+    /// before the newest over for the next present.
+    pub(crate) fn hand(older: u64, index: Option<u32>) {
+        super::handover::hand(older, index);
     }
 
     /// Whether a buffer the generator encoded into awaits its commit.

@@ -10,12 +10,27 @@ fn report(p: &mut Pacer, frame: u64, generated: Option<u32>) {
     // Start number `frame` presented frame `frame`: the batch names it.
     p.start(frame, frame);
     match generated {
-        Some(generated) => p.batch(frame, generated, READY),
+        Some(generated) => p.batch(frame, frame, generated, READY),
         None => p.ended(),
     }
     for _ in 1..generated.unwrap_or(0) {
         p.encoded();
     }
+}
+
+/// What a present that shows the generated frame `index` of `batch` is told.
+fn generated(batch: u64, index: u32) -> Option<Handed> {
+    Some(Handed::Generated { batch, index })
+}
+
+/// What the presents of a 4x batch shown as it was made are told.
+fn whole(batch: u64) -> [Option<Handed>; 4] {
+    [
+        generated(batch, 1),
+        generated(batch, 2),
+        generated(batch, 3),
+        Some(Handed::Real { batch }),
+    ]
 }
 
 const REFRESH: f64 = 0.01;
@@ -1276,7 +1291,7 @@ fn unnamed_pacer() -> Pacer {
     report(&mut p, 1, Some(0));
     p.present(1.0);
     p.content(2, 1.02);
-    p.batch(2, 3, READY);
+    p.batch(2, 2, 3, READY);
     for _ in 1..3 {
         p.encoded();
     }
@@ -1294,7 +1309,7 @@ fn no_present_waits_for_its_batchs_name() {
 /// sends it: the slots of its four presents, None for one passed through.
 fn named_after_its_first(p: &mut Pacer, frame: u64, t: f64) -> Vec<Option<f64>> {
     p.content(frame, t);
-    p.batch(frame, 3, READY);
+    p.batch(frame, frame, 3, READY);
     for _ in 1..3 {
         p.encoded();
     }
@@ -2476,14 +2491,14 @@ fn a_refilled_batch_told_its_real_frame_before_its_last_generated_one_is_owed_it
     report(&mut p, 4, Some(3));
     assert!(p.asked(Ask::Refill));
     p.encoded();
-    for index in 1..=2 {
-        assert_eq!(p.handed(Handed::Generated(index)), Lost::default());
+    for shows in &whole(4)[..2] {
+        assert_eq!(p.handed(*shows), Lost::default());
         assert!(!p.present(t + GAME_WORK).1.real);
     }
     assert_eq!(p.drain().refills(), 1);
     // The game left the third generated frame out.
-    let lost = p.handed(Handed::Real);
-    assert!(lost.extra && lost.generated == 1 && !lost.drop, "{lost:?}");
+    let lost = p.handed(whole(4)[3]);
+    assert_eq!((lost.extras, lost.generated, lost.drops), (1, 1, 0));
     assert!(!p.meter().refilled());
     assert_eq!(p.drain().refills(), 0, "the refill did not happen");
     assert!(p.present(t + GAME_WORK).1.real);
@@ -2500,13 +2515,13 @@ fn a_drained_batch_whose_frame_to_drop_never_came_still_ends_the_drains_round() 
     p.content(4, t);
     report(&mut p, 4, Some(3));
     assert!(p.asked(Ask::Drain));
-    for index in 1..=2 {
-        p.handed(Handed::Generated(index));
+    for shows in &whole(4)[..2] {
+        p.handed(*shows);
         p.present(t + GAME_WORK);
     }
     // The game left out the frame to drop: the real frame comes next.
-    let lost = p.handed(Handed::Real);
-    assert!(lost.drop && lost.generated == 1 && !lost.extra, "{lost:?}");
+    let lost = p.handed(whole(4)[3]);
+    assert_eq!((lost.extras, lost.generated, lost.drops), (0, 1, 1));
     let (fate, real) = p.present(t + GAME_WORK);
     assert!(real.real);
     let Fate::CopyAt { slot, .. } = fate else {
@@ -2522,16 +2537,11 @@ fn a_refilled_batch_whose_end_is_never_told_leaves_a_later_one_to_be_refilled() 
     let (mut p, t) = pacing_4x(Depth::Spare);
     reached(&mut p, t, floor);
     assert_eq!(p.drain_signal(), Some(Ask::Refill));
-    let whole = [
-        Handed::Generated(1),
-        Handed::Generated(2),
-        Handed::Generated(3),
-        Handed::Real,
-    ];
     for n in 4..=9u32 {
         let t = t + f64::from(n - 3) / 36.0;
         p.content(n.into(), t);
         report(&mut p, n.into(), Some(3));
+        let whole = whole(n.into());
         let mut told = &whole[..];
         if n == 4 {
             assert!(p.asked(Ask::Refill));
@@ -2562,12 +2572,7 @@ fn a_batch_told_in_full_changes_nothing_of_the_drain() {
         p.content(4, t);
         report(p, 4, Some(3));
     }
-    for shows in [
-        Handed::Generated(1),
-        Handed::Generated(2),
-        Handed::Generated(3),
-        Handed::Real,
-    ] {
+    for shows in whole(4) {
         assert_eq!(p.handed(shows), Lost::default());
         assert_eq!(p.present(t + GAME_WORK), counted.present(t + GAME_WORK));
     }
@@ -2592,11 +2597,11 @@ fn a_drained_batch_whose_first_frame_never_came_keeps_its_own_empty_slot_apart()
     // are empty: the drain's own, and the one of the frame that never came,
     // which drains the queue as a drop would and is one drain fewer to owe.
     // Taken together they would count for two.
-    assert_eq!(p.handed(Handed::Generated(2)).generated, 1);
+    assert_eq!(p.handed(generated(4, 2)).generated, 1);
     p.present(t + GAME_WORK);
-    p.handed(Handed::Generated(3));
+    p.handed(generated(4, 3));
     assert_eq!(p.present(t + GAME_WORK).0, Fate::Drop);
-    p.handed(Handed::Real);
+    p.handed(whole(4)[3]);
     assert!(p.present(t + GAME_WORK).1.real);
     assert_eq!(p.drain().round_state(), (Ask::Drain, 1, 0));
 }
@@ -2615,8 +2620,8 @@ fn a_drained_batch_whose_first_frame_never_came_has_its_empty_slot_judged() {
         p.content(n, t);
         report(&mut p, n, Some(3));
         assert!(p.asked(Ask::Drain));
-        for shows in [Handed::Generated(2), Handed::Generated(3), Handed::Real] {
-            p.handed(shows);
+        for shows in &whole(n)[1..] {
+            p.handed(*shows);
             p.present(t + GAME_WORK);
         }
         // The real frame, past the empty slot, as late as the one before
@@ -2625,6 +2630,195 @@ fn a_drained_batch_whose_first_frame_never_came_has_its_empty_slot_judged() {
         p.reached(before, before + f64::from(FLOOR + 1) * HZ144);
     }
     assert_eq!(p.drain().rises(), 1);
+}
+
+/// A drained batch that ended without its real frame has no slot known to be
+/// empty: the next batch's real frame, as late as the one before the drained
+/// batch, says nothing of the floor.
+#[test]
+fn a_drained_batch_that_lost_its_real_frame_has_no_empty_slot_judged() {
+    use crate::pacing::drain::{FLOOR, MISSES};
+    let (mut p, mut t) = pacing_4x(Depth::Full);
+    let mut before = p.placed_last().expect("batch 3's real frame").0;
+    for drained in (4..).step_by(2).take(MISSES as usize) {
+        reached(&mut p, before, FLOOR + 1);
+        assert_eq!(p.drain_signal(), Some(Ask::Drain), "batch {drained}");
+        for n in [drained, drained + 1] {
+            t += 1.0 / 36.0;
+            p.shown(t, true);
+            p.content(n, t);
+            report(&mut p, n, Some(3));
+            let mut told = &whole(n)[..];
+            if n == drained {
+                assert!(p.asked(Ask::Drain));
+                told = &told[..3];
+            }
+            for shows in told {
+                p.handed(*shows);
+                p.present(t + GAME_WORK);
+            }
+        }
+        before = p.placed_last().expect("the next batch's real frame").0;
+        p.reached(before, before + f64::from(FLOOR + 1) * HZ144);
+    }
+    assert_eq!(p.drain().rises(), 0);
+}
+
+/// Refilled batches that are over with none of their frames presented are
+/// each owed their refill again.
+#[test]
+fn refilled_batches_that_never_came_are_owed_their_refills() {
+    let (mut p, t) = pacing_4x(Depth::Spare);
+    reached(&mut p, t, crate::pacing::drain::FLOOR);
+    assert_eq!(p.drain_signal(), Some(Ask::Refill));
+    for n in 4..=6u32 {
+        p.content(n.into(), t + f64::from(n - 3) / 36.0);
+        report(&mut p, n.into(), Some(3));
+        assert!(n == 6 || p.asked(Ask::Refill), "batch {n}");
+    }
+    assert_eq!(p.drain().round_state(), (Ask::Refill, 0, 2));
+    assert_eq!(p.handed(generated(6, 1)).extras, 2);
+    assert_eq!(p.drain().round_state(), (Ask::Refill, 2, 0));
+}
+
+/// Two batches of a round of three drains are over with none of their frames
+/// presented: neither's drop is waited for.
+#[test]
+fn drained_batches_that_never_came_have_had_their_drops() {
+    let (mut p, t) = pacing_4x(Depth::Full);
+    reached(&mut p, t, crate::pacing::drain::FLOOR + 3);
+    for n in 4..=6u32 {
+        p.content(n.into(), t + f64::from(n - 3) / 36.0);
+        report(&mut p, n.into(), Some(3));
+        if n < 6 {
+            assert_eq!(p.drain_signal(), Some(Ask::Drain), "batch {n}");
+            assert!(p.asked(Ask::Drain));
+        }
+    }
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 1, 2));
+    assert_eq!(p.handed(generated(6, 1)).drops, 2);
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 1, 0));
+}
+
+/// The plain frames on their way when a batch is reported come before it on
+/// screen: a drained batch's empty slot is read from the last of them.
+#[test]
+fn a_plain_frame_is_none_of_a_drained_batchs() {
+    let (mut p, t) = pacing_4x(Depth::Full);
+    reached(&mut p, t, crate::pacing::drain::FLOOR + 1);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    let t = t + 1.0 / 36.0;
+    p.content(4, t);
+    report(&mut p, 4, Some(3));
+    assert!(p.asked(Ask::Drain));
+    assert_eq!(p.handed(None), Lost::default());
+    let (last, _) = p.placed_last().expect("batch 3's real frame");
+    let (fate, plain) = p.present(last - HZ144);
+    assert_eq!((plain.index, plain.real), (0, false));
+    let Fate::CopyAt { slot, .. } = fate else {
+        panic!("behind the frames scheduled before it: {fate:?}");
+    };
+    assert_eq!(p.drained_from, None);
+    p.handed(generated(4, 1));
+    p.present(t + GAME_WORK);
+    assert_eq!(p.drained_from, Some((4, slot)));
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 0, 1));
+}
+
+/// A drained batch that ends without its real frame leaves its first slot to
+/// none after it.
+#[test]
+fn a_drained_batchs_empty_slot_is_read_from_the_frame_before_that_batch() {
+    let (mut p, t) = pacing_4x(Depth::Full);
+    reached(&mut p, t, crate::pacing::drain::FLOOR + 3);
+    let mut before = 0.0;
+    for (n, told) in [(4u64, 0..3), (5, 1..3)] {
+        let t = t + (n - 3) as f64 / 36.0;
+        p.shown(t, true);
+        p.content(n, t);
+        assert_eq!(p.drain_signal(), Some(Ask::Drain));
+        report(&mut p, n, Some(3));
+        assert!(p.asked(Ask::Drain));
+        before = p.placed_last().expect("the frame before").1;
+        for shows in &whole(n)[told] {
+            p.handed(*shows);
+            p.present(t + GAME_WORK);
+        }
+        assert_eq!(p.drained_from, Some((n, before)));
+    }
+    p.handed(whole(5)[3]);
+    p.present(t + 2.0 / 36.0 + GAME_WORK);
+    assert_eq!(p.drained_from, None);
+    assert!(before > 0.0);
+}
+
+/// Batch 4 of [`pacing_4x`] told in full, with a round of drains asked for
+/// after it.
+fn told_with_a_round_begun() -> (Pacer, f64) {
+    let (mut p, t) = pacing_4x(Depth::Full);
+    let t = t + 1.0 / 36.0;
+    p.content(4, t);
+    report(&mut p, 4, Some(3));
+    for shows in whole(4) {
+        p.handed(shows);
+        p.present(t + GAME_WORK);
+    }
+    let (slot, _) = p.placed_last().expect("its real frame");
+    reached(&mut p, slot, crate::pacing::drain::FLOOR + 3);
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 3, 0));
+    (p, t)
+}
+
+/// A game can stop frame generation without letting its feature go, as in a
+/// menu: what the drain read and asked for is of no use to the frames that
+/// come once it is back.
+#[test]
+fn frame_generation_that_stops_without_a_word_starts_the_drain_over() {
+    // The next present is a plain one, or a batch reported before the switch
+    // never comes.
+    for reported in [false, true] {
+        let (mut p, t) = told_with_a_round_begun();
+        let mut plain = 1;
+        if reported {
+            p.content(5, t + 1.0 / 36.0);
+            report(&mut p, 5, Some(3));
+            plain += crate::pacing::meter::MOST_PLAIN;
+        }
+        for k in 1..=plain {
+            assert_eq!(p.drain().round_state(), (Ask::Drain, 3, 0), "{k}");
+            p.handed(None);
+            p.present(t + 0.03 + 0.007 * f64::from(k));
+        }
+        assert_eq!(
+            p.drain().round_state(),
+            Pacer::default().drain().round_state()
+        );
+        assert_eq!(p.drain_signal(), Some(Ask::Nothing), "the ask is stale");
+        assert_eq!(p.drain_signal(), None);
+    }
+}
+
+#[test]
+fn a_plain_frame_shown_past_the_ring_stops_frame_generation_as_well() {
+    let (mut p, _) = told_with_a_round_begun();
+    p.skip();
+    assert_eq!(p.drain_signal(), Some(Ask::Nothing));
+}
+
+/// The drain starts over once, not at every plain frame: what it reads of
+/// the next batches is kept.
+#[test]
+fn the_drain_starts_over_once_when_frame_generation_stops() {
+    let (mut p, t) = told_with_a_round_begun();
+    for k in 1..=2 {
+        p.handed(None);
+        p.present(t + 0.03 + 0.007 * f64::from(k));
+        if k == 1 {
+            reached(&mut p, t, crate::pacing::drain::FLOOR + 3);
+        }
+    }
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 3, 0));
 }
 
 #[test]

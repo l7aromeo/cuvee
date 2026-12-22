@@ -317,7 +317,8 @@ fn streamline_named(
                     // marker naming this one comes a little after.
                     pending = Some((done.0, game));
                     tell(&mut p, &mut markers, game);
-                    p.batch(done.0 + 1, generated, game);
+                    let number = done.0 + 1;
+                    p.batch(number, number, generated, game);
                     for _ in 1..generated {
                         p.encoded();
                     }
@@ -397,10 +398,17 @@ fn streamline_named(
             p.held(asked, presenter);
         }
         deliver(&mut p, &mut waiting, &mut ask, presenter);
-        match place.shows {
-            Shows::Generated(k) => drop(p.handed(Handed::Generated(k))),
-            Shows::Real => drop(p.handed(Handed::Real)),
-            Shows::Extra => {}
+        let number = place.of + 1;
+        let handed = match place.shows {
+            Shows::Generated(index) => Some(Handed::Generated {
+                batch: number,
+                index,
+            }),
+            Shows::Real => Some(Handed::Real { batch: number }),
+            Shows::Extra => None,
+        };
+        if own {
+            p.handed(handed);
         }
         let (fate, decision) = p.present(presenter);
         ask = p.drain_signal().unwrap_or(ask);

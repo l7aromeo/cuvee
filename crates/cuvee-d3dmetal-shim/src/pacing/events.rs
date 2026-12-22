@@ -8,17 +8,21 @@
 //! - `H <t> <held>`: a ring drawable handed out at `t`, the game held
 //!   `held` seconds for its slot;
 //! - `D <t> <ring drawable> r`: D3DMetal presented a ring drawable;
-//! - `G <t> <frame> <generated> <start> <seen> <own>`: real frame
+//! - `V <t> G <index> <batch>` or `V <t> R <batch>`: the present at `t`
+//!   shows the generated frame `index` of batch `batch`, or that batch's
+//!   real frame, as the frame generation handed it over; a present without
+//!   one was told nothing;
+//! - `G <t> <frame> <generated> <start> <seen> <own> <batch>`: real frame
 //!   `frame`'s batch began, with `generated` frames before it (frame 0: not
 //!   known yet), named by `PRESENT_START` number `start`; its evaluation
 //!   saw number `seen`, and frame generation said it was for number `own`
-//!   (0: it did not say);
+//!   (0: it did not say). Batches are numbered in the order they begin;
 //! - `R <ring drawable> <P|A|X> <at> <index> <generated> <frame>`: copied
 //!   at once (P), scheduled to be copied at `at` (A), or not shown, a
 //!   drained batch's dropped frame (X), as the frame `index`
 //!   of real frame `frame`'s batch of `generated` and its real frame
-//!   (frame 0: the batch's start had not come; an A is placed by its
-//!   estimated content time);
+//!   (index 0: a plain frame, of no batch; frame 0: the batch's start had
+//!   not come, and an A is placed by its estimated content time);
 //! - `C <t> <ring drawable> <real drawable> <slot>`: copied into a real
 //!   drawable of Core Animation's, whose present and shown time follow;
 //! - `N <t> <waited>`: Core Animation's `nextDrawable` for a copy-out
@@ -140,13 +144,14 @@ pub(super) fn completed(ring: *const c_void, start: f64, end: f64, t: f64) {
     }
 }
 
-/// Real frame `frame`'s batch began at `t` (frame 0: not known yet),
-/// named by `PRESENT_START` number `start`; its evaluation saw `seen`.
-pub(super) fn batch(t: f64, frame: u64, generated: u32, start: u64, seen: Seen) {
+/// Real frame `frame`'s batch, number `number`, began at `t` (frame 0: not
+/// known yet), named by `PRESENT_START` number `start`; its evaluation saw
+/// `seen`.
+pub(super) fn batch(t: f64, number: u64, frame: u64, generated: u32, start: u64, seen: Seen) {
     if on() {
         let (last, own) = (seen.last.unwrap_or(0), seen.own.unwrap_or(0));
         write(format_args!(
-            "G {t:.7} {frame} {generated} {start} {last} {own}"
+            "G {t:.7} {frame} {generated} {start} {last} {own} {number}"
         ));
     }
 }
@@ -174,12 +179,14 @@ pub(super) fn present(t: f64, ring: *const c_void) {
 }
 
 /// The present at `t` shows `shows`, as the frame generation handed it
-/// over: `V t G index` for a generated frame, `V t R` for the real one.
+/// over.
 pub(super) fn told(t: f64, shows: Handed) {
     if on() {
         match shows {
-            Handed::Generated(index) => write(format_args!("V {t:.7} G {index}")),
-            Handed::Real => write(format_args!("V {t:.7} R")),
+            Handed::Generated { batch, index } => {
+                write(format_args!("V {t:.7} G {index} {batch}"));
+            }
+            Handed::Real { batch } => write(format_args!("V {t:.7} R {batch}")),
         }
     }
 }
