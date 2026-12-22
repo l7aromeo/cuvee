@@ -101,7 +101,7 @@ use cuvee_d3dmetal::pacing::decide::PACING_ENV;
 use cuvee_d3dmetal::pacing::drain::{Ask, STEADY};
 use cuvee_d3dmetal::pacing::reflex::{SET_ASYNC_FRAME_MARKER, SET_LATENCY_MARKER, Seen};
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::{AnyObject, Imp, ProtocolObject, Sel};
 use objc2::{msg_send, sel};
 use objc2_core_foundation::CGSize;
 use objc2_metal::{
@@ -921,6 +921,169 @@ fn copies_completed(events: &std::path::Path, count: usize, most: f64) -> usize 
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+}
+
+/// Replaces the method `selector` of `object`'s class with `ours`, of the
+/// method's own type, for the rest of the test; what it replaced comes back.
+fn replace(object: &AnyObject, selector: Sel, ours: Imp) -> Imp {
+    let Some(method) = object.class().instance_method(selector) else {
+        panic!("{} has no {selector}", class(object));
+    };
+    // SAFETY: the callers give a function that takes and returns what the
+    // method does.
+    unsafe { method.set_implementation(ours) }
+}
+
+/// Has the next command buffer pacing asks for end as one that fails on the
+/// GPU does: the signal encoded into it never comes, and its status says it
+/// failed. Metal has no call that makes the GPU fail, and memory let go
+/// before the commit is not refused every time.
+fn fail_next_copy(device: &ProtocolObject<dyn MTLDevice>) {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use objc2_metal::{MTLCommandBufferStatus, MTLCommandQueue};
+
+    type Make =
+        unsafe extern "C-unwind" fn(&ProtocolObject<dyn MTLCommandQueue>, Sel) -> *mut AnyObject;
+    type Signal = unsafe extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject, u64);
+    type Status = unsafe extern "C-unwind" fn(&AnyObject, Sel) -> MTLCommandBufferStatus;
+
+    /// Metal's own methods.
+    static MAKE: OnceLock<Imp> = OnceLock::new();
+    static SIGNAL: OnceLock<Imp> = OnceLock::new();
+    static STATUS: OnceLock<Imp> = OnceLock::new();
+    /// Whether the next command buffer made is the one to fail, and that
+    /// one's address once made.
+    static NEXT: AtomicBool = AtomicBool::new(false);
+    static FAILS: AtomicUsize = AtomicUsize::new(0);
+
+    fn fails(buffer: &AnyObject) -> bool {
+        std::ptr::from_ref(buffer).addr() == FAILS.load(Ordering::Acquire)
+    }
+
+    unsafe extern "C-unwind" fn make(
+        queue: &ProtocolObject<dyn MTLCommandQueue>,
+        selector: Sel,
+    ) -> *mut AnyObject {
+        let Some(theirs) = MAKE.get() else {
+            panic!("no commandBuffer to call");
+        };
+        // SAFETY: Metal's own method, with its own arguments; what it gives
+        // is an object or nil.
+        let (made, kept) = unsafe {
+            let made = std::mem::transmute::<Imp, Make>(*theirs)(queue, selector);
+            (made, Retained::retain(made))
+        };
+        if NEXT.swap(false, Ordering::AcqRel) {
+            FAILS.store(made.addr(), Ordering::Release);
+            // Kept for good: no other command buffer gets its address.
+            std::mem::forget(kept);
+        }
+        made
+    }
+
+    unsafe extern "C-unwind" fn signal(
+        buffer: &AnyObject,
+        selector: Sel,
+        event: *mut AnyObject,
+        value: u64,
+    ) {
+        if let Some(theirs) = SIGNAL.get()
+            && !fails(buffer)
+        {
+            // SAFETY: Metal's own method, with its own arguments.
+            unsafe { std::mem::transmute::<Imp, Signal>(*theirs)(buffer, selector, event, value) };
+        }
+    }
+
+    unsafe extern "C-unwind" fn status(
+        buffer: &AnyObject,
+        selector: Sel,
+    ) -> MTLCommandBufferStatus {
+        let Some(theirs) = STATUS.get() else {
+            panic!("no status to call");
+        };
+        // SAFETY: Metal's own method, with its own arguments.
+        let status = unsafe { std::mem::transmute::<Imp, Status>(*theirs)(buffer, selector) };
+        if fails(buffer) && status == MTLCommandBufferStatus::Completed {
+            MTLCommandBufferStatus::Error
+        } else {
+            status
+        }
+    }
+
+    let Some(queue) = device.newCommandQueue() else {
+        panic!("no queue");
+    };
+    let Some(buffer) = queue.commandBuffer() else {
+        panic!("no command buffer");
+    };
+    // SAFETY: a function pointer as the runtime's type for one, called only
+    // as its own type.
+    let (make, signal, status) = unsafe {
+        (
+            std::mem::transmute::<Make, Imp>(make),
+            std::mem::transmute::<Signal, Imp>(signal),
+            std::mem::transmute::<Status, Imp>(status),
+        )
+    };
+    let _ = MAKE.set(replace(queue.as_ref(), sel!(commandBuffer), make));
+    let _ = SIGNAL.set(replace(
+        buffer.as_ref(),
+        sel!(encodeSignalEvent:value:),
+        signal,
+    ));
+    let _ = STATUS.set(replace(buffer.as_ref(), sel!(status), status));
+    NEXT.store(true, Ordering::Release);
+}
+
+/// Shows a frame, then has `lose` take one whose command buffer fails on the
+/// GPU, then shows more than the ring has slots, so the failed one's is used
+/// again: they are all copied out, `copied` in all, and one failure is said.
+fn a_failure_stops_no_other_frame(copied: usize, lose: impl FnOnce(&CAMetalLayer, &Queue)) {
+    const AFTER: usize = 8;
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    start_with_events(&events);
+    let layer = layer(&device);
+    draw(&layer, &queue);
+    fail_next_copy(&device);
+    lose(&layer, &queue);
+    for _ in 0..AFTER {
+        draw(&layer, &queue);
+    }
+    let done = copies_completed(&events, copied + AFTER, COPIED_SOON);
+    let failed: Vec<String> = log::lines()
+        .into_iter()
+        .filter(|l| l.contains("failed on the GPU"))
+        .collect();
+    assert_eq!(done, copied + AFTER, "copy-outs still wait; {failed:#?}");
+    assert_eq!(failed.len(), 1, "{failed:#?}");
+}
+
+/// A copy-out that fails on the GPU loses its own frame alone. Metal signals
+/// nothing from a command buffer that failed, and the frame its slot is used
+/// for next and the copy-out after it wait for that signal.
+#[test]
+fn a_copy_out_that_fails_on_the_gpu_stops_no_other_frame() {
+    a_failure_stops_no_other_frame(2, |layer, queue| draw(layer, queue));
+}
+
+/// The same for a frame let go without a present, whose slot is freed by a
+/// command buffer of its own.
+#[test]
+fn a_frame_let_go_whose_command_buffer_fails_stops_no_other_frame() {
+    a_failure_stops_no_other_frame(1, |layer, queue| {
+        autoreleasepool(|_| {
+            let Some(drawable) = layer.nextDrawable() else {
+                panic!("no drawable");
+            };
+            guard(drawable.as_ref(), queue);
+        });
+    });
 }
 
 /// A refill's extra frame takes a slot whose last copy-out is done and

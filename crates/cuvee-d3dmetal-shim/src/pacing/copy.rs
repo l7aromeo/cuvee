@@ -76,21 +76,32 @@ static SLOW: Tally = Tally::new();
 static OVERTAKEN: Tally = Tally::new();
 static FAILED: Tally = Tally::new();
 
-/// Says when `buffer`, pacing's own copy-out or discard, fails on the GPU:
-/// its frame is then not shown, and its slot's event is not signalled, so
-/// neither the slot's next frame nor a copy-out waiting for this one goes
-/// on.
-fn watch(buffer: &ProtocolObject<dyn MTLCommandBuffer>) {
-    let failed = RcBlock::new(|done: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+/// Says when `buffer`, pacing's own copy-out or discard of `frame`, fails on
+/// the GPU, and frees the slot in its place: its frame is not shown, but
+/// Metal signals nothing from a command buffer that failed, and the slot's
+/// next frame and the copy-out after this one would wait for that until
+/// Metal fails them too, and so on for every frame after them.
+fn watch(buffer: &ProtocolObject<dyn MTLCommandBuffer>, frame: &Frame) {
+    let (event, copied) = (frame.event.clone(), frame.used.copied());
+    let failed = RcBlock::new(move |done: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
         // SAFETY: Metal passes the command buffer that completed.
         let done = unsafe { done.as_ref() };
         if let Some(line) = failure(done.status(), done.error()) {
             log::count(&FAILED, format_args!("{line}"));
+            free(&event, copied);
         }
     });
     // SAFETY: the handler takes the completed command buffer, as Metal
-    // calls it; the block is copied by the method.
+    // calls it, on a thread of its own, where the event it holds may be
+    // used and released; the block is copied by the method.
     unsafe { buffer.addCompletedHandler(RcBlock::as_ptr(&failed)) };
+}
+
+/// Frees a slot from the CPU, where the GPU does not: its `event` brought to
+/// `copied`. Its frame may still be rendering, so the slot's next render
+/// could overlap it, but the slot is not lost.
+fn free(event: &ProtocolObject<dyn MTLSharedEvent>, copied: u64) {
+    event.setSignaledValue(copied);
 }
 
 /// What to say of a completed copy-out, with its `error`, when its
@@ -291,7 +302,7 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
     if events::tracing() {
         trace_buffer(&buffer, ring);
     }
-    watch(&buffer);
+    watch(&buffer, frame);
     super::commits::own(|| buffer.commit());
     COPIES.fetch_add(1, Ordering::Relaxed);
     super::release(frame);
@@ -333,13 +344,10 @@ pub(super) fn discard(frame: &Frame) {
             buffer.encodeWaitForEvent_value(event, frame.used.rendered());
         }
         buffer.encodeSignalEvent_value(event, frame.used.copied());
-        watch(&buffer);
+        watch(&buffer, frame);
         super::commits::own(|| buffer.commit());
     } else {
-        // Without a command buffer the event is set from the CPU; the
-        // frame may still be rendering, so the next render of the slot
-        // could overlap it, but the slot is not lost.
-        frame.event.setSignaledValue(frame.used.copied());
+        free(&frame.event, frame.used.copied());
     }
     super::release(frame);
 }
