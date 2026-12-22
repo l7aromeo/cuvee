@@ -21,7 +21,9 @@
 //! The schedule leaves slots empty too, when the game misses a refresh;
 //! Core Animation shows a queued frame there just as at a drain's. Each
 //! such slot after the frame read takes a drain off what the round owes,
-//! or a drain would find the queue empty and show a repeat.
+//! or a drain would find the queue empty and show a repeat. A slot left
+//! empty and another given two frames leave the queue as it was, and
+//! neither counts ([`skips`](super::skips)).
 //!
 //! So the drain keeps [`SPARE`] frame queued past Core Animation's own
 //! ([`Depth::Spare`]): an empty slot of the game's then shows that frame,
@@ -455,7 +457,7 @@ impl Drain {
     }
 
     /// The schedule left `empty` slots of its own before the frame placed
-    /// at `after`.
+    /// at `after`, for good ([`Skips::lasting`](super::skips::Skips::lasting)).
     pub fn gap(&mut self, after: f64, empty: u32) {
         if self.gaps.len() == MOST_GAPS {
             self.gaps.pop_front();

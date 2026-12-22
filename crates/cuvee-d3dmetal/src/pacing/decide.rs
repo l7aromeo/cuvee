@@ -22,6 +22,7 @@ use super::handed::Handed;
 use super::lead::Lead;
 use super::meter::{Decision, Lost, Meter, What};
 use super::ring::{MOST_SLOTS, SYNCED_WAIT, full_wait};
+use super::skips::Skips;
 use super::sleep::Sleep;
 use super::{copy_start, refresh_or_default};
 use std::collections::VecDeque;
@@ -143,9 +144,7 @@ pub struct Pacer {
     placed: VecDeque<(f64, f64)>,
     /// The content slot of the frame before the drained batch under way.
     drained_from: Option<f64>,
-    /// The drained batch's own empty slot is still to be found among its
-    /// frames, so as not to count it as the schedule's.
-    drain_slot: bool,
+    skips: Skips,
 }
 
 impl Pacer {
@@ -231,6 +230,7 @@ impl Pacer {
     /// Animation's own refresh.
     pub fn ended(&mut self) {
         self.drain.reset();
+        self.skips = Skips::default();
         self.meter.ended();
     }
 
@@ -400,33 +400,8 @@ impl Pacer {
             // The meter pushed the frame this far past its content slot.
             self.place(at, at - self.meter.pushed());
         }
-        // Content slots left empty before this frame: a drained batch
-        // leaves one among its frames, the drain's, between the frame
-        // before it and its real frame; any other is the schedule's own.
         if let (What::PresentAt(at), Some(before)) = (decision.what, before) {
-            let refresh = self.meter.refresh();
-            let content = self.content_slot(at);
-            let drained = self.meter.drained() && !decision.real;
-            // Its first frame shown: the first by count, or a later one
-            // when that never came.
-            if drained && (decision.index == 1 || self.drained_from.is_none()) {
-                self.drained_from = Some(before);
-                self.drain_slot = true;
-            }
-            let mut own = ((content - before) / refresh).round() - 1.0;
-            if self.drain_slot && own >= 1.0 {
-                own -= 1.0;
-                self.drain_slot = false;
-            }
-            if decision.real {
-                if let Some(from) = self.drained_from.take() {
-                    self.drain.hole(from, content);
-                }
-                self.drain_slot = false;
-            }
-            if own >= 1.0 {
-                self.drain.gap(content, own as u32);
-            }
+            self.placed_after(before, self.content_slot(at), decision);
         }
         if matches!(decision.what, What::PresentAt(_)) {
             // A frame's refresh rounds its time up, and the pace between
@@ -443,6 +418,37 @@ impl Pacer {
         let ahead = self.ahead();
         let fate = settle(decision, &mut self.fifo, self.interval, now, ahead);
         (fate, decision)
+    }
+
+    /// Tells the drain what the frame of `decision`, placed with content
+    /// slot `content` after one with `before`, makes of the slots between
+    /// them: those left empty for good, and the hole of a drained batch.
+    fn placed_after(&mut self, before: f64, content: f64, decision: Decision) {
+        let drained = self.meter.drained();
+        // Its first frame shown: the first by count, or a later one when
+        // that never came.
+        if drained && !decision.real && (decision.index == 1 || self.drained_from.is_none()) {
+            self.drained_from = Some(before);
+        }
+        if decision.real
+            && let Some(from) = self.drained_from.take()
+        {
+            self.drain.hole(from, content);
+        }
+        self.skips
+            .placed(((content - before) / self.meter.refresh()).round() as i64);
+        // A drained batch leaves one slot empty among its frames, and a
+        // refilled batch's extra frame shares one: the drain's own, set
+        // right at the batch's real frame.
+        let own = i64::from(drained) - i64::from(self.meter.refilled());
+        if own != 0 && !decision.real {
+            return;
+        }
+        self.skips.own(own);
+        let empty = self.skips.lasting();
+        if empty > 0 {
+            self.drain.gap(content, empty);
+        }
     }
 
     /// A drawable reached the display at `presented` (0: dropped);

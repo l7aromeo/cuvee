@@ -1169,6 +1169,9 @@ struct Game {
     /// is held in Reflex's `Sleep` before each, as Streamline's games are;
     /// else it keeps 36 a second by itself.
     sleeps: bool,
+    /// The most a frame begins off the time it keeps, in seconds, either
+    /// way.
+    jitter: f64,
 }
 
 /// [`queued`]'s game: 36 a second by itself, none ahead.
@@ -1176,6 +1179,7 @@ const KEEPS_PACE: Game = Game {
     ahead: 0,
     frames: QUEUED_FRAMES,
     sleeps: false,
+    jitter: 0.0,
 };
 
 /// [`queued`], with a game that `sleeps`.
@@ -1248,6 +1252,7 @@ fn queued_game(
     let mut now: f64 = 1.0;
     // The game's own late frames so far, a refresh each.
     let mut missed = 0.0;
+    let mut random = Random::new(1);
     for frame in 0..game.frames {
         let misses = miss_every > 0 && frame % miss_every == miss_every - 1;
         if game.sleeps {
@@ -1257,6 +1262,7 @@ fn queued_game(
                 missed += refresh;
             }
             now = now.max(1.0 + frame.saturating_sub(game.ahead) as f64 / 36.0 + missed);
+            now += random.uniform(0.0, 2.0 * game.jitter);
         }
         if frame >= SETTLED {
             r.l.push(p.meter().delay());
@@ -1413,6 +1419,38 @@ fn after_each_stall_the_drain_brings_frames_back_to_core_animations_refresh() {
         plain.delay_at(0.5)
     );
     assert_eq!(drained.floor, crate::pacing::drain::FLOOR);
+}
+
+/// A stall of one refresh every 4.9 s: 12 a minute, as traced runs have.
+const SELDOM: usize = 700;
+
+/// The least share of frames, in percent, a run with a stall every
+/// [`SELDOM`] shows at its depth: the rest wait for a steady reading (32 of
+/// every 700 refreshes) and for the stall's drain to land.
+const NEARLY_ALL: usize = 90;
+
+/// A game whose frames begin up to a millisecond either side of the time
+/// they keep, its content times near a refresh's edge: slots are left empty
+/// and shared in turn. The drain works for the stalls alone.
+#[test]
+fn a_game_that_jitters_across_a_refreshs_edge_is_drained_for_its_stalls_alone() {
+    let game = Game {
+        jitter: 0.001,
+        frames: 4 * QUEUED_FRAMES,
+        ..KEEPS_PACE
+    };
+    let r = queued_game(1, SELDOM, 0, SPARE, 0, game);
+    // Each stall repeats one frame, and one drain follows it.
+    assert!(r.repeats > 10, "{r:?}");
+    assert_eq!(r.drains, r.repeats as u64, "{:?}", r.late);
+    // The spare is filled once, at the start.
+    assert_eq!(r.refills, 1, "{:?}", r.late);
+    let counted: usize = r.late.iter().sum();
+    assert!(
+        r.late[CA_REFRESHES + 1] * 100 > counted * NEARLY_ALL,
+        "{:?}",
+        r.late
+    );
 }
 
 /// Real frames in two minutes at 36 a second.
@@ -2087,20 +2125,88 @@ fn a_drained_batch_whose_first_frame_never_came_keeps_its_own_empty_slot_apart()
     assert_eq!(p.drain_signal(), Some(Ask::Drain));
     assert_eq!(p.drain().round_state(), (Ask::Drain, 3, 0));
     let t = t + 1.0 / 36.0;
+    p.shown(t, true);
     p.content(4, t);
     report(&mut p, 4, Some(3));
     assert!(p.asked(Ask::Drain));
     assert_eq!(p.drain().round_state(), (Ask::Drain, 2, 1));
-    // The game left the batch's first frame out. Before its second, two
-    // slots are empty: the drain's own, and the one of the frame that
-    // never came, which drains the queue as a drop would and is one drain
-    // fewer to owe. Taken together they would count for two.
+    // The game left the batch's first frame out. Two of the batch's slots
+    // are empty: the drain's own, and the one of the frame that never came,
+    // which drains the queue as a drop would and is one drain fewer to owe.
+    // Taken together they would count for two.
     assert_eq!(p.handed(Handed::Generated(2)).generated, 1);
     p.present(t + GAME_WORK);
-    assert_eq!(p.drain().round_state(), (Ask::Drain, 1, 1));
     p.handed(Handed::Generated(3));
     assert_eq!(p.present(t + GAME_WORK).0, Fate::Drop);
     p.handed(Handed::Real);
     assert!(p.present(t + GAME_WORK).1.real);
     assert_eq!(p.drain().round_state(), (Ask::Drain, 1, 0));
+}
+
+#[test]
+fn a_drained_batch_whose_first_frame_never_came_has_its_empty_slot_judged() {
+    use crate::pacing::drain::{FLOOR, MISSES};
+    let (mut p, mut t) = pacing_4x(Depth::Full);
+    let mut before = p.placed_last().expect("batch 3's real frame").0;
+    for n in (4..).take(MISSES as usize) {
+        assert_eq!(p.drain().rises(), 0, "batch {n}");
+        reached(&mut p, before, FLOOR + 1);
+        assert_eq!(p.drain_signal(), Some(Ask::Drain), "batch {n}");
+        t += 1.0 / 36.0;
+        p.shown(t, true);
+        p.content(n, t);
+        report(&mut p, n, Some(3));
+        assert!(p.asked(Ask::Drain));
+        for shows in [Handed::Generated(2), Handed::Generated(3), Handed::Real] {
+            p.handed(shows);
+            p.present(t + GAME_WORK);
+        }
+        // The real frame, past the empty slot, as late as the one before
+        // the batch: a refresh repeated a frame.
+        before = p.placed_last().expect("its real frame").0;
+        p.reached(before, before + f64::from(FLOOR + 1) * HZ144);
+    }
+    assert_eq!(p.drain().rises(), 1);
+}
+
+#[test]
+fn a_refilled_batchs_shared_slot_covers_no_empty_one_of_the_games() {
+    let (mut p, t) = pacing_4x(Depth::Full);
+    p.shown(t, true);
+    asked_batch(&mut p, t, Ask::Refill);
+    let t = t + 1.0 / 36.0;
+    reached(&mut p, t, crate::pacing::drain::FLOOR + 3);
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 3, 0));
+    // The game's next frame comes a refresh late, as in
+    // `the_games_own_empty_slots_take_their_drains_off_the_round`: two
+    // slots stay empty.
+    let t = t + 1.0 / 36.0 + HZ144;
+    p.shown(t, true);
+    asked_batch_at(&mut p, 5, t, Ask::Nothing);
+    assert_eq!(p.drain().round_state(), (Ask::Drain, 1, 0));
+}
+
+#[test]
+fn a_time_without_frame_generation_leaves_no_slots_empty() {
+    let late = f64::from(crate::pacing::drain::FLOOR + 1) * HZ144;
+    let placed = |p: &Pacer| p.placed_last().map_or(0.0, |(slot, _)| slot);
+    let (mut p, t) = pacing_4x(Depth::Full);
+    let before = placed(&p);
+    p.ended();
+    // It starts again a second later.
+    let mut t = t + 1.0;
+    for n in 10..14u64 {
+        t += 1.0 / 36.0;
+        p.shown(t, true);
+        asked_batch_at(&mut p, n, t, Ask::Nothing);
+    }
+    // The last frame of before is told as late as the ones since: taken to
+    // be a second of empty slots less deep, it would hold the drain off.
+    p.reached(before, before + late);
+    let after = placed(&p);
+    for _ in 1..crate::pacing::drain::STEADY {
+        assert_eq!(p.drain_signal(), None);
+        p.reached(after, after + late);
+    }
+    assert_eq!(p.drain_signal(), Some(Ask::Drain));
 }
