@@ -72,7 +72,8 @@ impl Mode {
 /// What becomes of one frame D3DMetal presented.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fate {
-    /// Copy it out and present it as soon as it is rendered.
+    /// Copy it out and present it as soon as it is rendered, behind the
+    /// frames still to be copied out ([`Go`](super::presenter::Go)).
     CopyNow,
     /// Copy it out at `copy_at` ([`Meter::copy_at`]), to be shown at the
     /// refresh at `slot`.
@@ -572,8 +573,10 @@ impl Pacer {
     /// before it still waits to be copied out, which that drawable,
     /// shown as soon as it is presented, would overtake. The scheduled
     /// times are on the clock, so a copy-out that never starts (a GPU
-    /// hang, a window closed) holds nothing; and the game is never held
-    /// past [`SYNCED_WAIT`], however far ahead a frame was scheduled.
+    /// hang, a window closed) does not count here; and the game never waits
+    /// for a slot past [`SYNCED_WAIT`], however far ahead a frame was
+    /// scheduled. A copy-out that runs late is waited for after that, before
+    /// the drawable is handed out ([`Go`](super::presenter::Go)).
     pub fn slot_deadline(&mut self, asked: f64, now: f64) -> f64 {
         let held = self.holds() || self.interval >= 1;
         let scheduled = self.own_drawable_at(now).min(asked + SYNCED_WAIT);

@@ -14,9 +14,16 @@
 //! time ([`policy`]). D3DMetal's thread is not: its waits end late by up to
 //! half their length, so it waits the rest in short steps
 //! ([`SHORT_SLEEP`]).
+//!
+//! A frame that goes out at once is copied out on D3DMetal's thread. Core
+//! Animation shows frames in the order they come, and gives a free drawable
+//! to either of two threads that wait for one, so such a frame first waits
+//! until the presenter has copied out all of its layer's ([`Go`]).
 
 #[cfg(test)]
 mod tests;
+
+use super::ring::SYNCED_WAIT;
 
 /// The presenter leaves its condition variable this long before a
 /// copy-out, in seconds, and waits the rest precisely.
@@ -84,6 +91,8 @@ pub fn policy(refresh: Option<f64>) -> Policy {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job<T> {
     pub item: T,
+    /// The layer it is shown on, by its key.
+    pub layer: usize,
     /// When its copy-out runs.
     pub copy_at: f64,
     /// The refresh it is to be shown at.
@@ -102,10 +111,25 @@ pub enum Next<T> {
     Run(Job<T>),
 }
 
+/// Whether a frame that goes out at once may go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Go {
+    /// Every frame of its layer scheduled before it is copied out.
+    Now,
+    /// Not every one is: look again when the next is, or after this long, in
+    /// seconds.
+    Wait(f64),
+    /// They were not in [`SYNCED_WAIT`]: it goes out before them. Core
+    /// Animation may give the presenter no drawable, and the game goes on.
+    First,
+}
+
 /// The copy-outs scheduled, by time, and how late they ran.
 #[derive(Clone, Debug)]
 pub struct Jobs<T> {
     jobs: Vec<Job<T>>,
+    /// The layer of the copy-out handed out last, until that is done.
+    running: Option<usize>,
     /// When the last copy-out was done.
     idle_since: Option<f64>,
     worst_late: f64,
@@ -116,6 +140,7 @@ impl<T> Default for Jobs<T> {
     fn default() -> Self {
         Self {
             jobs: Vec::new(),
+            running: None,
             idle_since: None,
             worst_late: 0.0,
             backlogged: 0,
@@ -124,14 +149,15 @@ impl<T> Default for Jobs<T> {
 }
 
 impl<T> Jobs<T> {
-    /// Schedules `item`'s copy-out at `copy_at` for the refresh at `slot`,
-    /// at `now`. Jobs due at the same time run in the order scheduled.
-    pub fn push(&mut self, item: T, copy_at: f64, slot: f64, now: f64) {
+    /// Schedules `item`'s copy-out on `layer` at `copy_at` for the refresh at
+    /// `slot`, at `now`. Jobs due at the same time run in the order scheduled.
+    pub fn push(&mut self, item: T, layer: usize, copy_at: f64, slot: f64, now: f64) {
         let i = self.jobs.partition_point(|j| j.copy_at <= copy_at);
         self.jobs.insert(
             i,
             Job {
                 item,
+                layer,
                 copy_at,
                 slot,
                 queued_at: now,
@@ -158,12 +184,28 @@ impl<T> Jobs<T> {
         } else {
             self.backlogged += 1;
         }
+        self.running = Some(job.layer);
         Next::Run(job)
     }
 
     /// The copy-out handed out last was done at `now`.
     pub fn done(&mut self, now: f64) {
+        self.running = None;
         self.idle_since = Some(now);
+    }
+
+    /// Whether a frame that goes out at once on `layer`, and came at `came`,
+    /// may go at `now`.
+    pub fn may_go(&self, layer: usize, came: f64, now: f64) -> Go {
+        if self.running != Some(layer) && self.jobs.iter().all(|job| job.layer != layer) {
+            return Go::Now;
+        }
+        let left = came + SYNCED_WAIT - now;
+        if left > 0.0 {
+            Go::Wait(left)
+        } else {
+            Go::First
+        }
     }
 
     pub fn len(&self) -> usize {

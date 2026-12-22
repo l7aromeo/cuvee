@@ -77,10 +77,10 @@ impl Order {
             .wrapping_add(1)
     }
 
-    /// A frame handed Core Animation's own drawable instead of a ring slot:
-    /// shown as soon as it is presented, so numbered and copied out at
-    /// once. A ring frame presented before it and copied out after it then
-    /// reads as out of order.
+    /// A frame handed Core Animation's own drawable instead of a ring slot,
+    /// before those scheduled earlier were copied out: shown as soon as it
+    /// is presented, so numbered and copied out at once. Each of them,
+    /// copied out after it, then reads as out of order.
     pub fn bypassed(&self) {
         let number = self.presented();
         self.copied(number);

@@ -260,7 +260,10 @@ impl Drawable {
         };
         events::decided(ring, now, fate, decision);
         match fate {
-            Fate::CopyNow => copy::copy_out(frame, None, ring),
+            Fate::CopyNow => {
+                thread::follow(frame.key);
+                copy::copy_out(frame, None, ring);
+            }
             Fate::CopyAt { copy_at, slot } => thread::schedule(self.retain(), copy_at, slot),
             Fate::Drop => copy::discard(frame),
         }

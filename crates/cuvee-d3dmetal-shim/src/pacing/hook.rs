@@ -45,10 +45,15 @@ pub(super) fn real_drawable(
 /// so. Returned autoreleased, as `nextDrawable` returns.
 unsafe extern "C-unwind" fn next_drawable(layer: &CAMetalLayer, _selector: Sel) -> *mut AnyObject {
     super::commits::ready();
-    match super::take(layer) {
-        Some(drawable) => Retained::autorelease_return(drawable).cast::<AnyObject>(),
-        None => real_drawable(layer).map_or(std::ptr::null_mut(), |d| {
-            Retained::autorelease_return(d).cast::<AnyObject>()
-        }),
+    if let Some(drawable) = super::take(layer) {
+        return Retained::autorelease_return(drawable).cast::<AnyObject>();
     }
+    // Core Animation's own is shown as soon as D3DMetal presents it, so the
+    // frames scheduled before it go first.
+    if !super::thread::follow(std::ptr::from_ref(layer) as usize) {
+        super::drawable::ORDER.bypassed();
+    }
+    real_drawable(layer).map_or(std::ptr::null_mut(), |d| {
+        Retained::autorelease_return(d).cast::<AnyObject>()
+    })
 }

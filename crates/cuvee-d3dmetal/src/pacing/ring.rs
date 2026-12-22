@@ -57,7 +57,9 @@ pub const SHRINK_HOLD: f64 = 5.0;
 /// to the display (vsync on, or frame generation paced), in seconds: as
 /// long as Core Animation's own `nextDrawable` waits, so the game keeps
 /// the display's back-pressure. A window that shows nothing is never held
-/// ([`Pacer::hidden`](super::decide::Pacer::hidden)).
+/// ([`Pacer::hidden`](super::decide::Pacer::hidden)). A frame that goes out
+/// at once waits as long at most for those scheduled before it
+/// ([`Go`](super::presenter::Go)).
 pub const SYNCED_WAIT: f64 = 1.0;
 
 /// Pixel formats a layer takes beyond those the generator reads, by their

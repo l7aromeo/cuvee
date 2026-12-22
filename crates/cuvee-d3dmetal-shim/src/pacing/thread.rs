@@ -5,10 +5,14 @@
 //! its timed waits are not coalesced with other timers. It sleeps on a
 //! condition variable until a little before a copy-out is due and waits
 //! the rest precisely ([`presenter::wake`]).
+//!
+//! What goes to Core Animation on another thread waits for it first
+//! ([`follow`]).
 
 use std::sync::OnceLock;
 
-use cuvee_d3dmetal::pacing::presenter::{self, Jobs, Next, Wake};
+use cuvee_d3dmetal::pacing::presenter::{self, Go, Jobs, Next, Wake};
+use cuvee_d3dmetal::tally::Tally;
 use mach2::thread_policy::{
     THREAD_TIME_CONSTRAINT_POLICY, THREAD_TIME_CONSTRAINT_POLICY_COUNT, thread_policy_set,
     thread_policy_t, thread_time_constraint_policy,
@@ -31,7 +35,10 @@ unsafe impl Send for Sent {}
 
 struct Plan {
     jobs: Lock<Jobs<Sent>>,
+    /// A copy-out was scheduled.
     changed: Condvar,
+    /// A copy-out was done.
+    done: Condvar,
 }
 
 fn plan() -> &'static Plan {
@@ -39,6 +46,7 @@ fn plan() -> &'static Plan {
     PLAN.get_or_init(|| Plan {
         jobs: Lock::new(Jobs::default()),
         changed: Condvar::new(),
+        done: Condvar::new(),
     })
 }
 
@@ -61,11 +69,41 @@ pub(super) fn start() {
 /// Schedules `drawable`'s copy-out at `copy_at`, to be shown at `slot`.
 pub(super) fn schedule(drawable: Retained<Drawable>, copy_at: f64, slot: f64) {
     let plan = plan();
+    let layer = drawable.ivars().key;
     let mut jobs = plan.jobs.lock();
-    jobs.push(Sent(drawable), copy_at, slot, clock::now());
+    jobs.push(Sent(drawable), layer, copy_at, slot, clock::now());
     // Notified under the lock: a producer preempted between the two would
     // leave the presenter asleep with a job it does not know of.
     plan.changed.notify_all();
+}
+
+/// Frames that went out before one scheduled earlier.
+static FIRST: Tally = Tally::new();
+
+/// Waits until the presenter has copied out every frame scheduled on
+/// `layer`, so what the calling thread gives Core Animation for it next
+/// comes after them; false when they took too long and it goes first. Called
+/// with no lock of Cuvee's held: a copy-out takes them.
+pub(super) fn follow(layer: usize) -> bool {
+    let plan = plan();
+    let came = clock::now();
+    let mut jobs = plan.jobs.lock();
+    loop {
+        match jobs.may_go(layer, came, clock::now()) {
+            Go::Now => return true,
+            Go::Wait(most) => plan.done.wait_for(&mut jobs, most),
+            Go::First => break,
+        }
+    }
+    drop(jobs);
+    log::count(
+        &FIRST,
+        format_args!(
+            "pacing: the frames scheduled before one were not copied out in {:.0} ms; it goes out first",
+            (clock::now() - came) * 1e3
+        ),
+    );
+    false
 }
 
 /// The latest a copy-out began after its time, and copy-outs that waited
@@ -100,6 +138,7 @@ fn run() {
                 events::job_done(clock::now());
                 jobs = plan.jobs.lock();
                 jobs.done(clock::now());
+                plan.done.notify_all();
             }
         }
     }

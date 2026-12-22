@@ -101,6 +101,7 @@ use cuvee_d3dmetal::pacing::decide::PACING_ENV;
 use cuvee_d3dmetal::pacing::drain::{Ask, STEADY};
 use cuvee_d3dmetal::pacing::meter::MOST_PLAIN;
 use cuvee_d3dmetal::pacing::reflex::{SET_ASYNC_FRAME_MARKER, SET_LATENCY_MARKER, Seen};
+use cuvee_d3dmetal::pacing::ring::SYNCED_WAIT;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Imp, ProtocolObject, Sel};
 use objc2::{msg_send, sel};
@@ -2042,31 +2043,230 @@ fn a_thread_is_held_with_no_file_descriptor_left() {
     assert!(busy < 0.1, "busy {:.0} % of the wait", busy * 1e2);
 }
 
+/// Tells pacing a frame of `layer` was shown. Off screen Core Animation
+/// shows none; a refresh long past tells the display's phase as well as any.
+fn show(layer: &CAMetalLayer) {
+    pacing::testing::shown(key(layer), REFRESH, REFRESH);
+}
+
+/// The game's frame `frame` on `layer`, with its 4x batch presented and
+/// shown.
+fn draw_frame(layer: &CAMetalLayer, queue: &Queue, frame: u64) {
+    for kind in [SIMULATION_START, PRESENT_START] {
+        mark(SET_LATENCY_MARKER, frame, kind);
+    }
+    pacing::batch(pacing::seen(), FOUR_X);
+    for _ in 1..FOUR_X {
+        pacing::encoded();
+    }
+    for shows in WHOLE {
+        draw_batch(layer, queue, &[shows]);
+        show(layer);
+    }
+}
+
 /// A layer whose game pacing holds to the display: its frames shown, and a
 /// second 4x batch presented, so the time between two of the game's frames
 /// is known.
 fn held_layer(device: &ProtocolObject<dyn MTLDevice>, queue: &Queue) -> Retained<CAMetalLayer> {
     pacing::testing::screen(REFRESH);
     let layer = layer(device);
-    // Off screen Core Animation shows none; a refresh long past tells the
-    // display's phase as well as any.
-    let shown = || pacing::testing::shown(key(&layer), REFRESH, REFRESH);
     draw(&layer, queue);
-    shown();
+    show(&layer);
     for frame in [BATCH_FRAME, BATCH_FRAME + 1] {
-        for kind in [SIMULATION_START, PRESENT_START] {
-            mark(SET_LATENCY_MARKER, frame, kind);
-        }
-        pacing::batch(pacing::seen(), FOUR_X);
-        for _ in 1..FOUR_X {
-            pacing::encoded();
-        }
-        for frame in WHOLE {
-            draw_batch(&layer, queue, &[frame]);
-            shown();
-        }
+        draw_frame(&layer, queue, frame);
     }
     layer
+}
+
+/// Frames [`held_layer`] draws.
+const HELD_FRAMES: usize = 1 + 2 * WHOLE.len();
+
+/// Core Animation giving one thread its drawables and the others none. It
+/// serves two threads that wait for one in no order, so either may go
+/// without for as long as the other keeps asking.
+mod unfair {
+    use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
+    use std::thread::ThreadId;
+
+    use super::{AnyObject, CAMetalLayer, Imp, Sel, replace, sel};
+
+    type Next = unsafe extern "C-unwind" fn(&CAMetalLayer, Sel) -> *mut AnyObject;
+
+    /// Core Animation's own method.
+    static THEIRS: OnceLock<Imp> = OnceLock::new();
+    /// The thread served, while the others are not.
+    static SERVED: Mutex<Option<ThreadId>> = Mutex::new(None);
+    static CHANGED: Condvar = Condvar::new();
+
+    unsafe extern "C-unwind" fn next(layer: &CAMetalLayer, selector: Sel) -> *mut AnyObject {
+        let Some(theirs) = THEIRS.get() else {
+            panic!("no nextDrawable to call");
+        };
+        let this = std::thread::current().id();
+        let served = SERVED.lock().unwrap_or_else(PoisonError::into_inner);
+        let waits = |served: &mut Option<ThreadId>| served.is_some_and(|served| served != this);
+        drop(CHANGED.wait_while(served, waits));
+        // SAFETY: Core Animation's own method, with its own arguments.
+        unsafe { std::mem::transmute::<Imp, Next>(*theirs)(layer, selector) }
+    }
+
+    /// Stands before Core Animation's method, for a `layer` of any kind,
+    /// from before pacing starts.
+    pub(super) fn install(layer: &CAMetalLayer) {
+        // SAFETY: a function pointer as the runtime's type for one, called
+        // only as its own type.
+        let next = unsafe { std::mem::transmute::<Next, Imp>(next) };
+        let _ = THEIRS.set(replace(layer.as_ref(), sel!(nextDrawable), next));
+    }
+
+    /// Serves the calling thread alone, or every thread again.
+    pub(super) fn serve_only_this(only: bool) {
+        let this = only.then(|| std::thread::current().id());
+        *SERVED.lock().unwrap_or_else(PoisonError::into_inner) = this;
+        CHANGED.notify_all();
+    }
+}
+
+/// How long a test keeps the presenter from a drawable: past the refreshes
+/// its frames are for, and as long again once a frame waits behind them.
+const NO_DRAWABLE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Starts pacing, its events written to `events`, and gives a layer with a 4x
+/// batch scheduled whose refreshes are past: the presenter has the first of
+/// its frames in hand and gets no drawable for it.
+fn a_batch_no_drawable_comes_for(
+    device: &ProtocolObject<dyn MTLDevice>,
+    queue: &Queue,
+    events: &std::path::Path,
+) -> Retained<CAMetalLayer> {
+    unfair::install(&layer(device));
+    start_with_events(events);
+    let layer = held_layer(device, queue);
+    let copied = copies_completed(events, HELD_FRAMES, COPIED_SOON);
+    assert_eq!(copied, HELD_FRAMES, "{:#?}", log::lines());
+    unfair::serve_only_this(true);
+    draw_frame(&layer, queue, BATCH_FRAME + 2);
+    std::thread::sleep(NO_DRAWABLE);
+    layer
+}
+
+/// Has the presenter get its drawable in a while.
+fn a_drawable_comes_soon() {
+    std::thread::spawn(|| {
+        std::thread::sleep(NO_DRAWABLE);
+        unfair::serve_only_this(false);
+    });
+}
+
+/// Said of a frame copied out after one presented later.
+const OUT_OF_ORDER: &str = "the picture stepped back";
+
+/// Whether pacing said a line with `words` in it.
+fn said(words: &str) -> bool {
+    log::lines().iter().any(|line| line.contains(words))
+}
+
+/// The ring drawables D3DMetal presented and those copied out, each in
+/// order, and the fate of the last.
+fn presented_and_copied(events: &std::path::Path) -> (Vec<String>, Vec<String>, Option<String>) {
+    let text = std::fs::read_to_string(events).unwrap_or_default();
+    let of = |kind: &str| -> Vec<String> {
+        text.lines()
+            .map(|l| l.split(' ').collect::<Vec<_>>())
+            .filter(|f| f[0] == kind)
+            .map(|f| f[2].to_owned())
+            .collect()
+    };
+    (of("D"), of("C"), of("R").pop())
+}
+
+/// Core Animation shows frames in the order they are presented to it. A frame
+/// that goes out at once waits for those scheduled before it, however late
+/// the presenter is with them; otherwise old pictures come between new ones.
+#[test]
+fn a_frame_that_goes_out_at_once_follows_the_frames_scheduled_before_it() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    let layer = a_batch_no_drawable_comes_for(&device, &queue, &events);
+    // Frame generation ends, and the game's own next frame comes.
+    pacing::ended();
+    a_drawable_comes_soon();
+    let came = std::time::Instant::now();
+    draw(&layer, &queue);
+    let waited = came.elapsed();
+    let (presented, copied, last) = presented_and_copied(&events);
+    assert_eq!(last.as_deref(), Some("P"), "it goes out at once");
+    assert_eq!(copied, presented, "{:#?}", log::lines());
+    assert!(!said(OUT_OF_ORDER), "{:#?}", log::lines());
+    assert!(
+        waited < 4 * NO_DRAWABLE,
+        "{waited:?}: longer than they took"
+    );
+}
+
+/// A presenter that gets no drawable at all holds the next frame as long as
+/// Core Animation holds a thread that asks for one, and no longer.
+#[test]
+fn a_frame_waits_a_second_at_most_for_those_scheduled_before_it() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    let layer = a_batch_no_drawable_comes_for(&device, &queue, &events);
+    pacing::ended();
+    let came = std::time::Instant::now();
+    draw(&layer, &queue);
+    let waited = came.elapsed().as_secs_f64();
+    let (presented, copied, _) = presented_and_copied(&events);
+    assert!(
+        (SYNCED_WAIT..1.5 * SYNCED_WAIT).contains(&waited),
+        "{waited} s"
+    );
+    assert_eq!(copied.last(), presented.last(), "it went out all the same");
+    assert!(said("it goes out first"), "{:#?}", log::lines());
+}
+
+/// Generated frames of a batch no ring has the slots for.
+const TOO_MANY: u32 = 40;
+
+/// Core Animation's own drawable, handed out where the ring cannot serve,
+/// is shown as soon as it is presented: it is not handed out before the
+/// frames scheduled earlier are copied out.
+#[test]
+fn core_animations_own_drawable_follows_the_frames_scheduled_before_it() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    let layer = a_batch_no_drawable_comes_for(&device, &queue, &events);
+    pacing::batch(pacing::seen(), TOO_MANY);
+    a_drawable_comes_soon();
+    let own = autoreleasepool(|_| layer.nextDrawable()).expect("a drawable");
+    let (presented, copied, _) = presented_and_copied(&events);
+    assert_ne!(class(own.as_ref()), PACED);
+    assert_eq!(copied, presented, "{:#?}", log::lines());
+    assert!(!said(OUT_OF_ORDER), "{:#?}", log::lines());
+}
+
+/// Handed out before them after all, it puts them out of order, which is
+/// said.
+#[test]
+fn core_animations_own_drawable_that_had_to_go_first_is_said_to_be_out_of_order() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    let layer = a_batch_no_drawable_comes_for(&device, &queue, &events);
+    pacing::batch(pacing::seen(), TOO_MANY);
+    let own = autoreleasepool(|_| layer.nextDrawable()).expect("a drawable");
+    assert_ne!(class(own.as_ref()), PACED);
+    unfair::serve_only_this(false);
+    let all = HELD_FRAMES + WHOLE.len();
+    assert_eq!(copies_completed(&events, all, COPIED_SOON), all);
+    assert!(said(OUT_OF_ORDER), "{:#?}", log::lines());
 }
 
 /// `Sleep` holds the game a batch long before each frame and lets it go on
