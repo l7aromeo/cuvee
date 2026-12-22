@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
-use super::testing::{current, d3dmetal};
+use super::testing::{current, d3dmetal, earlier_d3dmetal};
 use super::{D3DMETAL_FILE, Files, Folder};
 use crate::fsx::fs;
 use crate::ntdll::testing::shipped_for;
@@ -143,6 +143,16 @@ impl Install {
 
     pub(crate) fn set_ray_tracing(&self, on: bool) -> Report {
         ray_tracing::set(&self.ray_tracing_files(), on, &self.signer)
+    }
+
+    /// Has D3DMetal opened through an earlier Cuvee's file in the folder of
+    /// `arch`, with settings that name it, as that Cuvee left them.
+    pub(crate) fn put_earlier_d3dmetal(&self, arch: Arch) {
+        let folder = self.folder(arch);
+        let earlier = earlier_d3dmetal();
+        put(&folder.d3dmetal, &earlier);
+        let named = format!("ray_tracing={}\n", crate::digest::sha256_hex(&earlier));
+        put(&folder.settings, named.as_bytes());
     }
 
     /// Hides WINELOADER in the folder of `arch`, or shows it again.

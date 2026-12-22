@@ -582,7 +582,8 @@ pub struct RayTracing {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FrameGeneration {
     /// State of its line in the launcher, "bin/wine (Multi frame
-    /// generation)".
+    /// generation)", and while that is on, of each "cuvee-d3dmetal.dylib"
+    /// making its frames that an earlier Cuvee wrote.
     pub report: PatchReport,
     /// State of the line that leaves its frames unpaced, "bin/wine (Pace
     /// frames to the display)": original while they are paced, the default.
@@ -596,6 +597,9 @@ pub struct FrameGeneration {
     /// No kind can use it yet, and some kind waits only on Fix ray tracing
     /// crashes: turned on first in the same run, this switch can turn on.
     pub waits_on_ray_tracing: bool,
+    /// The library that makes the frames is one an earlier Cuvee wrote:
+    /// turning this switch on puts this Cuvee's in place first.
+    pub earlier_library: bool,
 }
 
 impl From<core::FrameGenerationView> for FrameGeneration {
@@ -607,6 +611,7 @@ impl From<core::FrameGenerationView> for FrameGeneration {
             unpaced: view.unpaced.into(),
             intel: view.intel,
             arm: view.arm,
+            earlier_library: view.earlier_library,
         }
     }
 }

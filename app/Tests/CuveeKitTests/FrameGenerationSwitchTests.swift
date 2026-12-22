@@ -59,7 +59,7 @@ private final class LineDisk: PatchEngine {
                 if on, $0.line.waitsOnRayTracing { $0.line = FrameGeneration(state: $0.line.state) }
             case .setFrameGeneration(_, let on):
                 $0.line.state = on ? .patched : .original
-                if !on { $0.line.unpaced = .original }
+                if on { $0.line.earlierLibrary = false } else { $0.line.unpaced = .original }
             case .setFramePacing(_, let paced) where paced || $0.line.state == .patched:
                 $0.line.unpaced = paced ? .original : .patched
             default: break
@@ -108,6 +108,7 @@ private func jobs(_ model: AppModel) -> [Job] {
     (PatchState.original, true, "Queued to make 3x and 4x frames in D3DMetal bottles with DLSS on."),
     (.patched, false, "Queued to leave games D3DMetal's own 2x frame generation."),
     (.patchedUnsigned, true, "Queued to make 3x and 4x frames in D3DMetal bottles with DLSS on."),
+    (.patchedEarlierIdentity, true, "Queued to make 3x and 4x frames with this version of Cuvee's library."),
 ])
 @MainActor func turningTheLineQueuesItsChangeAndTurningItBackDropsIt(
     _ state: PatchState, _ on: Bool, _ queued: String
@@ -275,6 +276,50 @@ private func jobs(_ model: AppModel) -> [Job] {
     #expect(item.does == (on ? AppModel.frameGenerationTurnsOn : AppModel.frameGenerationTurnsOff))
     #expect(item.replaces == (on ? AppModel.frameGenerationAdds : AppModel.frameGenerationTakesOut))
     #expect((item.keeps != nil) == on)
+}
+
+/// Over an earlier library the review says what is replaced, and names the
+/// line only where it is not there yet.
+@Test(arguments: [
+    (
+        PatchState.patchedEarlierIdentity, AppModel.frameGenerationUpdates, AppModel.frameGenerationReplacesLibrary,
+        false
+    ),
+    (
+        .original, AppModel.frameGenerationTurnsOn,
+        "\(AppModel.frameGenerationAdds) \(AppModel.frameGenerationReplacesLibrary)", true
+    ),
+])
+@MainActor func theReviewSaysAnEarlierLibraryIsReplaced(
+    _ state: PatchState, _ does: String, _ replaces: String, _ keeps: Bool
+) async throws {
+    let (model, _) = await loaded(FrameGeneration(state: state, earlierLibrary: true))
+    model.setSwitchShown(true, .frameGeneration, for: try runner(model))
+    let item = try #require(model.reviewItems.first { $0.key == ResultKey(.frameGeneration, preview) })
+    #expect(item.does == does)
+    #expect(item.replaces == replaces)
+    #expect((item.keeps != nil) == keeps)
+}
+
+/// Turned off, the library stays, so the review names the line alone.
+@Test @MainActor func turningOffOverAnEarlierLibraryTakesOutTheLineOnly() async throws {
+    let (model, _) = await loaded(FrameGeneration(state: .patched, earlierLibrary: true))
+    model.setSwitchShown(false, .frameGeneration, for: try runner(model))
+    let item = try #require(model.reviewItems.first { $0.key == ResultKey(.frameGeneration, preview) })
+    #expect(item.replaces == AppModel.frameGenerationTakesOut)
+}
+
+/// On over an earlier library, the switch reads off with its own badge, and
+/// Apply turns it on for good.
+@Test @MainActor func applyUpdatesAnEarlierLibrary() async throws {
+    let (model, disk) = await loaded(FrameGeneration(state: .patchedEarlierIdentity, earlierLibrary: true))
+    #expect(!model.switchShown(.frameGeneration, for: try runner(model)))
+    #expect(AppModel.switchBadgeWords(.patchedEarlierIdentity) == "Earlier version")
+    model.setSwitchShown(true, .frameGeneration, for: try runner(model))
+    await model.apply()
+    #expect(disk.ran.withLock { $0 } == [.setFrameGeneration(runner: preview, on: true)])
+    #expect(try runner(model).frameGeneration == FrameGeneration(state: .patched))
+    #expect(model.switchShown(.frameGeneration, for: try runner(model)))
 }
 
 @Test @MainActor func turningTheFrameGenerationSwitchOffIsARestore() {

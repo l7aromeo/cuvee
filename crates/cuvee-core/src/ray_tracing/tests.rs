@@ -9,17 +9,12 @@ use super::*;
 use crate::digest::sha256_hex;
 use crate::library::NOT_OURS;
 use crate::library::harness::{Install, RefusesOne, put};
-use crate::library::testing::{d3dmetal, d3dmetal_of, earlier};
+use crate::library::testing::{d3dmetal, earlier, earlier_d3dmetal};
 use crate::ntdll::testing::{shipped, shipped_for, with_room};
 use crate::patch::testing::FakeSigner;
 use crate::report::Summary;
 use crate::runner::Arch::{Arm, Intel};
 use crate::shader_cache::ShaderCacheSize;
-
-/// The file D3DMetal is opened through as an earlier Cuvee installed it.
-fn earlier_d3dmetal() -> Vec<u8> {
-    d3dmetal_of(&[0x31, 0xc0, 0xc3])
-}
 
 fn unknown(file: &str, reason: &str) -> Cover {
     Cover::LeftOut(LeftOut::UnknownFile {
@@ -434,15 +429,105 @@ fn a_file_the_settings_do_not_name_is_put_right() {
 
     let install = Install::new();
     install.set_ray_tracing(true);
-    put(&install.files.arm.d3dmetal, &earlier_d3dmetal());
-    let named = format!("ray_tracing={}\n", sha256_hex(&earlier_d3dmetal()));
-    put(&install.files.arm.settings, named.as_bytes());
+    install.put_earlier_d3dmetal(Arm);
     let found = install.ray_tracing().report.summary;
     assert_eq!(found, Summary::PatchedEarlierIdentity);
     install.set_ray_tracing(true);
     assert_eq!(install.held_d3dmetal(Arm), Some(d3dmetal()));
     assert_eq!(install.settings(Arm), install.settings(Intel));
     assert_eq!(install.ray_tracing().report.summary, Summary::Patched);
+}
+
+/// The other kind's current files stay, and so does one that is off.
+#[test]
+fn only_a_kind_with_an_earlier_file_is_updated() {
+    use FileState::{Patched, PatchedEarlierIdentity};
+    let install = Install::new();
+    install.set_ray_tracing(true);
+    let current = install.snapshot();
+    assert_eq!(install.ray_tracing().earlier, []);
+    install.put_earlier_d3dmetal(Arm);
+    let view = install.ray_tracing();
+    assert_eq!((view.intel_on, view.arm_on), (true, true));
+    let [earlier] = &view.earlier[..] else {
+        panic!("{:?}", view.earlier);
+    };
+    assert_eq!(earlier.label, "cuvee-d3dmetal.dylib (arm64)");
+    assert_eq!(earlier.path, install.files.arm.d3dmetal);
+    assert_eq!(earlier.after, PatchedEarlierIdentity);
+    let report = update(&install.ray_tracing_files(), &install.signer);
+    let changed: Vec<_> = report
+        .files
+        .iter()
+        .filter(|f| f.outcome != Outcome::Unchanged)
+        .map(|f| (f.label.as_str(), &f.before, &f.after))
+        .collect();
+    assert_eq!(
+        changed[0],
+        (earlier.label.as_str(), &earlier.after, &Patched)
+    );
+    assert!(
+        changed.iter().all(|(label, ..)| label.contains("arm64")),
+        "{changed:?}"
+    );
+    assert_eq!(install.snapshot(), current);
+    assert_eq!(install.ray_tracing().earlier, []);
+
+    let mut install = Install::new();
+    install.d3dmetal_in_arm = false;
+    install.set_ray_tracing(true);
+    install.d3dmetal_in_arm = true;
+    install.put_earlier_d3dmetal(Intel);
+    update(&install.ray_tracing_files(), &install.signer);
+    assert_eq!(install.held_d3dmetal(Intel), Some(d3dmetal()));
+    assert!(
+        is_as_shipped(&install, Arm),
+        "a kind that was off turned on"
+    );
+}
+
+/// Files that are not whole, or reach no bottle, are the ray tracing
+/// switch's to put right.
+#[test]
+fn an_earlier_file_no_game_opens_is_not_updated() {
+    type Change = fn(&Install);
+    let cases: [(&str, Change); 3] = [
+        ("no earlier file", |_| {}),
+        ("not named by the settings", |i| {
+            i.put_earlier_d3dmetal(Intel);
+            put(&i.files.intel.settings, b"ray_tracing=00\n");
+        }),
+        ("no D3DMetal", |i| {
+            i.put_earlier_d3dmetal(Intel);
+            fs::remove_dir_all(&i.gptk).unwrap();
+        }),
+    ];
+    for (name, change) in cases {
+        let install = Install::without_arm();
+        install.set_ray_tracing(true);
+        change(&install);
+        let before = install.snapshot();
+        assert_eq!(install.ray_tracing().earlier, [], "{name}");
+        let report = update(&install.ray_tracing_files(), &install.signer);
+        assert!(
+            report.files.iter().all(|f| f.outcome == Outcome::Unchanged),
+            "{name}: {report:#?}"
+        );
+        assert_eq!(install.snapshot(), before, "{name}");
+    }
+}
+
+/// Games still open D3DMetal through this Cuvee's file where only the
+/// library they load first is an earlier one's.
+#[test]
+fn an_earlier_library_beside_a_current_file_leaves_the_kind_on() {
+    let install = Install::without_arm();
+    install.set_ray_tracing(true);
+    put(&install.files.intel.library, &earlier(Intel));
+    let view = install.ray_tracing();
+    assert_eq!(view.report.summary, Summary::PatchedEarlierIdentity);
+    assert!(view.intel_on);
+    assert_eq!(view.earlier, []);
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::fs;
 use std::process::Command;
 
 use super::*;
-use crate::library::harness::{Install, put};
+use crate::library::harness::{Install, RefusesOne, put};
 use crate::report::{FileState, Outcome, Summary};
 use crate::script::PerlCheck;
 use crate::testing::tempdir;
@@ -51,6 +51,7 @@ fn offered(script: &Script) -> FrameGenerationView {
         unpaced: pacing_status(script),
         intel: None,
         arm: None,
+        earlier_library: false,
     }
 }
 
@@ -61,6 +62,7 @@ fn held(script: &Script, why: &str) -> FrameGenerationView {
         unpaced: pacing_status(script),
         intel: Some(why.to_owned()),
         arm: Some(why.to_owned()),
+        earlier_library: false,
     }
 }
 
@@ -305,6 +307,113 @@ fn a_mac_that_keeps_dlss_off_cannot_use_it() {
     assert!(!view.waits_on_ray_tracing());
     let reach = reach(&view);
     assert_eq!((reach.intel, reach.arm), (false, false));
+}
+
+// MARK: a library an earlier Cuvee wrote
+
+/// The switch as the disk reads, on the launcher `l` of `install`.
+fn read(l: &L, install: &Install) -> FrameGenerationView {
+    view(&l.script, &install.ray_tracing(), None)
+}
+
+/// Turns it on where an earlier library makes the frames, signing as
+/// `signer` does.
+fn update(l: &L, install: &Install, signer: &dyn crate::patch::Signer) -> Report {
+    let update = crate::ray_tracing::update(&install.ray_tracing_files(), signer);
+    turn_on_updated(&l.script, &read(l, install), update, &PerlCheck)
+}
+
+#[test]
+fn the_line_with_an_earlier_library_reads_as_an_earlier_version_until_updated() {
+    let l = L::new(crate::launcher_env::testing::LAUNCHER);
+    let install = Install::new();
+    install.set_ray_tracing(true);
+    l.set(&offered(&l.script), true);
+    let text = l.text();
+    assert!(!read(&l, &install).earlier_library);
+    install.put_earlier_d3dmetal(Arch::Arm);
+    let earlier = read(&l, &install);
+    assert!(earlier.earlier_library);
+    assert_eq!(earlier.report.summary, Summary::PatchedEarlierIdentity);
+    let labels: Vec<&str> = earlier
+        .report
+        .files
+        .iter()
+        .map(|f| f.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "bin/wine (Multi frame generation)",
+            "cuvee-d3dmetal.dylib (arm64)"
+        ]
+    );
+    // It can be used, so it can be turned on without the ray tracing switch.
+    assert_eq!(earlier.refusal(), None);
+    assert_eq!(l.pace(false).outcome, Outcome::Patched);
+    assert_eq!(l.pace(true).outcome, Outcome::Removed);
+
+    let report = update(&l, &install, &install.signer);
+    assert_eq!(report.summary, Summary::Patched, "{report:#?}");
+    assert_eq!(report.files.last().unwrap().outcome, Outcome::Unchanged);
+    assert_eq!(l.text(), text);
+    let now = read(&l, &install);
+    assert_eq!(now.report.summary, Summary::Patched);
+    assert!(!now.earlier_library);
+}
+
+/// Without the line the switch is off, whatever library is there.
+#[test]
+fn an_earlier_library_without_the_line_reads_as_off_and_both_come_with_turning_on() {
+    let l = L::new(crate::launcher_env::testing::LAUNCHER);
+    let install = Install::new();
+    install.set_ray_tracing(true);
+    install.put_earlier_d3dmetal(Arch::Intel);
+    let off = read(&l, &install);
+    assert_eq!(off.report.summary, Summary::Original);
+    assert!(off.earlier_library);
+    let report = update(&l, &install, &install.signer);
+    assert_eq!(report.summary, Summary::Patched, "{report:#?}");
+    assert_eq!(report.files.last().unwrap().outcome, Outcome::Patched);
+    assert_eq!(read(&l, &install).report.summary, Summary::Patched);
+}
+
+#[test]
+fn a_library_that_cannot_be_replaced_leaves_the_line_as_it_is() {
+    let shipped = crate::launcher_env::testing::LAUNCHER;
+    let l = L::new(shipped);
+    let install = Install::new();
+    install.set_ray_tracing(true);
+    install.put_earlier_d3dmetal(Arch::Intel);
+    let before = install.snapshot();
+    let refuses = RefusesOne {
+        inner: &install.signer,
+        refuse: crate::library::D3DMETAL_IDENTIFIER,
+    };
+    let report = update(&l, &install, &refuses);
+    assert!(
+        report
+            .files
+            .iter()
+            .any(|f| matches!(f.outcome, Outcome::Failed { .. })),
+        "{report:#?}"
+    );
+    assert_eq!(l.text(), shipped);
+    assert_eq!(install.snapshot(), before);
+}
+
+/// Held back by the Mac, the switch reads by its line alone, so it can
+/// still be turned off.
+#[test]
+fn an_earlier_library_no_bottle_can_use_does_not_count() {
+    let l = L::new(crate::launcher_env::testing::LAUNCHER);
+    l.set(&offered(&l.script), true);
+    let install = Install::new();
+    install.set_ray_tracing(true);
+    install.put_earlier_d3dmetal(Arch::Intel);
+    let held = view(&l.script, &install.ray_tracing(), Some("DLSS stays off."));
+    assert!(!held.earlier_library);
+    assert_eq!(held.report.summary, Summary::Patched);
 }
 
 #[test]

@@ -1151,7 +1151,7 @@ extension BackendEngine {
     static func frameGeneration(_ found: CuveeBackend.FrameGeneration) -> FrameGeneration {
         FrameGeneration(
             state: state(found.report.summary), unpaced: state(found.unpaced.summary), refusal: found.refusal,
-            waitsOnRayTracing: found.waitsOnRayTracing)
+            waitsOnRayTracing: found.waitsOnRayTracing, earlierLibrary: found.earlierLibrary)
     }
 
     static func rayTracing(_ found: CuveeBackend.RayTracing) -> RayTracing {

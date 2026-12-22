@@ -2273,6 +2273,7 @@ fn the_frame_generation_line_goes_in_and_out_on_copies_of_each_real_launcher() {
             unpaced: crate::frame_generation::pacing_status(&copy),
             intel: None,
             arm: None,
+            earlier_library: false,
         };
         let both = crate::frame_generation::set(&copy, &view, false, &PerlCheck);
         assert!(

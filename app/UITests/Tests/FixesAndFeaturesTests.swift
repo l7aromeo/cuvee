@@ -422,6 +422,29 @@ final class FixesAndFeaturesTests: UITestCase {
         XCTAssertTrue(dlss.waitForExistence(timeout: Self.timeout), "no line about DLSS under the switch")
     }
 
+    /// frameGenerationEarlier has both switches on over an earlier Cuvee's
+    /// library: each reads off as an earlier version's, and frame generation
+    /// turned on alone updates it, with ray tracing's badge following.
+    func testFrameGenerationReadsAsAnEarlierVersionsUntilItsLibraryIsUpdated() throws {
+        let app = try launchListed(["--sample=frameGenerationEarlier"], runners: [Self.preview])
+        let row = try openRow(of: Self.preview, in: app)
+        let earlier = try expect(
+            Self.frameGeneration, in: row, of: Self.preview, on: false, badge: "Earlier version")
+        XCTAssertTrue(earlier.isEnabled, "the frame generation switch cannot be turned to update its library")
+        clickInView(earlier, in: app)
+        let line = row.descendants(matching: .any).identified(Self.frameGeneration.line)
+        XCTAssertTrue(
+            line.staticTexts.showing("Queued to make 3x and 4x frames with this version of Cuvee's library.")
+                .waitForExistence(timeout: Self.timeout), "frame generation's queued line")
+        app.buttons.labeled("Apply").click()
+        XCTAssertTrue(
+            line.staticTexts.showing(Self.done).waitForExistence(timeout: Self.timeout), "no Done under it")
+        for item in [Self.frameGeneration, Self.rayTracing] {
+            let badge = row.descendants(matching: .any).identified(item.badge)
+            XCTAssertTrue(wait { badge.value as? String == "Patched" }, "\(item.name) does not read as updated")
+        }
+    }
+
     /// Where frame generation is off, no pacing switch shows under it.
     func testPacingHidesWhileFrameGenerationIsOff() throws {
         let app = try launchListed()

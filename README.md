@@ -289,6 +289,9 @@ nothing, and a switch Cuvee does not support there shows no chips.
     both on queues them together: one Apply turns on ray tracing's fix
     first, then this. If the fix does not finish, this switch waits and
     says so.
+  - After an update of Cuvee brings a new library, it reads *Earlier
+    version*: games still use the old one. Turning the switch on and
+    applying puts the new one in place, with no need to turn it off first.
   - The switch adds one line to `bin/wine` that sets `CUVEE_MFG=1` before
     the bottle's own variables. A bottle that sets `CUVEE_MFG` to `0` in its
     own environment variables keeps D3DMetal's own 2x. Nothing in a bottle

@@ -1,10 +1,11 @@
 import Foundation
 
 /// What the engine found of a CrossOver's multi frame generation switch: the
-/// state of its line in the launcher, and whether some kind of bottle can
-/// use it.
+/// state of its line in the launcher, whether some kind of bottle can use
+/// it, and whether an earlier Cuvee's library makes its frames.
 public struct FrameGeneration: Sendable, Hashable {
-    /// The line's state in CrossOver's launcher, bin/wine.
+    /// The line's state in CrossOver's launcher, bin/wine; an earlier
+    /// version's where the line is on over an earlier Cuvee's library.
     public var state: PatchState
     /// The state of the line that leaves its frames unpaced: original while
     /// they are paced to the display, the default.
@@ -15,14 +16,19 @@ public struct FrameGeneration: Sendable, Hashable {
     /// No kind can use it yet, and some kind waits only on Fix ray tracing
     /// crashes: turned on first in the same Apply, this switch can turn on.
     public var waitsOnRayTracing: Bool
+    /// An earlier Cuvee's library makes the frames, line or no line: turning
+    /// the switch on puts this one's in place first.
+    public var earlierLibrary: Bool
 
     public init(
-        state: PatchState, unpaced: PatchState = .original, refusal: String? = nil, waitsOnRayTracing: Bool = false
+        state: PatchState, unpaced: PatchState = .original, refusal: String? = nil, waitsOnRayTracing: Bool = false,
+        earlierLibrary: Bool = false
     ) {
         self.state = state
         self.unpaced = unpaced
         self.refusal = refusal
         self.waitsOnRayTracing = waitsOnRayTracing
+        self.earlierLibrary = earlierLibrary
     }
 }
 
@@ -46,7 +52,10 @@ extension AppModel {
         guard switchTarget(.frameGeneration, of: runner) != .off else {
             return .change(Self.frameGenerationTurnOff)
         }
-        guard let refusal = switchState.refusal else { return .change(Self.frameGenerationTurnOn) }
+        guard let refusal = switchState.refusal else {
+            let updates = switchState.state == .patchedEarlierIdentity
+            return .change(updates ? Self.frameGenerationUpdate : Self.frameGenerationTurnOn)
+        }
         if switchState.waitsOnRayTracing, rayTracingQueuedOn(runner) {
             return .change(Self.frameGenerationTurnOnAfterRayTracing)
         }
@@ -76,15 +85,25 @@ extension AppModel {
     /// What the queued change does to `runner`, for Review.
     func frameGenerationReviewItem(_ key: ResultKey, of runner: Runner) -> ReviewItem {
         let on = switchTarget(.frameGeneration, of: runner) != .off
+        // Over an earlier library the line is there already.
+        let updatesOnly = on && runner.frameGeneration?.state == .patchedEarlierIdentity
+        let adds = on && !updatesOnly
+        let updates = on && runner.frameGeneration?.earlierLibrary == true
+        let changes = [
+            on ? nil : Self.frameGenerationTakesOut, adds ? Self.frameGenerationAdds : nil,
+            updates ? Self.frameGenerationReplacesLibrary : nil,
+        ]
         return ReviewItem(
             key: key, title: PatchSection.frameGeneration.title, target: runner.name,
-            does: on ? Self.frameGenerationTurnsOn : Self.frameGenerationTurnsOff, downloads: nil,
-            replaces: on ? Self.frameGenerationAdds : Self.frameGenerationTakesOut, keeps: on ? Self.switchKeeps : nil,
-            cannotKeep: nil)
+            does: updatesOnly
+                ? Self.frameGenerationUpdates : on ? Self.frameGenerationTurnsOn : Self.frameGenerationTurnsOff,
+            downloads: nil, replaces: changes.compactMap { $0 }.joined(separator: " "),
+            keeps: adds ? Self.switchKeeps : nil, cannotKeep: nil)
     }
 
     static let frameGenerationTurnOn = "make 3x and 4x frames in D3DMetal bottles with DLSS on"
     static let frameGenerationTurnOnAfterRayTracing = "\(frameGenerationTurnOn), once ray tracing crashes are fixed"
+    static let frameGenerationUpdate = "make 3x and 4x frames with this version of Cuvee's library"
     static let frameGenerationTurnOff = "leave games D3DMetal's own 2x frame generation"
     nonisolated public static let frameGenerationCrossOverOnly =
         "Only CrossOver's bottles can load Cuvee's D3DMetal library."
@@ -102,6 +121,10 @@ extension AppModel {
     nonisolated static let frameGenerationTurnsOn =
         "Has Cuvee's D3DMetal library make the frames between real ones in every D3DMetal bottle with DLSS on, "
         + "so games can offer 3x and 4x."
+    nonisolated static let frameGenerationUpdates =
+        "Has this version of Cuvee's D3DMetal library make the frames between real ones, in place of an earlier one."
+    nonisolated static let frameGenerationReplacesLibrary =
+        "Puts this version's cuvee-d3dmetal.dylib in place of the one an earlier Cuvee put beside Wine."
     nonisolated static let frameGenerationTurnsOff = "Games get D3DMetal's own 2x frame generation again."
     nonisolated static let frameGenerationAdds =
         "Adds a line to CrossOver's launcher, bin/wine, that sets CUVEE_MFG=1 before each bottle's own settings."

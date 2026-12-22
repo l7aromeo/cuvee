@@ -2982,6 +2982,7 @@ fn whom_the_ray_tracing_switch_covers_crosses_as_it_is() {
             arm,
             intel_on: true,
             arm_on: false,
+            earlier: vec![],
         };
         let absent = || core::RayTracingCover::Absent;
         let fix = RayTracing::from(view(cover.clone(), absent()));
@@ -3226,6 +3227,7 @@ fn the_frame_generation_switch_crosses_with_each_kind_s_reason() {
             unpaced: unpaced(),
             intel: intel.map(str::to_owned),
             arm: arm.map(str::to_owned),
+            earlier_library: !waits,
         });
         assert_eq!(
             crossed,
@@ -3236,6 +3238,7 @@ fn the_frame_generation_switch_crosses_with_each_kind_s_reason() {
                 arm: arm.map(str::to_owned),
                 refusal: refusal.map(str::to_owned),
                 waits_on_ray_tracing: waits,
+                earlier_library: !waits,
             }
         );
     }

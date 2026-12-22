@@ -629,6 +629,8 @@ impl Engine {
     /// on the conditions any patch of the install is, for Yaagl, and, when
     /// turning on, where no kind of bottle can use it as the disk reads
     /// now: a ray tracing switch turned on earlier in the same run counts.
+    /// Turning on puts this Cuvee's library in place of an earlier one's
+    /// first.
     pub fn set_frame_generation(
         &self,
         runner: &Path,
@@ -638,15 +640,32 @@ impl Engine {
         let install =
             self.crossover_only(runner, "multi frame generation is for CrossOver only")?;
         let files = install.launcher_env_files(&self.paths);
-        let (existing, created) = files.paths();
+        let libraries = self.ray_tracing_files(&install);
+        let view = self.frame_generation_status(&install);
+        let updates = on && view.earlier_library;
+        let (mut existing, mut created) = files.paths();
+        if updates {
+            let (beside, kept) = libraries.wine.paths();
+            existing.extend(beside);
+            created.extend(kept);
+        }
         self.may_write(&install, &existing, &created)?;
+        let updated = updates.then(|| {
+            sink.step("Updating the library that makes the frames");
+            ray_tracing::update(&libraries, self.signer.as_ref())
+        });
         sink.step(if on {
             "Turning on multi frame generation"
         } else {
             "Turning off multi frame generation"
         });
-        let view = self.frame_generation_status(&install);
-        let report = frame_generation::set(&files.script, &view, on, self.checker.as_ref());
+        let checker = self.checker.as_ref();
+        let report = match updated {
+            Some(update) => {
+                frame_generation::turn_on_updated(&files.script, &view, update, checker)
+            }
+            None => frame_generation::set(&files.script, &view, on, checker),
+        };
         Ok(finished(sink, &install, report))
     }
 

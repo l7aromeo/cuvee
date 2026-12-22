@@ -52,7 +52,7 @@ const D3DMETAL_NAME: &str = "@loader_path/cuvee-d3dmetal.dylib";
 const SETTINGS_FILE: &str = "cuvee.conf";
 /// The identifiers ad hoc signing gives the installed copies.
 const IDENTIFIER: &str = "cuvee";
-const D3DMETAL_IDENTIFIER: &str = "cuvee-d3dmetal";
+pub(crate) const D3DMETAL_IDENTIFIER: &str = "cuvee-d3dmetal";
 /// A Mach-O header's file type for a dynamic library (MH_DYLIB).
 const MH_DYLIB: u32 = 6;
 /// Offset of the file type in a Mach-O header.
@@ -858,6 +858,11 @@ pub(crate) mod testing {
     /// This app's file D3DMetal is opened through, as tests bundle it.
     pub(crate) fn d3dmetal() -> Vec<u8> {
         d3dmetal_of(&[0x55, 0x48, 0x89, 0xe5, 0x5d, 0xc3])
+    }
+
+    /// The file D3DMetal is opened through as an earlier Cuvee installed it.
+    pub(crate) fn earlier_d3dmetal() -> Vec<u8> {
+        d3dmetal_of(&[0x31, 0xc0, 0xc3])
     }
 
     /// A library an earlier version of Cuvee installed: other code.

@@ -32,7 +32,12 @@
 //!    can only be turned off while multi frame generation is on, and turning
 //!    that off takes both lines out. A bottle's own `CUVEE_MFG_PACING`
 //!    still wins.
+//! 5. Where the line is on but the library that makes the frames is one an
+//!    earlier Cuvee wrote, the switch reads as an earlier version's.
+//!    Turning it on puts this Cuvee's library in place first, whether or not
+//!    the line is there, and leaves the line as it is where that fails.
 
+use crate::library::stopped;
 use crate::ray_tracing::{Cover, RayTracingView};
 use crate::reach::{GraphicsLayer, Reach};
 use crate::report::{Outcome, Report, Summary};
@@ -86,7 +91,9 @@ const NO_D3DMETAL_ARM: &str = "This CrossOver's Arm bottles do not run D3DMetal.
 /// can use it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameGenerationView {
-    /// The launcher's line, patched where `bin/wine` sets `CUVEE_MFG=1`.
+    /// The launcher's line, patched where `bin/wine` sets `CUVEE_MFG=1`,
+    /// and while it is, each library making the frames that an earlier Cuvee
+    /// wrote.
     pub report: Report,
     /// The line that leaves frames unpaced, patched where `bin/wine` sets
     /// `CUVEE_MFG_PACING=uncapped`; original where frames are paced.
@@ -95,6 +102,10 @@ pub struct FrameGenerationView {
     pub intel: Option<String>,
     /// Why Arm bottles cannot use it; `None` where they can.
     pub arm: Option<String>,
+    /// A kind of bottle that can use it has the frames made by a library an
+    /// earlier Cuvee wrote, line or no line: turning it on puts this one's
+    /// in place.
+    pub earlier_library: bool,
 }
 
 impl FrameGenerationView {
@@ -141,8 +152,13 @@ pub(crate) fn view(
     ray_tracing: &RayTracingView,
     dlss_off: Option<&str>,
 ) -> FrameGenerationView {
-    let report = status(script);
+    let mut report = status(script);
     let unpaced = pacing_status(script);
+    let earlier_library = dlss_off.is_none() && !ray_tracing.earlier.is_empty();
+    if earlier_library && report.summary == Summary::Patched {
+        report.files.extend(ray_tracing.earlier.iter().cloned());
+        report = Report::new(report.files);
+    }
     let why = |arch: Arch| -> Option<String> {
         if let Some(why) = dlss_off {
             return Some(why.to_owned());
@@ -167,6 +183,7 @@ pub(crate) fn view(
         unpaced,
         intel: why(Arch::Intel),
         arm: why(Arch::Arm),
+        earlier_library,
     }
 }
 
@@ -235,6 +252,26 @@ pub(crate) fn set(
         script::turn(script, FRAME_GENERATION_EDIT_INDEX, false, checker)
     };
     Report::new(vec![line, unpaced])
+}
+
+/// Turns it on once `update` has put this Cuvee's library in place of an
+/// earlier one: reports what changed of that, then the line, which stays as
+/// it is where the library could not be replaced.
+pub(crate) fn turn_on_updated(
+    script: &Script,
+    view: &FrameGenerationView,
+    update: Report,
+    checker: &dyn Checker,
+) -> Report {
+    let mut files = update.files;
+    files.retain(|file| file.outcome != Outcome::Unchanged);
+    let line = if files.iter().any(|file| stopped(&file.outcome)) {
+        status(script)
+    } else {
+        set(script, view, true, checker)
+    };
+    files.extend(line.files);
+    Report::new(files)
 }
 
 /// Paces frames to the display (`paced`), by taking the line that leaves

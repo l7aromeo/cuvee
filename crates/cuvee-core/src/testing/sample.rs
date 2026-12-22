@@ -44,7 +44,7 @@ use crate::{
 };
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 31] = [
+pub const SCENARIOS: [&str; 32] = [
     "typical",
     "fresh",
     "allStates",
@@ -76,6 +76,7 @@ pub const SCENARIOS: [&str; 31] = [
     "rayTracingNeedsGptk",
     "rayTracingD3DMetalReplaced",
     "rayTracingIntelOnly",
+    "frameGenerationEarlier",
 ];
 
 /// The file among the sample disks that a build of them holds an
@@ -126,6 +127,7 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "rayTracingNeedsGptk" => ray_tracing::needs_gptk,
         "rayTracingD3DMetalReplaced" => ray_tracing::d3dmetal_replaced,
         "rayTracingIntelOnly" => ray_tracing::intel_only,
+        "frameGenerationEarlier" => ray_tracing::frame_generation_earlier,
         _ => {
             return Err(format!(
                 "no sample scenario is called {scenario}; there are {}",

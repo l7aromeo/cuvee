@@ -2313,6 +2313,92 @@ fn frame_pacing_is_blocked_while_crossover_or_its_wine_runs() {
     assert_eq!(launcher_text(&job), crate::launcher_env::testing::LAUNCHER);
 }
 
+/// `job`'s ray tracing files and `engine`'s line put in with an earlier
+/// Cuvee's library, the line only where `line`.
+fn with_earlier_frame_library(job: &Job, engine: &Engine, line: bool) {
+    engine
+        .set_ray_tracing(&job.app, true, &Heard::default())
+        .unwrap();
+    if line {
+        engine
+            .set_frame_generation(&job.app, true, &Heard::default())
+            .unwrap();
+    }
+    let library = job.dir.path().join(crate::engine::SAMPLE_D3DMETAL_LIBRARY);
+    fs::write(&library, crate::library::testing::earlier_d3dmetal()).unwrap();
+    engine
+        .set_ray_tracing(&job.app, true, &Heard::default())
+        .unwrap();
+    fs::write(&library, crate::library::testing::d3dmetal()).unwrap();
+}
+
+/// Turning it on over an earlier Cuvee's library puts this one's in first,
+/// with the line there already or not, and both switches then read as on.
+#[test]
+fn multi_frame_generation_updates_an_earlier_library_as_it_turns_on() {
+    use crate::Summary;
+    for (line, before) in [
+        (true, Summary::PatchedEarlierIdentity),
+        (false, Summary::Original),
+    ] {
+        let job = Job::new();
+        let engine = frame_generation_engine(&job);
+        with_earlier_frame_library(&job, &engine, line);
+        let summaries = || {
+            let runner = engine.inspect_runner(&job.app).unwrap();
+            (
+                runner.frame_generation.unwrap().report.summary,
+                runner.ray_tracing.unwrap().report.summary,
+            )
+        };
+        assert_eq!(summaries(), (before, Summary::PatchedEarlierIdentity));
+        let heard = Heard::default();
+        let report = engine.set_frame_generation(&job.app, true, &heard).unwrap();
+        assert_eq!(report.runner.outcome, TargetOutcome::Done, "{report:#?}");
+        assert_eq!(
+            *heard.steps.borrow(),
+            [
+                "Updating the library that makes the frames",
+                "Turning on multi frame generation"
+            ]
+        );
+        assert_eq!(summaries(), (Summary::Patched, Summary::Patched));
+        assert!(launcher_text(&job).contains(FRAME_GENERATION_LINE));
+    }
+}
+
+/// The library is written only by turning it on, so only that needs it to
+/// be writable; turning it off leaves the library an earlier Cuvee's.
+#[test]
+fn an_earlier_library_that_cannot_be_written_blocks_turning_on_and_not_off() {
+    use std::os::unix::fs::PermissionsExt;
+    let job = Job::new();
+    let engine = frame_generation_engine(&job);
+    with_earlier_frame_library(&job, &engine, true);
+    let library = job
+        .app
+        .join("Contents/SharedSupport/CrossOver/lib/wine/x86_64-unix/cuvee-d3dmetal.dylib");
+    fs::set_permissions(&library, fs::Permissions::from_mode(0o444)).unwrap();
+    let locked = engine.set_frame_generation(&job.app, true, &Heard::default());
+    assert!(
+        matches!(&locked, Err(Error::Blocked { reasons })
+            if reasons == &[Blocker::NotWritable { path: library.clone() }]),
+        "{locked:?}"
+    );
+    let before = fs::read(&library).unwrap();
+    let heard = Heard::default();
+    let off = engine
+        .set_frame_generation(&job.app, false, &heard)
+        .unwrap();
+    assert_eq!(off.runner.outcome, TargetOutcome::Done, "{off:#?}");
+    assert_eq!(
+        *heard.steps.borrow(),
+        ["Turning off multi frame generation"]
+    );
+    assert_eq!(launcher_text(&job), crate::launcher_env::testing::LAUNCHER);
+    assert_eq!(fs::read(&library).unwrap(), before);
+}
+
 #[test]
 fn multi_frame_generation_is_refused_while_ray_tracing_is_off() {
     let job = Job::new();

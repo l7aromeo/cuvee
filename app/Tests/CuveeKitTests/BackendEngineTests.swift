@@ -1601,15 +1601,17 @@ func theVideoJobReachesTheEngineAsQueued(_ on: Bool, _ step: String) async throw
 }
 
 /// The engine's frame generation switch crosses with its pacing line, why
-/// it cannot be turned on and whether it waits on the ray tracing switch.
+/// it cannot be turned on, whether it waits on the ray tracing switch and
+/// whether its library is an earlier one.
 @Test(arguments: [(nil, false), ("made-up reason", false), ("made-up reason", true)] as [(String?, Bool)])
 func theFrameGenerationSwitchComesAcrossWithWhyItIsHeld(_ refusal: String?, _ waits: Bool) {
     let found = CuveeBackend.FrameGeneration(
         report: CuveeBackend.PatchReport(files: [], summary: .patched),
         unpaced: CuveeBackend.PatchReport(files: [], summary: .patchedUnsigned), intel: "made-up intel reason",
-        arm: nil, refusal: refusal, waitsOnRayTracing: waits)
+        arm: nil, refusal: refusal, waitsOnRayTracing: waits, earlierLibrary: !waits)
     #expect(
         BackendEngine.frameGeneration(found)
             == CuveeKit.FrameGeneration(
-                state: .patched, unpaced: .patchedUnsigned, refusal: refusal, waitsOnRayTracing: waits))
+                state: .patched, unpaced: .patchedUnsigned, refusal: refusal, waitsOnRayTracing: waits,
+                earlierLibrary: !waits))
 }

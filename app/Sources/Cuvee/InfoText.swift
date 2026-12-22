@@ -223,6 +223,9 @@ enum InfoText {
         of bottle, Intel or Arm, that switch reaches. Where that switch is off, turning both on \
         queues them together, and one Apply turns on both.
 
+        Earlier version means the library beside D3DMetal is one an earlier Cuvee put there. Turning \
+        the switch on and applying puts this version's in its place.
+
         Cuvee adds a line to CrossOver's launcher, bin/wine, that sets CUVEE_MFG=1 before each \
         bottle's own settings, and signs it again. Nothing in a bottle changes. Turning it off takes \
         out that line only.

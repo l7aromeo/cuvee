@@ -105,11 +105,15 @@ pub struct RayTracingView {
     pub report: Report,
     pub intel: Cover,
     pub arm: Cover,
-    /// Every file of the switch for Intel bottles reads as on, so their
-    /// games open D3DMetal through Cuvee's file.
+    /// Every file of the switch for Intel bottles is there, written by this
+    /// Cuvee or an earlier one, so their games open D3DMetal through
+    /// Cuvee's file.
     pub intel_on: bool,
     /// The same for Arm bottles.
     pub arm_on: bool,
+    /// The files covered bottles open D3DMetal through that an earlier
+    /// Cuvee wrote. Turning multi frame generation on replaces them.
+    pub earlier: Vec<FileReport>,
 }
 
 impl RayTracingView {
@@ -143,6 +147,8 @@ pub(crate) struct Files {
 
 /// How many files of a folder the switch writes.
 const FILES: usize = 4;
+/// Where the file D3DMetal is opened through is among them.
+const D3DMETAL: usize = 2;
 
 /// One folder, judged.
 struct Judged {
@@ -178,6 +184,24 @@ impl Judged {
             on,
             states,
         }
+    }
+
+    /// Whether games open D3DMetal through Cuvee's file: every file of the
+    /// switch is there, whichever Cuvee wrote it.
+    fn opens_ours(&self) -> bool {
+        self.on
+            && self
+                .states
+                .iter()
+                .all(|s| matches!(s, FileState::Patched | FileState::PatchedEarlierIdentity))
+    }
+
+    /// Whether the file covered bottles open D3DMetal through is one an
+    /// earlier Cuvee wrote.
+    fn opens_earlier(&self) -> bool {
+        self.cover == Cover::Covered
+            && self.opens_ours()
+            && self.states[D3DMETAL] == FileState::PatchedEarlierIdentity
     }
 
     /// Whether the folder counts in the summary and takes a change.
@@ -257,9 +281,18 @@ pub(crate) fn view(files: &Files, signer: &dyn Signer) -> RayTracingView {
     let now = judge(files, signer);
     let before = now.each_ref().map(|j| j.states.clone());
     let report = report(files, &now, before, [Did::NOTHING, Did::NOTHING]);
-    let [intel_on, arm_on] = now
-        .each_ref()
-        .map(|j| j.on && j.states.iter().all(|s| *s == FileState::Patched));
+    let [intel_on, arm_on] = now.each_ref().map(Judged::opens_ours);
+    let earlier = files
+        .wine
+        .each()
+        .into_iter()
+        .zip(&now)
+        .filter(|(_, judged)| judged.opens_earlier())
+        .map(|(folder, judged)| {
+            let state = judged.states[D3DMETAL].clone();
+            d3dmetal_report(folder, state.clone(), state, Outcome::Unchanged)
+        })
+        .collect();
     let [intel, arm] = now.map(|j| j.cover);
     RayTracingView {
         report,
@@ -267,6 +300,7 @@ pub(crate) fn view(files: &Files, signer: &dyn Signer) -> RayTracingView {
         arm,
         intel_on,
         arm_on,
+        earlier,
     }
 }
 
@@ -315,16 +349,26 @@ fn reports(folder: &Folder, now: &Judged, before: [FileState; FILES], did: Did) 
     let before_the_settings = reports.len() - 1;
     reports.insert(
         before_the_settings,
-        FileReport {
-            label: folder.d3dmetal_label(),
-            path: folder.d3dmetal.clone(),
-            before: d3dmetal,
-            after: d3dmetal_now,
-            outcome: did.d3dmetal,
-            note: None,
-        },
+        d3dmetal_report(folder, d3dmetal, d3dmetal_now, did.d3dmetal),
     );
     reports
+}
+
+/// The report of the file D3DMetal is opened through in `folder`.
+fn d3dmetal_report(
+    folder: &Folder,
+    before: FileState,
+    after: FileState,
+    outcome: Outcome,
+) -> FileReport {
+    FileReport {
+        label: folder.d3dmetal_label(),
+        path: folder.d3dmetal.clone(),
+        before,
+        after,
+        outcome,
+        note: None,
+    }
 }
 
 /// What the switch reaches: each kind of bottle it covers, for games on
@@ -351,6 +395,21 @@ pub(crate) fn set(files: &Files, on: bool, signer: &dyn Signer) -> Report {
             false if judged.on => turn_off(folder, &judged.seen, signer),
             _ => Did::NOTHING,
         };
+    }
+    let before = judged.map(|j| j.states);
+    report(files, &judge(files, signer), before, did)
+}
+
+/// Puts this Cuvee's files in place of an earlier one's for each kind of
+/// bottle that opens D3DMetal through an earlier file, and leaves the other
+/// kind as it is, on or off.
+pub(crate) fn update(files: &Files, signer: &dyn Signer) -> Report {
+    let judged = judge(files, signer);
+    let mut did = [Did::NOTHING, Did::NOTHING];
+    for ((folder, judged), did) in files.wine.each().into_iter().zip(&judged).zip(&mut did) {
+        if judged.opens_earlier() {
+            *did = turn_on(folder, &judged.seen, signer);
+        }
     }
     let before = judged.map(|j| j.states);
     report(files, &judge(files, signer), before, did)
