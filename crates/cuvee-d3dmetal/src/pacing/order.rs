@@ -1,7 +1,8 @@
-//! The order frames reach the display in: each frame D3DMetal presents is
-//! numbered as it is presented, and each copy-out says whether a frame
-//! presented after it was copied out first. That would show the picture
-//! stepping forward, then back.
+//! The order one layer's frames reach the display in: each frame D3DMetal
+//! presents on it is numbered as it is presented, and each copy-out says
+//! whether a frame presented after it was copied out first. That would show
+//! the picture stepping forward, then back. Another layer's frames are shown
+//! apart from them, in an order of their own.
 //!
 //! Copied out in order, two frames can still be shown in the other one:
 //! Core Animation showed copies whose GPU work ended together in either
@@ -13,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(test)]
 mod tests;
 
-/// Presents numbered and copied out, across threads.
+/// One layer's presents numbered and copied out, across threads.
 #[derive(Debug, Default)]
 pub struct Order {
     /// The last number given.
@@ -22,8 +23,8 @@ pub struct Order {
     copied: AtomicU64,
 }
 
-/// The copy-out before each one: what it waits for on the GPU, so that
-/// its copy ends after that one's. Two frames are copied out together when
+/// The copy-out before each one of a layer: what it waits for on the GPU, so
+/// that its copy ends after that one's. Two frames are copied out together when
 /// one waits behind the other for the next refresh
 /// ([`Meter::copy_at`](super::meter::Meter::copy_at)), and when a refilled
 /// batch's extra frame follows the frame before it; in a sample scene the
@@ -31,9 +32,9 @@ pub struct Order {
 /// those were shown in the other order.
 #[derive(Debug)]
 pub struct Before<E> {
-    /// The last copy-out: its layer, and the event and value it signals
-    /// when its copy has ended.
-    last: Option<(usize, E, u64)>,
+    /// The last copy-out: the event and value it signals when its copy has
+    /// ended.
+    last: Option<(E, u64)>,
 }
 
 impl<E> Default for Before<E> {
@@ -47,12 +48,10 @@ impl<E> Before<E> {
         Self { last: None }
     }
 
-    /// A copy-out for `layer` that signals `event` with `value` when its
-    /// copy has ended: the event and value of the copy-out before it, when
-    /// that was the same layer's. Another layer's is shown apart from it.
-    pub fn copy(&mut self, layer: usize, event: E, value: u64) -> Option<(E, u64)> {
-        let (before, event, value) = self.last.replace((layer, event, value))?;
-        (before == layer).then_some((event, value))
+    /// A copy-out that signals `event` with `value` when its copy has ended:
+    /// the event and value of the copy-out before it.
+    pub fn copy(&mut self, event: E, value: u64) -> Option<(E, u64)> {
+        self.last.replace((event, value))
     }
 }
 

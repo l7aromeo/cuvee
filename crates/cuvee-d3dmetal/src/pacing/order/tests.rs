@@ -38,22 +38,12 @@ fn the_same_frame_copied_again_is_in_order() {
 }
 
 #[test]
-fn a_copy_out_waits_for_the_one_before_it_on_its_layer() {
+fn a_copy_out_waits_for_the_one_before_it() {
     let mut before = Before::new();
-    assert_eq!(before.copy(1, "a", 2), None, "the first waits for none");
-    assert_eq!(before.copy(1, "b", 4), Some(("a", 2)));
+    assert_eq!(before.copy("a", 2), None, "the first waits for none");
+    assert_eq!(before.copy("b", 4), Some(("a", 2)));
     // For the one before it only, not an older one.
-    assert_eq!(before.copy(1, "a", 6), Some(("b", 4)));
-}
-
-#[test]
-fn a_copy_out_does_not_wait_for_another_layers() {
-    let mut before = Before::new();
-    before.copy(1, "a", 2);
-    assert_eq!(before.copy(2, "b", 2), None);
-    // Nor for its own layer's from before the other's.
-    assert_eq!(before.copy(1, "c", 4), None);
-    assert_eq!(before.copy(1, "a", 6), Some(("c", 4)));
+    assert_eq!(before.copy("a", 6), Some(("b", 4)));
 }
 
 #[test]

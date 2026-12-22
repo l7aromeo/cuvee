@@ -48,7 +48,7 @@ mod screen;
 mod thread;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use cuvee_d3dmetal::pacing::decide::{Mode, PACING_ENV, Said};
 use cuvee_d3dmetal::pacing::drain::{Ask, DRAIN_ENV, Depth, SPACING_ENV, Spacing};
@@ -160,6 +160,8 @@ struct Layer {
     usage: MTLTextureUsage,
     ring: Ring,
     slots: Vec<copy::Slot>,
+    /// Its frames in their order, held by each of them too.
+    sequence: Arc<copy::Sequence>,
     pacer: Pacer,
     /// The longest a real frame took from its content time to the display.
     worst_real: f64,
@@ -180,6 +182,14 @@ struct Layer {
 fn own_drawable(l: &mut Layer, now: f64, waited: f64) {
     events::own_drawable(now, waited);
     l.pacer.skip();
+}
+
+/// Core Animation's own drawable of the layer `key` goes out before frames
+/// scheduled earlier: each of them, copied out after it, is out of order.
+fn bypassed(key: usize) {
+    if let Some(l) = shared().state().layer(key) {
+        l.sequence.order.bypassed();
+    }
 }
 
 struct State {
@@ -1022,6 +1032,7 @@ fn add(layer: &CAMetalLayer, key: usize, mode: Mode) -> Option<Layer> {
         usage,
         ring: Ring::default(),
         slots: Vec::new(),
+        sequence: Arc::new(copy::Sequence::new()),
         pacer,
         worst_real: 0.0,
         drain_said: 0.0,
@@ -1062,6 +1073,7 @@ fn slot_drawable(
         l.queue.clone(),
         used,
         shape,
+        l.sequence.clone(),
     )))
 }
 

@@ -2229,6 +2229,25 @@ fn a_frame_waits_a_second_at_most_for_those_scheduled_before_it() {
     assert!(said("it goes out first"), "{:#?}", log::lines());
 }
 
+/// Each layer's frames have an order of their own: one that goes out at once
+/// on another layer is not shown before those scheduled on this one.
+#[test]
+fn a_frame_of_another_layer_puts_none_of_this_ones_out_of_order() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    let _this = a_batch_no_drawable_comes_for(&device, &queue, &events);
+    draw(&layer(&device), &queue);
+    let (presented, copied, last) = presented_and_copied(&events);
+    assert_eq!(last.as_deref(), Some("P"), "it goes out at once");
+    assert_eq!(copied.last(), presented.last(), "and before the others");
+    unfair::serve_only_this(false);
+    let all = HELD_FRAMES + WHOLE.len() + 1;
+    assert_eq!(copies_completed(&events, all, COPIED_SOON), all);
+    assert!(!said(OUT_OF_ORDER), "{:#?}", log::lines());
+}
+
 /// Generated frames of a batch no ring has the slots for.
 const TOO_MANY: u32 = 40;
 

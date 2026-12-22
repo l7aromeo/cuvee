@@ -50,8 +50,9 @@ unsafe extern "C-unwind" fn next_drawable(layer: &CAMetalLayer, _selector: Sel) 
     }
     // Core Animation's own is shown as soon as D3DMetal presents it, so the
     // frames scheduled before it go first.
-    if !super::thread::follow(std::ptr::from_ref(layer) as usize) {
-        super::drawable::ORDER.bypassed();
+    let key = std::ptr::from_ref(layer) as usize;
+    if !super::thread::follow(key) {
+        super::bypassed(key);
     }
     real_drawable(layer).map_or(std::ptr::null_mut(), |d| {
         Retained::autorelease_return(d).cast::<AnyObject>()

@@ -9,21 +9,20 @@
 //! copy-outs have been measured to need ([`lead`]): each is timed from its
 //! drawable in hand to the GPU's end.
 //!
-//! Each copy-out waits on the GPU for the one before it, when that has not
-//! ended: Core Animation showed copies that ended together in either
-//! order ([`Before`]).
+//! Each copy-out waits on the GPU for the one before it on its layer, when
+//! that has not ended: Core Animation showed copies that ended together in
+//! either order ([`Before`]).
 
 #[cfg(test)]
 mod tests;
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use block2::RcBlock;
 use cuvee_d3dmetal::pacing::lead;
-use cuvee_d3dmetal::pacing::order::{Before, unended};
+use cuvee_d3dmetal::pacing::order::{Before, Order, unended};
 use cuvee_d3dmetal::pacing::ring::{Change, Shape, stale};
 use cuvee_d3dmetal::tally::Tally;
 use objc2::rc::Retained;
@@ -59,11 +58,22 @@ struct Sent(Retained<ProtocolObject<dyn MTLSharedEvent>>);
 // and release are thread-safe; it is reached only under the lock.
 unsafe impl Send for Sent {}
 
-/// The copy-out before the next one. D3DMetal's thread and the presenter
-/// both copy out.
-fn before() -> &'static Lock<Before<Sent>> {
-    static BEFORE: OnceLock<Lock<Before<Sent>>> = OnceLock::new();
-    BEFORE.get_or_init(|| Lock::new(Before::new()))
+/// One layer's frames in the order they are presented, held by each of them.
+pub(super) struct Sequence {
+    /// D3DMetal's presents on the layer, against the order copy-outs go in.
+    pub(super) order: Order,
+    /// The copy-out before the next one. D3DMetal's thread and the presenter
+    /// both copy out.
+    before: Lock<Before<Sent>>,
+}
+
+impl Sequence {
+    pub(super) fn new() -> Self {
+        Self {
+            order: Order::new(),
+            before: Lock::new(Before::new()),
+        }
+    }
 }
 
 /// Counts of what the copy-out did, for the trace.
@@ -262,9 +272,11 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
         );
     }
     let copied = frame.used.copied();
-    let last = before()
+    let last = frame
+        .sequence
+        .before
         .lock()
-        .copy(frame.key, Sent(frame.event.clone()), copied);
+        .copy(Sent(frame.event.clone()), copied);
     if let Some((Sent(last), value)) = last
         && unended(last.signaledValue(), value)
     {
@@ -277,7 +289,8 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
         blit.endEncoding();
     }
     buffer.encodeSignalEvent_value(event, copied);
-    if !super::drawable::ORDER.copied(frame.order.load(Ordering::Relaxed)) {
+    let number = frame.order.load(Ordering::Relaxed);
+    if !frame.sequence.order.copied(number) {
         log::count(
             &OVERTAKEN,
             format_args!(
