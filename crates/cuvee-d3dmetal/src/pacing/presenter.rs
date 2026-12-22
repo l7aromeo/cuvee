@@ -1,12 +1,12 @@
 //! The presenter's plan: which copy-out runs next, and how a thread waits
 //! for a time precisely.
 //!
-//! A scheduled frame's copy-out runs on the presenter thread at its time,
-//! its lead ([`lead`](super::lead)) before its slot. Timed
-//! waits on a condition variable wake late (up to 3.3 ms on the presenter,
-//! a steady 2 ms on D3DMetal's ordinary thread while the user was idle:
-//! timer coalescing), so a wait sleeps on the condition variable until a
-//! little before its time and spends the rest in precise timed waits
+//! A scheduled frame's copy-out runs on the presenter thread at its time
+//! ([`Meter::copy_at`](super::meter::Meter::copy_at)). Timed waits on a
+//! condition variable wake late (up to 3.3 ms on the presenter, a steady
+//! 2 ms on D3DMetal's ordinary thread while the user was idle: timer
+//! coalescing), so a wait sleeps on the condition variable until a little
+//! before its time and spends the rest in precise timed waits
 //! (`mach_wait_until`) ([`wake`]).
 //!
 //! The thread is a time-constraint thread, as Core Animation's and audio's
@@ -27,9 +27,10 @@ pub const SHORT_SLEEP: f64 = 0.00025;
 /// encode and a commit take 0.04 to 0.12 ms (measured on an M4 Pro),
 /// four times over for headroom.
 pub const COMPUTATION: f64 = 0.0005;
-/// How soon a copy-out must be done once begun, in seconds: well inside
-/// the lead it starts with (a refresh plus the copy lead, 7.4 ms at
-/// 144 Hz).
+/// How soon a copy-out must be done once due, in seconds: the scheduler
+/// runs the thread with the nearest such limit first. With this one the
+/// presenter began at most 0.13 ms after its time in traced runs, well
+/// inside the lead's margin ([`MARGIN`](super::lead::MARGIN)).
 pub const CONSTRAINT: f64 = 0.002;
 
 /// How to wait for a time.
@@ -137,7 +138,7 @@ impl<T> Jobs<T> {
 
     /// What to do at `now`. A job handed out to run counts how late it
     /// runs, unless the presenter was still busy with the one before
-    /// (a backlog, counted apart).
+    /// (counted apart: due together, or a backlog).
     pub fn next(&mut self, now: f64) -> Next<T> {
         let Some(first) = self.jobs.first() else {
             return Next::Idle;

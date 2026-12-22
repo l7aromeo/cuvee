@@ -117,6 +117,8 @@ fn streamline_named(
     let counted = first + seconds / 2.0;
     let end = first + seconds;
     let mut run = Run::default();
+    // When the last scheduled frame was flipped.
+    let mut flipped = f64::MIN;
     // (time on screen, content time), and real frames' (start, slot).
     let mut shown: Vec<(f64, f64)> = Vec::new();
     let mut reals: Vec<(f64, f64)> = Vec::new();
@@ -239,8 +241,14 @@ fn streamline_named(
         }
         let at = match fate {
             Fate::CopyAt { copy_at, .. } => {
-                // Flipped on the display's first vblank after its copy-out.
-                let at = next_refresh(first, refresh, copy_at.max(presenter) + COPY);
+                // Flipped on the display's first vblank after its copy-out,
+                // or on the one after the frame before it: Core Animation
+                // shows one frame a refresh, in the order they came. What
+                // the first frames, passed through, leave in its queue is
+                // left out: a drain takes that out, and there is none here.
+                let copied = copy_at.max(presenter) + COPY;
+                let at = next_refresh(first, refresh, copied).max(flipped + refresh);
+                flipped = at;
                 waiting.push(at);
                 at
             }

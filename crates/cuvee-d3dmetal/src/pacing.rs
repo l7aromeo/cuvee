@@ -14,9 +14,10 @@
 //! To present a frame at its refresh, the library owns the drawable it
 //! presents. D3DMetal renders into one of the library's own textures
 //! ([`ring`]); at D3DMetal's present the frame's fate is decided
-//! ([`decide`]), and shortly before its slot ([`lead`]) the presenter
-//! thread ([`presenter`]) takes a drawable of Core Animation's, copies the
-//! frame in and presents it at once.
+//! ([`decide`]), and shortly before its slot ([`lead`]), or sooner behind
+//! another frame ([`meter::Meter::copy_at`]), the presenter thread
+//! ([`presenter`]) takes a drawable of Core Animation's, copies the frame in
+//! and presents it at once.
 //!
 //! The ring holds at most [`ring::MOST_RING_BYTES`], about 600 MB: 8x at
 //! 4K HDR. A layer that would need more gets Core Animation's own

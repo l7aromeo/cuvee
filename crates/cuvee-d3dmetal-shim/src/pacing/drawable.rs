@@ -4,7 +4,7 @@
 //! D3DMetal renders into its texture, guarded by the slot's shared event
 //! on its own queue, and presents it by any of a drawable's present
 //! methods. The frame is then copied into a real drawable once, at once
-//! or by the presenter thread shortly before its slot.
+//! or by the presenter thread at the time its fate says.
 
 use std::collections::HashSet;
 use std::sync::Mutex;

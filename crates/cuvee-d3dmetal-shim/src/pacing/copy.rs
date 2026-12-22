@@ -5,9 +5,9 @@
 //! time: Core Animation shows a drawable presented for a time one refresh
 //! after the refresh asked for, whatever the time, while one presented at
 //! once reaches the display at the next refresh. So a scheduled frame is
-//! copied out shortly before its slot, by the lead its layer's copy-outs
-//! have been measured to need ([`lead`]):
-//! each is timed from its drawable in hand to the GPU's end.
+//! copied out shortly before the refresh it is for, by the lead its layer's
+//! copy-outs have been measured to need ([`lead`]): each is timed from its
+//! drawable in hand to the GPU's end.
 //!
 //! Each copy-out waits on the GPU for the one before it, when that has not
 //! ended: Core Animation showed copies that ended together in either
@@ -118,8 +118,8 @@ fn failure(status: MTLCommandBufferStatus, error: Option<Retained<NSError>>) -> 
 }
 
 /// The longest a copy-out's drawable may take to come before it is told:
-/// a copy-out has half a refresh to reach its vblank (3.5 ms at 144 Hz,
-/// 2.1 at 240), and a millisecond is a real part of that.
+/// a copy-out starts its lead before the vblank it is to make (about 1.7 ms
+/// in traced runs), and a millisecond is a real part of that.
 const SLOW_DRAWABLE: f64 = 0.001;
 
 /// The layer's drawable size and format.
@@ -187,9 +187,9 @@ pub(super) fn apply(
     true
 }
 
-/// Copies `frame` into a real drawable and presents it at once, for the
-/// refresh at `slot` when the presenter scheduled it. `ring` is the ring
-/// drawable's address, for the events.
+/// Copies `frame` into a real drawable and presents it at once, to be shown
+/// at `slot` when the presenter scheduled it. `ring` is the ring drawable's
+/// address, for the events.
 pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
     let layer = &*frame.layer;
     let now = shape_of(layer);

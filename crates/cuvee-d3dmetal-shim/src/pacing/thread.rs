@@ -1,5 +1,5 @@
-//! The presenter thread: each scheduled frame's copy-out at its time, its
-//! lead ([`lead`](cuvee_d3dmetal::pacing::lead)) before its slot.
+//! The presenter thread: each scheduled frame's copy-out at its time
+//! ([`Meter::copy_at`](cuvee_d3dmetal::pacing::meter::Meter::copy_at)).
 //!
 //! It is a time-constraint thread, as Core Animation's and audio's are, so
 //! its timed waits are not coalesced with other timers. It sleeps on a
@@ -58,7 +58,7 @@ pub(super) fn start() {
     });
 }
 
-/// Schedules `drawable`'s copy-out at `copy_at`, for the refresh at `slot`.
+/// Schedules `drawable`'s copy-out at `copy_at`, to be shown at `slot`.
 pub(super) fn schedule(drawable: Retained<Drawable>, copy_at: f64, slot: f64) {
     let plan = plan();
     let mut jobs = plan.jobs.lock();

@@ -5,8 +5,9 @@
 //!
 //! Each present gets a refresh of its own, `interval` refreshes after the
 //! one before, and a present waits while the swap chain's maximum frame
-//! latency of presents is queued. A present counts as queued until its
-//! copy-out starts, its lead ([`lead`](super::lead)) before its slot. That last stage is the library's own (Windows has none), so it
+//! latency of presents is queued. A present counts as queued until its lead
+//! ([`lead`](super::lead)) before its slot, when its copy-out starts at the
+//! latest. That last stage is the library's own (Windows has none), so it
 //! takes no place in the game's queue, and a latency of 1 holds the display
 //! rate as it does on Windows.
 

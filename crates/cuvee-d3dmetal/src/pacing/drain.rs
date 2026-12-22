@@ -53,11 +53,11 @@
 //! dropped, repeated or retimed, and each still shows its own moment. The
 //! floor rises there as it does after a drained batch.
 //!
-//! One frame's lateness is not the queue's depth. The schedule places a
-//! frame a refresh or two past its content slot for a few batches at a
-//! time and then on it again, with nothing queued deeper or shallower
-//! between. A round started from one such frame drains the spare away, the
-//! next frame on its slot reads the spare used up, the refill puts it back,
+//! One frame's lateness need not last. The schedule places a frame a
+//! refresh or two past its content slot for a few batches at a time and
+//! then on it again, and only so long is the queue that much deeper. A
+//! round started from one such frame drains the spare away, the next
+//! frame on its slot reads the spare used up, the refill puts it back,
 //! and the next frame pushed reads too deep: a drain or a refill every few
 //! batches for as long as the game runs, each drain a frame not shown. So a
 //! drain waits for [`STEADY`] frames in a row of which even the least late
@@ -94,7 +94,10 @@
 //! schedule running behind places a drained batch's frames on the slots in
 //! a row, and the drop shortens that backlog instead of leaving an empty
 //! refresh. From the content slot both read the same way, and frames shown
-//! nearer their content.
+//! nearer their content. A frame placed past its content slot, behind
+//! another, is copied out for its content slot all the same
+//! ([`Meter::copy_at`](super::meter::Meter::copy_at)), so the spare counted
+//! is one Core Animation has to show.
 //! A drop that brings no frame nearer its content (the window server
 //! compositing the window, which adds refreshes no drop removes) is a
 //! repeat by that measure, and two raise the floor; once frames show

@@ -34,6 +34,16 @@ fn decision(what: What, real: bool) -> Decision {
     }
 }
 
+/// [`settle`] for a frame that waits behind no other: where the meter placed
+/// it, it is copied out `ahead` seconds before its slot.
+fn settled(decision: Decision, fifo: &mut Fifo, interval: u32, now: f64, ahead: f64) -> Fate {
+    let copy_at = match decision.what {
+        What::PresentAt(at) => copy_start(at, ahead),
+        What::PassThrough | What::Dropped => f64::NAN,
+    };
+    settle(decision, copy_at, fifo, interval, now, ahead)
+}
+
 /// A queue on a 100 Hz grid through 1.0, latency 3.
 fn active_fifo() -> Fifo {
     let mut f = Fifo::default();
@@ -46,11 +56,11 @@ fn active_fifo() -> Fifo {
 fn without_vsync_the_meters_decision_stands() {
     let mut f = active_fifo();
     assert_eq!(
-        settle(decision(What::PassThrough, true), &mut f, 0, 1.0, AHEAD),
+        settled(decision(What::PassThrough, true), &mut f, 0, 1.0, AHEAD),
         Fate::CopyNow
     );
     assert_eq!(
-        settle(decision(What::PresentAt(1.05), true), &mut f, 0, 1.0, AHEAD),
+        settled(decision(What::PresentAt(1.05), true), &mut f, 0, 1.0, AHEAD),
         Fate::CopyAt {
             copy_at: 1.05 - AHEAD,
             slot: 1.05
@@ -60,26 +70,24 @@ fn without_vsync_the_meters_decision_stands() {
 }
 
 #[test]
-fn a_scheduled_frame_is_copied_out_its_lead_before_its_slot() {
-    let mut f = Fifo::default();
-    let fate = settle(
-        decision(What::PresentAt(1.05), false),
-        &mut f,
-        0,
-        1.0,
-        0.002,
-    );
-    let Fate::CopyAt { copy_at, slot } = fate else {
-        panic!("{fate:?}");
-    };
-    assert_eq!(slot, 1.05);
-    assert!((copy_at - 1.048).abs() < 1e-12);
+fn a_frame_the_meter_placed_is_copied_out_when_the_meter_says() {
+    let mut f = active_fifo();
+    let placed = decision(What::PresentAt(1.05), false);
+    for interval in [0, 1] {
+        assert_eq!(
+            settle(placed, 1.038, &mut f, interval, 1.0, AHEAD),
+            Fate::CopyAt {
+                copy_at: 1.038,
+                slot: 1.05
+            }
+        );
+    }
 }
 
 #[test]
 fn with_vsync_a_slot_the_meter_placed_counts_as_queued() {
     let mut f = active_fifo();
-    settle(
+    settled(
         decision(What::PresentAt(1.05), false),
         &mut f,
         1,
@@ -92,16 +100,17 @@ fn with_vsync_a_slot_the_meter_placed_counts_as_queued() {
 #[test]
 fn with_vsync_an_unpaced_frame_gets_the_queues_slot() {
     let mut f = active_fifo();
-    let fate = settle(decision(What::PassThrough, false), &mut f, 1, 1.003, AHEAD);
+    let fate = settled(decision(What::PassThrough, false), &mut f, 1, 1.003, AHEAD);
     // The first refresh whose copy-out, half a refresh before it, is
     // still ahead.
-    let Fate::CopyAt { slot, .. } = fate else {
+    let Fate::CopyAt { copy_at, slot } = fate else {
         panic!("{fate:?}");
     };
     assert!((slot - 1.01).abs() < 1e-12, "{slot}");
+    assert!((copy_at - 1.005).abs() < 1e-12, "{copy_at}");
     // Interval 2: the next one two refreshes later.
     let Fate::CopyAt { slot, .. } =
-        settle(decision(What::PassThrough, false), &mut f, 2, 1.003, AHEAD)
+        settled(decision(What::PassThrough, false), &mut f, 2, 1.003, AHEAD)
     else {
         panic!("queued");
     };
@@ -113,7 +122,7 @@ fn with_vsync_but_no_phase_yet_an_unpaced_frame_is_copied_now() {
     let mut f = Fifo::default();
     f.display(REFRESH);
     assert_eq!(
-        settle(decision(What::PassThrough, true), &mut f, 1, 1.0, AHEAD),
+        settled(decision(What::PassThrough, true), &mut f, 1, 1.0, AHEAD),
         Fate::CopyNow
     );
 }
@@ -1091,8 +1100,10 @@ fn batches_named_after_their_first_present_are_paced_in_order() {
 /// drawable presented before a vblank is shown at the one after (copy to
 /// shown 8.6 ms at 144 Hz with nothing queued, runs 044818 and 145049).
 const CA_REFRESHES: usize = 1;
-/// Core Animation's drawables per layer: `nextDrawable` waits while all
-/// are queued or on screen.
+/// Core Animation's drawables per layer: `nextDrawable` waits while as many
+/// frames are still to be shown. A window's frame on screen has been
+/// composited, and its drawable is free (six traced runs: no wait behind
+/// two frames, up to a refresh behind three).
 const CA_POOL: usize = 3;
 /// Real frames in [`queued`]'s run: 16.7 s at 36 a second.
 const QUEUED_FRAMES: u64 = 600;
@@ -1113,6 +1124,9 @@ struct Queued {
     /// Counted frames shown more than one refresh after the one before:
     /// repeats.
     repeats: usize,
+    /// Counted frames shown at the first refresh their copy-out could make:
+    /// Core Animation had no other frame queued.
+    alone: usize,
     /// Counted frames' present to screen, in seconds.
     delay: Vec<f64>,
     /// Batches drained.
@@ -1256,8 +1270,8 @@ fn queued_game(
     let (depth, spacing) = drain.unwrap_or_default();
     p.set_drain_depth(depth);
     p.set_drain_spacing(spacing);
-    // Shown times, in order: copy j's drawable is free again once copy
-    // j + 1 replaced it on screen.
+    // Shown times, in order: copy j's drawable is free again once it is on
+    // screen.
     let mut shown: Vec<f64> = Vec::new();
     // What the presenter hears and when, delivered in order.
     let mut later: Vec<(f64, Heard)> = Vec::new();
@@ -1338,15 +1352,14 @@ fn queued_game(
             let mut start = copy_at.max(now).max(presenter_free);
             let j = shown.len();
             if j >= CA_POOL {
-                // The drawable of copy j - pool frees when copy j - pool + 1
-                // is on screen.
-                start = start.max(shown[j - CA_POOL + 1]);
+                start = start.max(shown[j - CA_POOL]);
             }
             let took = 0.0004;
             let end = start + took;
             presenter_free = end;
             copying.push(end);
-            let mut k = index(end) + CA_REFRESHES;
+            let first = index(end) + CA_REFRESHES;
+            let mut k = first;
             if let Some(&last) = shown.last() {
                 k = k.max(index(last) + 1);
             }
@@ -1362,6 +1375,7 @@ fn queued_game(
                     r.repeats += 1;
                     r.repeat_at.push(seen - 1.0);
                 }
+                r.alone += usize::from(k == first);
                 r.delay.push(seen - now);
                 let off = ((seen - slot) / refresh).round().max(0.0) as usize;
                 if r.late.len() <= off {
@@ -1474,6 +1488,30 @@ fn a_game_that_jitters_across_a_refreshs_edge_is_drained_for_its_stalls_alone() 
         "{:?}",
         r.late
     );
+}
+
+/// The most frames, in percent, that find no other frame in Core Animation's
+/// queue while a spare is kept: those before the spare is first there.
+const SELDOM_ALONE: usize = 1;
+
+/// A game held in `Sleep`, two of its frames due at one refresh now and then:
+/// the later one and those after it go a refresh on, which the drain counts as
+/// the spare. They wait in Core Animation's queue, not in the ring, so Core
+/// Animation has a frame ready at every refresh.
+#[test]
+fn the_spare_waits_in_core_animations_queue_when_frames_share_a_refresh() {
+    for generated in [1, 2] {
+        let game = Game {
+            generated,
+            sleeps: true,
+            jitter: 0.0005,
+            frames: 4 * QUEUED_FRAMES,
+            ..KEEPS_PACE
+        };
+        let r = queued_game(0, 0, 0, SPARE, 0, game);
+        let counted: usize = r.late.iter().sum();
+        assert!(r.alone * 100 < counted * SELDOM_ALONE, "{r:?}");
+    }
 }
 
 /// Real frames in two minutes at 36 a second.

@@ -24,9 +24,11 @@ pub struct Order {
 
 /// The copy-out before each one: what it waits for on the GPU, so that
 /// its copy ends after that one's. Two frames are copied out together when
-/// a refilled batch's extra frame follows the frame before it; in a sample
-/// scene their copies then ended within a microsecond in 21 of 344 such
-/// pairs, and 4 of those were shown in the other order.
+/// one waits behind the other for the next refresh
+/// ([`Meter::copy_at`](super::meter::Meter::copy_at)), and when a refilled
+/// batch's extra frame follows the frame before it; in a sample scene the
+/// copies of 21 of 344 such pairs ended within a microsecond, and 4 of
+/// those were shown in the other order.
 #[derive(Debug)]
 pub struct Before<E> {
     /// The last copy-out: its layer, and the event and value it signals

@@ -1,8 +1,10 @@
-//! How far ahead of its slot a frame's copy-out starts: long enough for
-//! the copy and its present to end before the slot's vblank, never so long
-//! that they end before the vblank a refresh earlier. With the layer's
-//! vsync on a copy-out flips at the first vblank after it ends, so one
-//! ending between the two flips at its slot, every time.
+//! How far ahead of the refresh it is for a frame's copy-out starts: long
+//! enough for the copy and its present to end before that refresh's vblank,
+//! never so long that they end before the vblank a refresh earlier. With the
+//! layer's vsync on a copy-out flips at the first vblank after it ends, so
+//! one ending between the two flips at its refresh, every time. That refresh
+//! is the frame's slot, or an earlier one for a frame that waits behind
+//! another ([`Meter::copy_at`](super::meter::Meter::copy_at)).
 //!
 //! The lead is measured: the slowest of the last copy-outs (their 99th
 //! percentile, from the drawable in hand to the GPU's end, [`copy_time`])
@@ -18,7 +20,7 @@ mod tests;
 use std::collections::VecDeque;
 
 /// The lead until it is measured, in refreshes: half of one, the middle of
-/// the refresh before the slot, as far from both vblanks as can be.
+/// the refresh before, as far from both vblanks as can be.
 pub const FIRST_LEAD: f64 = 0.5;
 
 /// Added to the slowest copy-out, in seconds: the presenter waking late
@@ -73,9 +75,9 @@ impl Lead {
         self.slowest
     }
 
-    /// How far before its slot a copy-out starts, with refreshes of
-    /// `refresh` seconds: half a refresh until measured, then the slowest
-    /// copy-out and the margin, at most [`most`].
+    /// How far before the refresh it is for a copy-out starts, with
+    /// refreshes of `refresh` seconds: half a refresh until measured, then
+    /// the slowest copy-out and the margin, at most [`most`].
     pub fn ahead(&self, refresh: f64) -> f64 {
         match self.slowest {
             None => FIRST_LEAD * refresh,
@@ -103,9 +105,9 @@ pub fn copy_time(started: f64, waited: f64, end: f64) -> f64 {
 }
 
 /// The longest lead: a refresh less the margin, so a copy-out never starts
-/// before the vblank a refresh ahead of its slot (it would flip there,
-/// early); never under half a refresh, on a display too fast for the
-/// margin.
+/// before the vblank a refresh ahead of the one it is for (it would flip
+/// there, early); never under half a refresh, on a display too fast for
+/// the margin.
 pub fn most(refresh: f64) -> f64 {
     (refresh - MARGIN).max(FIRST_LEAD * refresh)
 }

@@ -811,6 +811,74 @@ fn every_frame_of_a_late_batch_keeps_a_refresh_and_the_real_frame_goes_last() {
     assert_eq!(slots, [Some(1.04), Some(1.05), Some(1.06), Some(1.07)]);
 }
 
+/// The slots of `m`'s next `n` presents at 1.0295 and when their copy-outs
+/// start, in milliseconds past 1 s.
+fn slots_and_copies(m: &mut Meter, n: usize) -> Vec<(f64, f64)> {
+    let ms = |t: f64| ((t - 1.0) * 1e6).round() / 1e3;
+    (0..n)
+        .map(|_| {
+            let slot = at(m.present(1.0295)).expect("placed");
+            (ms(slot), ms(m.copy_at()))
+        })
+        .collect()
+}
+
+#[test]
+fn a_frame_whose_refresh_is_taken_is_copied_out_for_it_behind_the_one_there() {
+    // 4x with every frame late: the second and the third are both due at
+    // 1.05, so the third goes on 1.06 and pushes the real frame to 1.07.
+    // Copy-outs start half a refresh ahead.
+    let mut m = on_100_hz(3, 1.02);
+    assert_eq!(
+        slots_and_copies(&mut m, 4),
+        [(40.0, 35.0), (50.0, 45.0), (60.0, 45.0), (70.0, 55.0)]
+    );
+}
+
+#[test]
+fn a_frame_with_a_refresh_free_before_it_is_copied_out_for_its_slot_alone() {
+    // Capped at 80 a second on 100 Hz: the second frame is due at 1.05, but
+    // the pace puts it on 1.06. Core Animation would show it on 1.05, were
+    // it there. The third follows it on the next refresh.
+    let mut m = on_100_hz(3, 1.02);
+    m.set_target(Some(80.0));
+    assert_eq!(
+        slots_and_copies(&mut m, 3),
+        [(40.0, 35.0), (60.0, 55.0), (70.0, 55.0)]
+    );
+}
+
+#[test]
+fn a_frame_behind_another_is_known_when_the_phase_wanders() {
+    // The grid's phase, a shown time, comes 3 microseconds later: the third
+    // frame's slot is that much more than a refresh after the second's.
+    let mut m = on_100_hz(3, 1.02);
+    assert_eq!(slots_and_copies(&mut m, 2), [(40.0, 35.0), (50.0, 45.0)]);
+    m.shown(1.030_003, true);
+    assert_eq!(slots_and_copies(&mut m, 1), [(60.003, 45.003)]);
+}
+
+#[test]
+fn copy_outs_stay_in_order_when_the_lead_grows() {
+    // The third frame shares the second's refresh: a millisecond more lead
+    // would have it copied out first.
+    let mut m = on_100_hz(3, 1.02);
+    assert_eq!(slots_and_copies(&mut m, 2), [(40.0, 35.0), (50.0, 45.0)]);
+    m.set_ahead(0.006);
+    assert_eq!(slots_and_copies(&mut m, 2), [(60.0, 45.0), (70.0, 54.0)]);
+}
+
+#[test]
+fn a_frame_copied_out_sooner_lets_the_game_run_no_further_ahead() {
+    // As above: the third and the fourth frame are copied out at 1.045 and
+    // 1.055, a refresh before a copy-out for their slots.
+    let mut m = on_100_hz(3, 1.02);
+    m.set_ring(2);
+    slots_and_copies(&mut m, 4);
+    let room = m.room_at(1.0455);
+    assert!((room - 1.055).abs() < 1e-9, "{room}");
+}
+
 #[test]
 fn the_game_is_held_once_a_batch_waits_in_the_ring() {
     // 3x due at once on 100 Hz: three frames wait (copied out at 1.035,

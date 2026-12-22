@@ -74,8 +74,8 @@ impl Mode {
 pub enum Fate {
     /// Copy it out and present it as soon as it is rendered.
     CopyNow,
-    /// Copy it out at `copy_at`, its lead ([`Lead`]) before the refresh at
-    /// `slot` it is to be shown at.
+    /// Copy it out at `copy_at` ([`Meter::copy_at`]), to be shown at the
+    /// refresh at `slot`.
     CopyAt { copy_at: f64, slot: f64 },
     /// Not shown: a drained batch's dropped frame ([`Drain`]). Its ring
     /// drawable is free at once.
@@ -167,7 +167,7 @@ impl Pacer {
         self.lead_changed();
     }
 
-    /// How far before its slot a copy-out starts, in seconds.
+    /// How far before the refresh it is for a copy-out starts, in seconds.
     pub fn ahead(&self) -> f64 {
         self.lead.ahead(refresh_or_default(self.screen))
     }
@@ -406,7 +406,7 @@ impl Pacer {
             let fate = match decision.what {
                 What::PassThrough => Fate::CopyNow,
                 What::PresentAt(slot) => Fate::CopyAt {
-                    copy_at: copy_start(slot, self.ahead()),
+                    copy_at: self.meter.copy_at(),
                     slot,
                 },
                 What::Dropped => Fate::Drop,
@@ -434,8 +434,8 @@ impl Pacer {
                 .dropped(self.meter.last().map(|at| self.content_slot(at)));
         }
         self.note_extra(decision);
-        let ahead = self.ahead();
-        let fate = settle(decision, &mut self.fifo, self.interval, now, ahead);
+        let (copy_at, ahead) = (self.meter.copy_at(), self.ahead());
+        let fate = settle(decision, copy_at, &mut self.fifo, self.interval, now, ahead);
         (fate, decision)
     }
 
@@ -616,9 +616,17 @@ impl Pacer {
     }
 }
 
-/// The fate of a frame the meter decided on at `now`, with the queue at
-/// `interval` and copy-outs `ahead` of their slots.
-fn settle(decision: Decision, fifo: &mut Fifo, interval: u32, now: f64, ahead: f64) -> Fate {
+/// The fate of a frame the meter decided on at `now`, copied out at
+/// `copy_at` where it scheduled it, with the queue at `interval` and
+/// copy-outs `ahead` of their slots.
+fn settle(
+    decision: Decision,
+    mut copy_at: f64,
+    fifo: &mut Fifo,
+    interval: u32,
+    now: f64,
+    ahead: f64,
+) -> Fate {
     let mut what = decision.what;
     if interval >= 1 {
         let unpaced = match what {
@@ -631,14 +639,12 @@ fn settle(decision: Decision, fifo: &mut Fifo, interval: u32, now: f64, ahead: f
         };
         if unpaced && let Some(at) = fifo.place(now + ahead, interval) {
             what = What::PresentAt(at);
+            copy_at = copy_start(at, ahead);
         }
     }
     match what {
         What::Dropped => Fate::Drop,
         What::PassThrough => Fate::CopyNow,
-        What::PresentAt(slot) => Fate::CopyAt {
-            copy_at: copy_start(slot, ahead),
-            slot,
-        },
+        What::PresentAt(slot) => Fate::CopyAt { copy_at, slot },
     }
 }

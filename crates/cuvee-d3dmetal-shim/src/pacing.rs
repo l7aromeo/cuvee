@@ -3,11 +3,10 @@
 //! D3DMetal gets a slot of Cuvee's own ring from the layer's
 //! `nextDrawable` ([`hook`], [`drawable`]); what becomes of each frame it
 //! presents is `cuvee_d3dmetal::pacing`'s decision, carried out here: a
-//! copy into a real drawable at once, or by the presenter thread shortly
-//! before the frame's slot ([`copy`], [`thread`]). The game is held in
-//! Reflex's `Sleep` before each frame ([`reflex`]), and in `nextDrawable`
-//! while the pacer says so: a game that never calls `Sleep` is held there
-//! alone.
+//! copy into a real drawable at once, or by the presenter thread at the time
+//! decided ([`copy`], [`thread`]). The game is held in Reflex's `Sleep`
+//! before each frame ([`reflex`]), and in `nextDrawable` while the pacer
+//! says so: a game that never calls `Sleep` is held there alone.
 //!
 //! The NGX layer tells pacing of each batch frame generation starts, from
 //! the game's thread inside NGX's evaluate and release, so those calls

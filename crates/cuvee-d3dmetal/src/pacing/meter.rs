@@ -26,6 +26,14 @@
 //! textures from its present until its copy-out, shortly before its slot
 //! ([`lead`](super::lead)), so the game is held until a slot is free.
 //!
+//! A frame whose own refresh is taken by the one before it goes on the
+//! refresh after that one, but is copied out for its own already
+//! ([`Meter::copy_at`]). Core Animation shows one frame a refresh, in the
+//! order they came, so it shows this one no sooner for that. Until then it
+//! waits in Core Animation's queue, where a spare frame counts: with none
+//! there, a sample scene at 144 Hz missed 16 refreshes a minute though every
+//! frame was copied out in time, and 5 with one.
+//!
 //! The batch's count comes from the generator, which makes the frames, so
 //! it is never guessed from what Streamline announces or from the presents.
 //!
@@ -140,7 +148,9 @@ struct Reported {
 /// A frame waiting in the ring.
 #[derive(Clone, Copy, Debug)]
 struct Waiting {
-    /// When its copy-out starts.
+    /// When its copy-out starts at the latest, its lead before its slot. A
+    /// frame copied out sooner ([`Meter::copy_at`]) counts as waiting until
+    /// then all the same: the game is not to run further ahead for it.
     copied: f64,
     /// Whether it is a refilled batch's extra frame, Cuvee's own.
     extra: bool,
@@ -173,12 +183,15 @@ struct Need {
 #[derive(Clone, Debug)]
 pub struct Meter {
     refresh: f64,
-    /// How long before its slot a copy-out starts.
+    /// How long before the refresh it is for a copy-out starts.
     ahead: f64,
     /// A time a frame reached the display: the refresh grid's phase.
     anchor: Option<f64>,
     /// The latest slot scheduled.
     last: Option<f64>,
+    /// When its frame's copy-out starts ([`Meter::copy_at`]); 0 before the
+    /// first.
+    copy_at: f64,
     /// The latest frame's time before it was rounded to its refresh, so a
     /// pace between refreshes never drifts.
     ideal: Option<f64>,
@@ -248,6 +261,7 @@ impl Default for Meter {
             ahead: 0.0,
             anchor: None,
             last: None,
+            copy_at: 0.0,
             ideal: None,
             target: None,
             delay: 0.0,
@@ -291,7 +305,7 @@ impl Meter {
         self.ahead = FIRST_LEAD * refresh;
     }
 
-    /// Copy-outs start `ahead` seconds before their slot.
+    /// Copy-outs start `ahead` seconds before the refresh they are for.
     pub fn set_ahead(&mut self, ahead: f64) {
         self.ahead = ahead;
     }
@@ -527,6 +541,22 @@ impl Meter {
     /// The refresh the last scheduled frame was placed at.
     pub fn last(&self) -> Option<f64> {
         self.last
+    }
+
+    /// When the last scheduled frame's copy-out starts: its lead before its
+    /// slot, or before the refresh its delay gave it where the frame before
+    /// it takes the refresh right before its slot. It then waits behind that
+    /// one in Core Animation's queue.
+    pub fn copy_at(&self) -> f64 {
+        self.copy_at
+    }
+
+    /// The copy-out of the frame just placed starts its lead before the
+    /// refresh at `refresh`, and never before the one placed before it:
+    /// frames are shown in the order they are copied out, and the lead can
+    /// grow between two frames for one refresh.
+    fn copy_out_for(&mut self, refresh: f64) {
+        self.copy_at = self.copy_at.max(copy_start(refresh, self.ahead));
     }
 
     /// The latest batch reported had another generated frame encoded.
@@ -826,7 +856,13 @@ impl Meter {
             at = last;
             time = self.ideal.unwrap_or(time);
         }
-        self.pushed = at - self.slot(anchor, due);
+        let own = self.slot(anchor, due);
+        self.pushed = at - own;
+        // With a refresh free before its slot, it would be shown there if it
+        // came sooner. Rounded: the grid's phase is a shown time, which
+        // wanders by microseconds.
+        let behind = last.is_some_and(|last| ((at - last) / refresh).round() <= 1.0);
+        self.copy_out_for(if behind { own.min(at) } else { at });
         if self.in_ring(now) >= self.ring {
             self.overflow += 1;
         }
@@ -878,8 +914,8 @@ impl Meter {
     }
 
     /// When a frame shown at once, outside the ring, no longer overtakes
-    /// one scheduled before it: the last scheduled copy-out's start, while
-    /// it is still ahead of `now`; else `now`.
+    /// one scheduled before it: the start of a copy-out for the last slot
+    /// scheduled, while it is still ahead of `now`; else `now`.
     pub fn overtakes_until(&mut self, now: f64) -> f64 {
         self.in_ring(now);
         self.copies.back().map_or(now, |last| last.copied.max(now))
@@ -901,6 +937,7 @@ impl Meter {
         });
         self.most_in_ring = self.most_in_ring.max(self.copies.len());
         self.last = Some(at);
+        self.copy_out_for(at);
         self.ideal = Some(at);
         self.pending += 1;
         What::PresentAt(at)
