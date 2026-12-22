@@ -124,7 +124,7 @@ struct Slot {
     ready: AtomicU64,
 }
 
-/// The queue: any thread may push; one thread takes.
+/// The queue: any thread may push, one at a time takes.
 #[derive(Debug)]
 pub struct Handoff {
     slots: [Slot; SLOTS],
@@ -205,7 +205,7 @@ impl Handoff {
     }
 
     /// The oldest batch not yet taken, None when there is none. One
-    /// thread only takes.
+    /// thread at a time takes: the caller sees to that with a lock.
     pub fn take(&self) -> Option<Batch> {
         let position = self.taken.load(Ordering::Relaxed);
         let slot = &self.slots[position as usize % SLOTS];

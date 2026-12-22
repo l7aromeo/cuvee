@@ -7,7 +7,8 @@
 //! set and the markers it sent.
 //!
 //! They run on the game's threads, so they only add to a short list under
-//! a lock of their own; D3DMetal's thread takes it into the pacers.
+//! a lock of their own; D3DMetal's threads take it into the pacers, and so
+//! does the game's in `Sleep`.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -27,8 +28,8 @@ use super::lock::Lock;
 use super::{clock, screen};
 use crate::apple;
 
-/// Content times kept until D3DMetal's thread takes them: a few frames'
-/// worth, as the game runs at most a few frames ahead of its presents.
+/// Content times kept until they are taken: a few frames' worth, as the
+/// game runs at most a few frames ahead of its presents.
 const MOST_CONTENTS: usize = 16;
 
 /// The game's `PRESENT_START`s: recorded on the game's thread, read when

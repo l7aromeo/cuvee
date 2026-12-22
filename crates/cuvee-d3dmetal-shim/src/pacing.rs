@@ -10,7 +10,8 @@
 //!
 //! The NGX layer tells pacing of each batch frame generation starts, from
 //! the game's thread inside NGX's evaluate and release, so those calls
-//! never wait: a push into [`Handoff`], which D3DMetal's thread takes from.
+//! never wait: a push into [`Handoff`], which the thread that holds
+//! pacing's state takes from.
 //! Which frame of its batch each present shows is told by D3DMetal's
 //! copies out of the interpolator's outputs ([`handover`]).
 //!
@@ -790,6 +791,8 @@ pub(crate) fn start() {
 /// held until the layer drawn on lets that frame begin.
 fn sleep(now: f64) {
     let mut state = shared().state();
+    // Where the last frame really began decides when this one may.
+    state.drain();
     let drawn = state.drawn.key();
     let wake = drawn
         .and_then(|key| state.layer(key))

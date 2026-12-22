@@ -1094,6 +1094,16 @@ fn while_held_the_games_sleep_waits_a_batch_span_after_its_last_frame() {
     assert!((next - (t + 3.0 / 144.0)).abs() < 1e-12, "{next}");
 }
 
+#[test]
+fn after_a_frame_a_stall_held_up_the_next_begins_a_batch_later() {
+    let (mut p, t) = pacing_3x();
+    p.wake_at(t);
+    let stalled = p.wake_at(t) + 5.25 / 144.0;
+    p.content(9, stalled);
+    let next = p.wake_at(stalled);
+    assert!((next - (stalled + 2.75 / 144.0)).abs() < 1e-12, "{next}");
+}
+
 /// A refill's extra frame shares a refresh with the frame before it. Were
 /// the game held a refresh longer for it, its next frame would come a
 /// refresh late, leave a slot empty and use up the spare the refill had
@@ -1357,9 +1367,9 @@ impl Queued {
 /// hitch, about every 1.08 s in some traced runs). The pacer is told each
 /// frame was shown `told_late` refreshes later than it was (a Mac whose
 /// Core Animation reports later than here). Every `miss_every`th real
-/// frame comes a refresh late (0: none), leaving a slot of the schedule
-/// empty. With a `drain` spacing, the generator drains the batches the
-/// pacer asks for, as the shim does.
+/// frame comes a refresh late (0: none; [`Game::late`]), leaving a slot of
+/// the schedule empty. With a `drain` spacing, the generator drains the
+/// batches the pacer asks for, as the shim does.
 fn queued(
     stall: usize,
     every: usize,
@@ -1391,6 +1401,8 @@ struct Game {
     /// The most a frame begins off the time it keeps, in seconds, either
     /// way.
     jitter: f64,
+    /// How late its late frames begin, in refreshes.
+    late: f64,
 }
 
 /// [`queued`]'s game: 4x, 36 a second by itself, none ahead.
@@ -1401,6 +1413,7 @@ const KEEPS_PACE: Game = Game {
     rate: 36.0,
     sleeps: false,
     jitter: 0.0,
+    late: 1.0,
 };
 
 /// [`queued`], with a game that `sleeps`.
@@ -1474,17 +1487,16 @@ fn queued_game(
     let mut copying: Vec<f64> = Vec::new();
     let mut r = Queued::default();
     let mut now: f64 = 1.0;
-    // The game's own late frames so far, a refresh each.
+    // What the game's own late frames come to so far.
     let mut missed = 0.0;
     let mut random = Random::new(1);
     for frame in 0..game.frames {
         let misses = miss_every > 0 && frame % miss_every == miss_every - 1;
+        let late = if misses { game.late * refresh } else { 0.0 };
         if game.sleeps {
-            now = p.wake_at(now) + if misses { refresh } else { 0.0 };
+            now = p.wake_at(now) + late;
         } else {
-            if misses {
-                missed += refresh;
-            }
+            missed += late;
             now = now.max(1.0 + frame.saturating_sub(game.ahead) as f64 / game.rate + missed);
         }
         now += random.uniform(0.0, 2.0 * game.jitter);
@@ -1964,22 +1976,41 @@ fn where_the_game_leaves_slots_empty_the_spare_and_its_refill_add_no_repeats() {
     );
 }
 
-/// A game held in `Sleep` begins the frame after a late one on time: its
-/// frames share the slots, and the spare is back by itself. One that keeps
-/// its own pace is later from then on, and each spare used up is refilled.
+/// Late by a part of a refresh, which the game makes up for, and by a
+/// refresh and a part, of which the whole one is lost.
+const LATE: f64 = 0.9;
+const LATE_FOR_GOOD: f64 = 1.5;
+
+/// A game held in `Sleep` begins the frame after one that was late by less
+/// than a refresh on time: its frames share the slots, and the spare is
+/// back by itself. One late by more is a refresh later from then on, as is
+/// each late frame of a game that keeps its own pace: the spare hides it,
+/// and is refilled. The first late frame alone shows: the steady delay
+/// grows by it.
 #[test]
 fn a_late_frame_is_refilled_only_where_the_game_stays_late() {
-    let held = queued_as(0, 0, 0, SPARE, MISS_EVERY, true);
+    let late = |sleeps, late| {
+        let game = Game {
+            sleeps,
+            late,
+            ..KEEPS_PACE
+        };
+        queued_game(0, 0, 0, SPARE, MISS_EVERY, game)
+    };
+    let made_up = late(true, LATE);
     // The spare is filled once, at the start.
-    assert_eq!((held.refills, held.drains), (1, 0), "{:?}", held.late);
-    let later = queued(0, 0, 0, SPARE, MISS_EVERY);
+    assert_eq!((made_up.refills, made_up.drains), (1, 0));
+    assert_eq!(made_up.repeats, 1, "{:?}", made_up.repeat_at);
     let late_frames = QUEUED_FRAMES / MISS_EVERY;
-    assert!(
-        later.refills >= late_frames - 1,
-        "{} refills for {late_frames} late frames",
-        later.refills
-    );
-    assert_eq!(later.drains, 0);
+    for later in [late(true, LATE_FOR_GOOD), late(false, 1.0)] {
+        assert!(
+            (late_frames - 1..=late_frames + 1).contains(&later.refills),
+            "{} refills for {late_frames} late frames",
+            later.refills
+        );
+        assert_eq!(later.drains, 0);
+        assert_eq!(later.repeats, 1, "{:?}", later.repeat_at);
+    }
 }
 
 /// [`queued`]'s game at `rate` real frames a second on 144 Hz.
@@ -2621,18 +2652,32 @@ fn at_2x_the_games_clock_empties_the_queue_after_each_stall() {
     );
 }
 
-/// A game that keeps its time but for a frame a refresh late now and then:
-/// the clock puts the spare in place before the first of them, and the frame
-/// after each, on time again, brings it back.
+/// A game that keeps its time but for a late frame now and then: the clock
+/// puts the spare in place before the first of them. The frame after one
+/// late by less than a refresh, on time again, brings it back; after one
+/// late by more, the clock does.
 #[test]
 fn at_2x_the_games_clock_keeps_the_spare_that_covers_late_frames() {
-    let game = Game {
-        jitter: 0.0001,
-        ..HELD_2X
+    let late = |late| {
+        let game = Game {
+            jitter: 0.0001,
+            late,
+            ..HELD_2X
+        };
+        queued_game(0, 0, 0, SPARE, LATE_NOW_AND_THEN, game)
     };
-    let r = queued_game(0, 0, 0, SPARE, LATE_NOW_AND_THEN, game);
-    assert_eq!(r.repeats, 0, "{:?}", r.late);
-    assert_eq!(r.clock, (0, 1));
+    let made_up = late(LATE);
+    assert_eq!(made_up.repeats, 0, "{:?}", made_up.late);
+    assert_eq!(made_up.clock, (0, 1));
+    let later = late(LATE_FOR_GOOD);
+    assert_eq!(later.repeats, 0, "{:?}", later.late);
+    let late_frames = HELD_2X.frames / LATE_NOW_AND_THEN;
+    let (moved_later, earlier) = later.clock;
+    assert_eq!(moved_later, 0);
+    assert!(
+        (late_frames - 1..=late_frames + 1).contains(&earlier),
+        "{earlier} for {late_frames} late frames"
+    );
 }
 
 /// Two minutes at 2x where Core Animation takes two refreshes more than the

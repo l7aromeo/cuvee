@@ -206,8 +206,10 @@ impl Pacer {
         self.meter.set_ring(slots);
     }
 
-    /// Real frame `frame`'s `SIMULATION_START` at `t`.
+    /// Real frame `frame`'s `SIMULATION_START` at `t`: its content time,
+    /// and where the frame [`Pacer::wake_at`] gave a time began.
     pub fn content(&mut self, frame: u64, t: f64) {
+        self.sleep.began(t, self.meter.refresh());
         self.meter.content(frame, t);
     }
 

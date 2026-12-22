@@ -2014,3 +2014,61 @@ fn sleep_holds_the_game_a_batch_long_and_lets_it_go_on_time() {
     let late = middle(late);
     assert!(late < ON_TIME, "{:.3} ms late", late * 1e3);
 }
+
+/// How long the game is stopped in
+/// [`a_game_stopped_before_its_frame_begins_no_burst_after`], in seconds:
+/// past the next two frames' times.
+const STOPPED: f64 = 0.08;
+
+/// How often it is stopped at most, [`STOPS_APART`]. A machine too busy to
+/// let the game go on time stalls it too, and the second of two stalls
+/// close together is made up for in full.
+const STOPS: u64 = 3;
+
+/// From one stop to the next: longer than two stalls close together are
+/// apart.
+const STOPS_APART: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Runs a game's frames numbered from `first` on, [`WAITS`] of them: it asks
+/// in `sleep` before each and marks where the frame begins. Halfway it is
+/// stopped for [`STOPPED`] between the two. Gives how long after the frame
+/// that came late the next one began, in seconds.
+fn next_after_a_stop(sleep: Sleep, first: u64) -> f64 {
+    let start = std::time::Instant::now();
+    let began: Vec<f64> = (0..WAITS)
+        .map(|frame| {
+            call(sleep);
+            if frame == WAITS / 2 {
+                std::thread::sleep(std::time::Duration::from_secs_f64(STOPPED));
+            }
+            mark(SET_LATENCY_MARKER, first + frame as u64, SIMULATION_START);
+            start.elapsed().as_secs_f64()
+        })
+        .collect();
+    began[WAITS / 2 + 1] - began[WAITS / 2]
+}
+
+/// A game stopped as its frame is to begin, as the whole game is in a
+/// stall, begins the frame after it most of a batch later, not at once.
+#[test]
+fn a_game_stopped_before_its_frame_begins_no_burst_after() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    start(None);
+    let _layer = held_layer(&device, &queue);
+    let sleep = reflex_sleep();
+    let mut after = Vec::new();
+    for stop in 0..STOPS {
+        if stop > 0 {
+            std::thread::sleep(STOPS_APART);
+        }
+        // Past the frames the layer began with.
+        let first = BATCH_FRAME + 2 + stop * WAITS as u64;
+        after.push(next_after_a_stop(sleep, first));
+        if after.last().is_some_and(|&a| a > 2.0 * REFRESH) {
+            return;
+        }
+    }
+    panic!("the next frame began {after:?} s after the late one");
+}

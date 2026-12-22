@@ -32,6 +32,80 @@ fn a_late_frame_is_not_made_up_for() {
     );
 }
 
+/// 4x at 128 Hz: a refresh and a batch's span that binary floats hold
+/// exactly, so a start can be late by exactly a refresh.
+const REFRESH: f64 = 1.0 / 128.0;
+const SPAN: f64 = 4.0 * REFRESH;
+
+/// Begins the game's next frame `late` after the time it gets, and tells
+/// how long after that start the frame after it begins. The game asks for
+/// both early.
+fn after_late(s: &mut Sleep, late: f64) -> f64 {
+    let at = s.wake(0.0, Some(SPAN), REFRESH) + late;
+    s.began(at, REFRESH);
+    s.clone().wake(0.0, Some(SPAN), REFRESH) - at
+}
+
+#[test]
+fn the_frame_after_a_stall_makes_up_a_part_of_a_refresh_alone() {
+    for refreshes in [1.0, 1.25, 3.0, 5.75] {
+        let mut s = Sleep::default();
+        s.wake(1.0, Some(SPAN), REFRESH);
+        let part = refreshes % 1.0 * REFRESH;
+        assert_eq!(after_late(&mut s, refreshes * REFRESH), SPAN - part);
+    }
+}
+
+#[test]
+fn a_start_less_than_a_refresh_late_is_no_stall() {
+    for late in [0.0, 0.5 * REFRESH, 0.75 * REFRESH] {
+        let mut s = Sleep::default();
+        s.wake(1.0, Some(SPAN), REFRESH);
+        assert_eq!(after_late(&mut s, late), SPAN - late);
+        let stalled = after_late(&mut s, 3.0 * REFRESH);
+        assert_eq!(stalled, SPAN, "{late} was no stall");
+    }
+}
+
+#[test]
+fn stalls_close_together_are_made_up_for_in_full() {
+    let mut s = Sleep::default();
+    s.wake(1.0, Some(SPAN), REFRESH);
+    let late = 3.0 * REFRESH;
+    after_late(&mut s, late);
+    // Each counts from the one before, for twice as long as it takes to
+    // forget one.
+    let apart = (APART / SPAN) as usize;
+    for frame in 1..=2 * apart {
+        assert_eq!(after_late(&mut s, late), SPAN - late, "frame {frame}");
+    }
+    let quiet = |s: &mut Sleep, frames: usize| {
+        for _ in 0..frames {
+            s.wake(0.0, Some(SPAN), REFRESH);
+        }
+    };
+    quiet(&mut s, apart - 1);
+    assert_eq!(after_late(&mut s, late), SPAN - late, "{APART} s after");
+    quiet(&mut s, apart);
+    assert_eq!(after_late(&mut s, late), SPAN, "later than that");
+}
+
+#[test]
+fn a_frame_that_begins_is_not_asked_for() {
+    let mut s = Sleep::default();
+    s.began(1.0, REFRESH);
+    assert!(!s.asked());
+}
+
+#[test]
+fn before_the_refresh_is_known_a_late_start_is_no_stall() {
+    let mut s = Sleep::default();
+    s.wake(1.0, None, 0.0);
+    s.began(1.0, 0.0);
+    s.began(2.0, 0.0);
+    assert_eq!(s.wake(1.0, Some(SPAN), REFRESH), 1.0 + SPAN);
+}
+
 /// Encoding one generated frame, or handing a real one on, on Streamline's
 /// present thread.
 const ENCODE: f64 = 0.0005;
@@ -81,11 +155,11 @@ struct Run {
 /// A game through Streamline at `generated` frames a batch on a display of
 /// `hz` (`said` the refresh pacing is told), its frames taking
 /// `render(frame)` from start to present; `sleeps(t)` when the game calls
-/// Reflex's `Sleep` before its frame `t` seconds in. Streamline takes a frame when its
-/// present thread is free and the frame before was taken, holding the
-/// game's present until then; a generated frame not yet presented when the
-/// game's next frame comes is dropped, as Streamline drops it. Counted from
-/// `skip` seconds on.
+/// Reflex's `Sleep` before its frame `t` seconds in. Streamline takes a
+/// frame when its present thread is free and the frame before was taken,
+/// holding the game's present until then; a generated frame not yet
+/// presented when the game's next frame comes is dropped, as Streamline
+/// drops it. Counted from half of `seconds` on.
 fn streamline(
     hz: f64,
     said: f64,
@@ -94,16 +168,18 @@ fn streamline(
     seconds: f64,
     render: impl FnMut(u64) -> f64,
 ) -> Run {
+    let sleeps = |t| sleeps(t).then_some(0.0);
     streamline_named(hz, said, generated, sleeps, seconds, render, |_| Some(0.0))
 }
 
-/// As [`streamline`], the marker naming frame `f` coming `lag(f)` after
-/// its hand-over (None: never).
+/// As [`streamline`], a frame beginning `sleeps(t)` after the time `Sleep`
+/// gave it (None: the game does not call it), and the marker naming frame
+/// `f` coming `lag(f)` after its hand-over (None: never).
 fn streamline_named(
     hz: f64,
     said: f64,
     generated: u32,
-    sleeps: impl Fn(f64) -> bool,
+    mut sleeps: impl FnMut(f64) -> Option<f64>,
     seconds: f64,
     mut render: impl FnMut(u64) -> f64,
     mut lag: impl FnMut(u64) -> Option<f64>,
@@ -182,10 +258,9 @@ fn streamline_named(
                 }
                 None => {
                     tell(&mut p, &mut markers, game);
-                    let start = if sleeps(game - first) {
-                        p.wake_at(game)
-                    } else {
-                        game
+                    let start = match sleeps(game - first) {
+                        Some(late) => p.wake_at(game) + late,
+                        None => game,
                     };
                     if game >= counted {
                         run.slept += start - game;
@@ -396,6 +471,40 @@ fn a_refresh_known_to_a_twentieth_of_a_percent_costs_at_most_one_step() {
     }
 }
 
+/// How long the whole game stalls in the test below, in seconds, as in a
+/// traced run.
+const STALL: f64 = 0.026;
+
+/// The rate of a game so light, 1.7 ms a frame, that one frame can begin
+/// right after another.
+const LIGHT: f64 = 600.0;
+
+#[test]
+fn a_stall_before_a_frame_shows_as_its_own_gap_alone() {
+    for generated in [1, 2, 3] {
+        // Once, halfway through the counted part.
+        let mut due = true;
+        let r = streamline_named(
+            144.0,
+            1.0 / 144.0,
+            generated,
+            |t| {
+                let stalls = t >= 3.0 && std::mem::take(&mut due);
+                Some(if stalls { STALL } else { 0.0 })
+            },
+            4.0,
+            game_at(LIGHT, 1),
+            |_| Some(0.0),
+        );
+        let what = format!("{}x: {r:?}", generated + 1);
+        assert!(!due, "{what}");
+        assert_eq!(r.dropped, 0, "{what}");
+        // The last frame stays through the stall, not for frames left out
+        // after it.
+        assert!(r.repeats as f64 <= (STALL * 144.0).ceil(), "{what}");
+    }
+}
+
 /// The most a game brought back in `Sleep` stays later than one that
 /// always slept, at 144 Hz: less than a refresh, as only where in a refresh
 /// its frames begin is left to chance. A game not brought back keeps a
@@ -554,7 +663,7 @@ fn a_batch_whose_marker_comes_after_its_first_present_is_paced() {
         144.0,
         1.0 / 144.0,
         3,
-        |_| true,
+        |_| Some(0.0),
         12.0,
         game_at(60.0, 1),
         |_| Some(random.uniform(0.0, MARKER_LAG_MOST)),
@@ -580,7 +689,7 @@ fn a_game_whose_markers_stop_or_come_late_is_still_paced_in_order() {
             144.0,
             1.0 / 144.0,
             3,
-            |_| true,
+            |_| Some(0.0),
             12.0,
             game_at(60.0, 1),
             |frame| match (frame < 250, late) {
