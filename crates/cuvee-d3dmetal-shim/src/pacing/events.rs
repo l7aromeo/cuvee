@@ -2,8 +2,9 @@
 //! what became of every frame D3DMetal presented, for measuring pacing
 //! and for bug reports. Off, and free, without the variable.
 //!
-//! - `Z <t> <slept>`: the game asked in Reflex's `Sleep` at `t` and was
-//!   held `slept` seconds before its next frame;
+//! - `Z <t> <slept> <late>`: the game asked in Reflex's `Sleep` at `t`, was
+//!   to be held `slept` seconds before its next frame and went on `late`
+//!   seconds after that;
 //! - `H <t> <held>`: a ring drawable handed out at `t`, the game held
 //!   `held` seconds for its slot;
 //! - `D <t> <ring drawable> r`: D3DMetal presented a ring drawable;
@@ -149,10 +150,11 @@ pub(super) fn batch(t: f64, frame: u64, generated: u32, start: u64, seen: Seen) 
     }
 }
 
-/// The game asked in `Sleep` at `t` and was held `slept` seconds.
-pub(super) fn slept(t: f64, slept: f64) {
+/// The game asked in `Sleep` at `t`, was to be held `slept` seconds and went
+/// on `late` seconds after that.
+pub(super) fn slept(t: f64, slept: f64, late: f64) {
     if on() {
-        write(format_args!("Z {t:.7} {slept:.7}"));
+        write(format_args!("Z {t:.7} {slept:.7} {late:.7}"));
     }
 }
 

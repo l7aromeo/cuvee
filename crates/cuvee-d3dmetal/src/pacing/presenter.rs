@@ -6,11 +6,14 @@
 //! condition variable wake late (up to 3.3 ms on the presenter, a steady
 //! 2 ms on D3DMetal's ordinary thread while the user was idle: timer
 //! coalescing), so a wait sleeps on the condition variable until a little
-//! before its time and spends the rest in precise timed waits
+//! before its time and spends the rest in timed waits of its own
 //! (`mach_wait_until`) ([`wake`]).
 //!
-//! The thread is a time-constraint thread, as Core Animation's and audio's
-//! are, so its waits are not coalesced with other timers ([`policy`]).
+//! The presenter is a time-constraint thread, as Core Animation's and
+//! audio's are, whose waits are not coalesced with other timers and end on
+//! time ([`policy`]). D3DMetal's thread is not: its waits end late by up to
+//! half their length, so it waits the rest in short steps
+//! ([`SHORT_SLEEP`]).
 
 #[cfg(test)]
 mod tests;

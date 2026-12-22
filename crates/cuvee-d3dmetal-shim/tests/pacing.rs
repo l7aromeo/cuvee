@@ -1670,6 +1670,8 @@ windows! {
     type SetMarker = fn(*mut std::ffi::c_void, *const u8) -> cuvee_d3dmetal::nvapi::Status;
 }
 
+/// `NV_LATENCY_MARKER_TYPE`'s SIMULATION_START.
+const SIMULATION_START: u32 = 0;
 /// `NV_LATENCY_MARKER_TYPE`'s PRESENT_START.
 const PRESENT_START: u32 = 4;
 /// `NV_LATENCY_MARKER_TYPE`'s OUT_OF_BAND_RENDERSUBMIT_START.
@@ -1837,4 +1839,178 @@ fn sleep_answers_ok_between_paced_frames() {
 #[test]
 fn sleep_answers_ok_between_uncapped_frames() {
     sleep_between_frames("uncapped");
+}
+
+/// A wait as long as the game's in Reflex's `Sleep`, in seconds: about a
+/// batch at 3x on 144 Hz.
+const HELD: f64 = 0.02;
+
+/// Waits the lateness is read from: a few the machine was busy in do not
+/// move the middle one.
+const WAITS: usize = 15;
+
+/// The latest the middle wait may end, in seconds. An ordinary timed wait
+/// as long as [`HELD`] ends 4 to 10 ms late, put off by macOS to wake the
+/// processor less often. One that is not put off ends 0.1 ms late, and
+/// 1.5 ms while every core is busy.
+const ON_TIME: f64 = 0.003;
+
+/// The middle of `late`, in seconds, with none before its time.
+fn middle(mut late: Vec<f64>) -> f64 {
+    late.sort_by(f64::total_cmp);
+    assert!(late[0] >= 0.0, "let go early: {late:?}");
+    late[late.len() / 2]
+}
+
+/// The processor time this thread has used, in seconds.
+fn processor_time() -> f64 {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: writes the one timespec, which outlives the call.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
+    assert_eq!(read, 0);
+    time.tv_sec as f64 + time.tv_nsec as f64 * 1e-9
+}
+
+/// A thread held for the game's next frame goes on when it is due, asleep
+/// until then.
+#[test]
+fn a_held_thread_goes_on_when_it_is_due() {
+    let before = processor_time();
+    let late = middle(
+        (0..WAITS)
+            .map(|_| pacing::testing::hold_for(HELD))
+            .collect(),
+    );
+    let busy = (processor_time() - before) / (HELD * WAITS as f64);
+    assert!(late < ON_TIME, "{:.3} ms late", late * 1e3);
+    assert!(busy < 0.1, "busy {:.0} % of the wait", busy * 1e2);
+}
+
+/// Signals sent to a thread held in
+/// [`a_signal_does_not_let_a_held_thread_go_early`].
+const SIGNALS: usize = 3;
+
+/// A signal that comes while the game is held, as a game's own timers send
+/// them, does not let it go early.
+#[test]
+fn a_signal_does_not_let_a_held_thread_go_early() {
+    static TAKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    extern "C" fn take(_signal: libc::c_int) {
+        TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    // SAFETY: a handler that only counts, for a signal nothing else in this
+    // process uses; without SA_RESTART it ends the wait it comes in.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = take as *const () as usize;
+        assert_eq!(
+            libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut()),
+            0
+        );
+    }
+    let (tell, told) = std::sync::mpsc::channel();
+    let between = std::time::Duration::from_secs_f64(HELD);
+    let held = std::thread::spawn(move || {
+        // SAFETY: takes nothing; names the calling thread.
+        tell.send(unsafe { libc::pthread_self() } as usize).unwrap();
+        pacing::testing::hold_for(HELD * (SIGNALS + 1) as f64)
+    });
+    let thread = told.recv().unwrap() as libc::pthread_t;
+    for _ in 0..SIGNALS {
+        std::thread::sleep(between);
+        // SAFETY: the thread is not joined yet, so its name still stands.
+        unsafe { libc::pthread_kill(thread, libc::SIGUSR1) };
+    }
+    let late = held.join().unwrap();
+    assert!(TAKEN.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    assert!(late >= 0.0, "let go {:.3} ms early", late * -1e3);
+}
+
+/// A game with no file descriptor left for the timer is held all the same,
+/// asleep.
+#[test]
+fn a_thread_is_held_with_no_file_descriptor_left() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: reads the limit into, and sets it from, a struct that
+    // outlives the calls; the process is this test's own.
+    let left = unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit), 0);
+        limit.rlim_cur = 0;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit), 0);
+        libc::kqueue()
+    };
+    assert_eq!(left, -1, "a descriptor was left");
+    let before = processor_time();
+    let late = pacing::testing::hold_for(HELD);
+    let busy = (processor_time() - before) / HELD;
+    assert!(late >= 0.0, "let go {:.3} ms early", late * -1e3);
+    assert!(busy < 0.1, "busy {:.0} % of the wait", busy * 1e2);
+}
+
+/// A layer whose game pacing holds to the display: its frames shown, and a
+/// second 4x batch presented, so the time between two of the game's frames
+/// is known.
+fn held_layer(device: &ProtocolObject<dyn MTLDevice>, queue: &Queue) -> Retained<CAMetalLayer> {
+    pacing::testing::screen(REFRESH);
+    let layer = layer(device);
+    let shown = || {
+        draw(&layer, queue);
+        // Off screen Core Animation shows none; a refresh long past tells
+        // the display's phase as well as any.
+        pacing::testing::shown(key(&layer), REFRESH, REFRESH);
+    };
+    shown();
+    for frame in [BATCH_FRAME, BATCH_FRAME + 1] {
+        for kind in [SIMULATION_START, PRESENT_START] {
+            mark(SET_LATENCY_MARKER, frame, kind);
+        }
+        pacing::batch(pacing::seen(), FOUR_X);
+        for _ in 1..FOUR_X {
+            pacing::encoded();
+        }
+        for _ in 0..=FOUR_X {
+            shown();
+        }
+    }
+    layer
+}
+
+/// `Sleep` holds the game a batch long before each frame and lets it go on
+/// time, as the trace tells. Let go late, by another amount each time, a
+/// game's frames began up to 10 ms from where they were planned.
+#[test]
+fn sleep_holds_the_game_a_batch_long_and_lets_it_go_on_time() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    start_with_events(&events);
+    let _layer = held_layer(&device, &queue);
+    let sleep = reflex_sleep();
+    // The first frame begins at once.
+    for frame in 0..=WAITS {
+        let answer = call(sleep);
+        assert_eq!(answer, cuvee_d3dmetal::nvapi::Status::OK, "frame {frame}");
+    }
+    let text = std::fs::read_to_string(&events).unwrap_or_default();
+    let (slept, late): (Vec<f64>, Vec<f64>) = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("Z "))
+        .map(|l| {
+            let of = |n: usize| l.split(' ').nth(n).and_then(|f| f.parse::<f64>().ok());
+            (of(1).unwrap_or(-1.0), of(2).unwrap_or(-1.0))
+        })
+        .unzip();
+    assert_eq!(slept.len(), WAITS, "{text}");
+    let batch = f64::from(FOUR_X + 1) * REFRESH;
+    assert!(slept.iter().all(|&s| s <= batch), "{slept:?}");
+    assert!(middle(slept.clone()) > batch - REFRESH, "{slept:?}");
+    let late = middle(late);
+    assert!(late < ON_TIME, "{:.3} ms late", late * 1e3);
 }

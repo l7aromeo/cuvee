@@ -798,11 +798,8 @@ fn sleep(now: f64) {
     if wake <= now {
         return;
     }
-    events::slept(now, wake - now);
-    // An interrupted wait returns early.
-    while clock::now() < wake {
-        clock::wait_until(wake);
-    }
+    clock::sleep_until(wake);
+    events::slept(now, wake - now, clock::now() - wake);
 }
 
 static REFUSED: Tally = Tally::new();
@@ -1291,6 +1288,14 @@ fn release(frame: &Frame) {
 )]
 pub(crate) mod testing {
     use cuvee_d3dmetal::pacing::gpu::FrameGpu;
+
+    /// Holds the thread for `seconds`, as Reflex's `Sleep` does the game's;
+    /// how long after that it went on.
+    pub(crate) fn hold_for(seconds: f64) -> f64 {
+        let until = super::clock::now() + seconds;
+        super::clock::sleep_until(until);
+        super::clock::now() - until
+    }
 
     /// Real frame `frame` was presented, as `presented` tells the commits.
     pub(crate) fn presented(frame: u64) {
