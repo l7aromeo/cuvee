@@ -738,8 +738,8 @@ const COST_COMMITS: usize = 20_000;
 /// frame make some 45 µs, under 0.3 % of a 60 fps frame.
 const COST_BUDGET: f64 = 7e-6;
 /// What it may add while the game does not: a game without Reflex pays
-/// nothing (the owner's decision), only the check of a flag. Six ticks of
-/// the 41.67 ns clock, as the medians drift up to 0.17 µs between runs.
+/// nothing, only the check of a flag. Six ticks of the 41.67 ns clock, as
+/// the medians drift up to 0.17 µs between runs.
 const COST_OFF_BUDGET: f64 = 0.25e-6;
 
 /// The median time `commit` took over [`COST_COMMITS`] calls, each after

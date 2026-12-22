@@ -1,7 +1,7 @@
 //! Draining Core Animation's queue. A frame is shown one refresh after its
 //! slot when Core Animation has nothing queued: its own pipeline. A window
-//! server stall (no flip for a refresh or two, about once a second in the
-//! owner's runs) puts the display behind the slots, and since every slot
+//! server stall (no flip for a refresh or two, 5 to 60 times a minute in
+//! traced runs) puts the display behind the slots, and since every slot
 //! holds a frame the queue never shrinks again: Core Animation's drawables
 //! fill and frames reach the screen up to 3 refreshes later.
 //!
@@ -112,7 +112,7 @@ mod tests;
 
 /// Refreshes from a frame's slot to the screen with nothing queued in Core
 /// Animation: presented before its slot's vblank, shown at the next (copy
-/// to shown 8.6 ms at 144 Hz, runs 044818 and 145049).
+/// to shown 8.6 ms at 144 Hz in traced runs).
 pub const FLOOR: u32 = 1;
 /// The most the floor rises: Core Animation's 3 drawables past its own
 /// refresh, the deepest its queue goes.
@@ -134,8 +134,8 @@ pub const PROBE_WAIT: f64 = 1.0;
 pub const PROBE_MOST_WAIT: f64 = 32.0;
 /// Frames kept queued past Core Animation's own with [`Depth::Spare`]: one
 /// covers an empty slot of the game's, the most seen between two stalls
-/// in the owner's runs (044818, 145049: +63 repeats a minute drained to
-/// Core Animation alone, +36 with one frame kept and no refill).
+/// in traced runs (+63 repeats a minute drained to Core Animation alone,
+/// +36 with one frame kept and no refill).
 pub const SPARE: u32 = 1;
 /// The environment variable that picks the [`Depth`]: `spare` or `full`,
 /// the spare when absent.
@@ -219,9 +219,9 @@ impl Spacing {
 
 /// Frames in a row that must read the queue too deep before a round of
 /// drains starts: 0.22 s of them at 144 Hz. A frame's push past its content
-/// slot lasts about 12 frames at 4x (runs 024047 and 025827): read over 16
-/// frames those runs would still start 0.4 and 2.5 drains a second, over 32
-/// frames 0.02 and 0.5, against a window server stall about once a second.
+/// slot lasts about 12 frames at 4x: read over 16 frames, two traced runs
+/// would still start 0.4 and 2.5 drains a second, over 32 frames 0.02 and
+/// 0.5, against a window server stall about once a second in them.
 pub const STEADY: usize = 32;
 
 /// Frames in a row that must be shown with the spare used up before a

@@ -246,7 +246,7 @@ fn a_pacer_never_drops_a_frame_even_past_the_rings_size() {
     assert_eq!(run(6), (4, 0));
 }
 
-/// A fixed 144 Hz display: the owner's.
+/// A fixed 144 Hz display.
 const HZ144: f64 = 1.0 / 144.0;
 /// From `SIMULATION_START` to the batch's first present: the frame's work.
 const GAME_WORK: f64 = 0.004;
@@ -1291,7 +1291,7 @@ fn batches_named_after_their_first_present_are_paced_in_order() {
 
 /// Refreshes Core Animation itself takes from a present to the screen: a
 /// drawable presented before a vblank is shown at the one after (copy to
-/// shown 8.6 ms at 144 Hz with nothing queued, runs 044818 and 145049).
+/// shown 8.6 ms at 144 Hz with nothing queued, in traced runs).
 const CA_REFRESHES: usize = 1;
 /// Core Animation's drawables per layer: `nextDrawable` waits while as many
 /// frames are still to be shown. A window's frame on screen has been
@@ -1354,7 +1354,7 @@ impl Queued {
 /// A game at 36 real frames a second, 4x on 144 Hz, its copy-outs shown
 /// through Core Animation's queue of [`CA_POOL`] drawables, the display
 /// flipping nothing for `stall` refreshes every `every` (a window server
-/// hitch, about every 1.08 s in the owner's runs). The pacer is told each
+/// hitch, about every 1.08 s in some traced runs). The pacer is told each
 /// frame was shown `told_late` refreshes later than it was (a Mac whose
 /// Core Animation reports later than here). Every `miss_every`th real
 /// frame comes a refresh late (0: none), leaving a slot of the schedule
@@ -1596,7 +1596,7 @@ const FULL_SPACED: Option<(Depth, Spacing)> = Some((Depth::Full, Spacing::Spaced
 /// The default: the spare kept and refilled, drains in a row.
 const SPARE: Option<(Depth, Spacing)> = Some((Depth::Spare, Spacing::InARow));
 
-/// The owner's runs: a stall of 2 refreshes about every 1.08 s.
+/// As in some traced runs: a stall of 2 refreshes about every 1.08 s.
 const STALL: usize = 2;
 const STALL_EVERY: usize = 155;
 
@@ -1754,15 +1754,15 @@ fn where_core_animation_reports_later_the_probes_cost_a_bounded_few_repeats() {
 
 /// Real frames the game makes at once at the start of
 /// [`a_schedule_behind_its_content_is_drained_and_the_floor_stays`]: two
-/// batches ahead of the display, as in the owner's run 20261221-123129.
+/// batches ahead of the display, as in a traced run.
 const GAME_AHEAD: u64 = 2;
 
-/// The owner's run 20261221-123129, steady part: the schedule placed frames
-/// behind their content, so a drained batch's frames took the slots in a
-/// row and the drop shortened that backlog, every frame after it a refresh
-/// nearer its content but none nearer its placed slot. Read from the
-/// placed slot, each drain looked like a repeat and the floor rose to its
-/// most; read from the content slot, each is a drain that worked.
+/// The steady part of a traced run: the schedule placed frames behind their
+/// content, so a drained batch's frames took the slots in a row and the
+/// drop shortened that backlog, every frame after it a refresh nearer its
+/// content but none nearer its placed slot. Read from the placed slot, each
+/// drain looked like a repeat and the floor rose to its most; read from the
+/// content slot, each is a drain that worked.
 #[test]
 fn a_schedule_behind_its_content_is_drained_and_the_floor_stays() {
     let plain = queued_ahead(STALL, STALL_EVERY, 0, None, 0, GAME_AHEAD, QUEUED_FRAMES);

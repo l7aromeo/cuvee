@@ -926,11 +926,11 @@ fn a_reset_lowers_a_told_ask() {
 /// it, a probe's wait for the last, and a refresh's slack each.
 const HEAL_MOST: f64 = 3.1;
 
-/// The owner's run 20261221-123129, start-up, with no window signal: the
-/// window composited while not active, every frame about three refreshes
-/// late whatever was dropped, so drains in pairs bring no frame nearer;
-/// then active, Core Animation's own and the spare queued, a stall every
-/// 1.5 s. Prints how long the floor takes to come back.
+/// A traced run's start-up, with no window signal: the window composited
+/// while not active, every frame about three refreshes late whatever was
+/// dropped, so drains in pairs bring no frame nearer; then active, Core
+/// Animation's own and the spare queued, a stall every 1.5 s. Prints how
+/// long the floor takes to come back.
 #[test]
 fn a_composited_start_heals_without_a_window_signal() {
     let mut drain = spare();
@@ -1030,7 +1030,7 @@ fn frames_either_side_of_the_spare_start_nothing() {
 #[test]
 fn pushes_that_come_and_go_within_a_steady_reading_start_nothing() {
     // The spare queued, and the schedule a refresh behind for 12 frames
-    // of every 16, as a 4x game's frames are (run 025827).
+    // of every 16, as a 4x game's frames are in a traced run.
     let mut drain = spare();
     for k in 0..1000 {
         one(&mut drain, k, FLOOR + SPARE + u32::from(k % 16 < 12));
