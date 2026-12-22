@@ -8,13 +8,14 @@
 //! content time plus one steady delay L, rounded up to the display's next
 //! refresh, so even content means even motion on screen.
 //!
-//! The marker that names a batch's real frame, and so its content time,
-//! can come after the batch's first presents: Streamline sends it as the
-//! game goes into its next `Sleep`. Until it comes the real frame's time
-//! is estimated as the batch before's plus the last gap measured between
-//! named frames, so every present is placed by the same rule, named or not,
-//! and none waits for its name. Every frame is shown after every frame
-//! presented before it.
+//! A batch goes by the number of its real frame's `PRESENT_START`
+//! ([`Numbers`](super::reflex::Numbers)), which the game makes before the
+//! batch is evaluated, so the frame's content time is known at the batch's
+//! first present. Where a marker does not come, or comes later, the real
+//! frame's time is estimated as the batch before's plus the last gap
+//! measured between named frames, so every present is placed by the same
+//! rule, named or not, and none waits for its name. Every frame is shown
+//! after every frame presented before it.
 //!
 //! No frame is dropped to make room: a batch of N frames takes N refreshes, so a
 //! game faster than refresh / N is held instead ([`Meter::room_at`]), as
@@ -69,14 +70,18 @@ mod tests;
 /// Frames whose need sets the steady delay: the largest over this many, so
 /// L moves seldom.
 pub const WINDOW: usize = 256;
+/// Frames whose least need tells a hitch: a fifth of a second at 144 Hz,
+/// longer than a hitch's own frames, and short enough to follow a game
+/// whose frames take longer from then on.
+pub const RECENT: usize = 32;
 /// Real frames whose content time is remembered, for a batch that starts a
 /// few markers after its frame's `SIMULATION_START`.
 pub const FRAMES: usize = 64;
 /// How far ahead of its present call a frame may be scheduled, in batch
-/// spans on screen (generated + 1 refreshes). Steady batches need at most
-/// about 1.5 (4x at a 36 base: 40 ms of 55.6). Past it L ran away after a
-/// hitch: L starts again and the frame takes the earliest free refresh,
-/// so the lead never grows (with no limit it was seen to grow to 590 ms).
+/// spans on screen (generated + 1 refreshes). A steady batch waits at most
+/// one, all the ring holds. Past this L starts again and the frame takes
+/// the earliest free refresh, so the lead never grows (with no limit it was
+/// seen to grow to 590 ms after a hitch).
 pub const MOST_BATCHES: f64 = 2.0;
 /// Batches that may wait for the real frame of the one before. Streamline
 /// sets the swap chain's frame latency to a batch's presents, so the
@@ -199,6 +204,7 @@ pub struct Meter {
     times: BTreeMap<u64, f64>,
     /// The frames of the last [`MOST_STARTS`] `PRESENT_START`s, by number.
     starts: BTreeMap<u64, u64>,
+    /// The delays the last [`WINDOW`] frames needed, hitches included.
     needs: VecDeque<f64>,
 }
 
@@ -369,8 +375,8 @@ impl Meter {
         }
     }
 
-    /// `PRESENT_START` number `number` presented real frame `frame`. The
-    /// marker can come after its batch began: it names the batch then.
+    /// `PRESENT_START` number `number` presented real frame `frame`. Should
+    /// the marker come after its batch began, it names the batch then.
     pub fn start(&mut self, number: u64, frame: u64) {
         self.starts.insert(number, frame);
         // One insert adds at most one entry.
@@ -698,20 +704,18 @@ impl Meter {
         };
         // The earliest refresh whose copy-out has not begun.
         let earliest = self.slot(anchor, now + self.ahead);
-        // A frame later than the limit allows is a hitch, not the steady
-        // need: it slips, and L ignores it. The limit is this count's alone,
-        // so L is the new pace's. The need is from the present as it would
-        // have come unheld: a hold for a slot is the wait L itself makes
-        // (frames waiting in the ring for their delay), and counted in L
-        // it kept L, and the game a batch ahead, for good.
+        // The need is from the present as it would have come unheld: a hold
+        // for a slot is the wait L itself makes (frames waiting in the ring
+        // for their delay), and counted in L it kept L, and the game a
+        // batch ahead, for good.
         let pace = self.pace();
-        let steady_lead = MOST_BATCHES * f64::from(generated + 1) * pace;
-        // An estimated time is no measure of the delay a frame needs.
         let need = self.slot(anchor, now - held + self.ahead) - content;
-        // A refilled batch's frames come a fifth of the gap apart, not a
+        // An estimated time is no measure of the delay a frame needs. A
+        // refilled batch's frames come a fifth of the gap apart, not a
         // quarter: its first is earlier in content than a batch's own and
-        // would ask more delay than the pace needs.
-        if named && need <= steady_lead - pace && self.ask != Ask::Refill {
+        // would ask more delay than the pace needs. A hitch's frame slips,
+        // and L ignores it.
+        if named && self.ask != Ask::Refill {
             self.need(need);
         }
         // The frame's time: no earlier than it can be shown, and a pace
@@ -836,12 +840,32 @@ impl Meter {
     /// Records how late a frame would be if shown at its content time, and
     /// keeps L at the largest of the last [`WINDOW`]: steady, and enough
     /// for each of them to make its refresh.
+    ///
+    /// A hitch's are left out: more than a batch's span on screen past the
+    /// least that any of the last [`RECENT`] frames needed. The ring holds a
+    /// batch, so no steady delay is longer than that past it. How long a
+    /// frame takes from its start to its present is the game's own, and
+    /// tells no hitch: at 4x on a 36 base in a sample scene, a batch and a
+    /// half.
     fn need(&mut self, late: f64) {
         self.needs.push_back(late);
         if self.needs.len() > WINDOW {
             self.needs.pop_front();
         }
-        self.delay = self.needs.iter().copied().fold(f64::MIN, f64::max);
+        let least = self
+            .needs
+            .iter()
+            .rev()
+            .take(RECENT)
+            .copied()
+            .fold(f64::MAX, f64::min);
+        let most = least + f64::from(self.own_generated() + 1) * self.pace();
+        self.delay = self
+            .needs
+            .iter()
+            .copied()
+            .filter(|need| !past(*need, most))
+            .fold(f64::MIN, f64::max);
     }
 }
 

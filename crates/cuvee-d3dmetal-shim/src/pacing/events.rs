@@ -136,8 +136,7 @@ pub(super) fn completed(ring: *const c_void, start: f64, end: f64, t: f64) {
 
 /// Real frame `frame`'s batch began at `t` (frame 0: not known yet),
 /// named by `PRESENT_START` number `start`; its evaluation saw number
-/// `seen`. A `start` other than `seen` is a batch whose start came after
-/// its evaluation.
+/// `seen`: later than `start` for a batch evaluated late.
 pub(super) fn batch(t: f64, frame: u64, generated: u32, start: u64, seen: u64) {
     if on() {
         write(format_args!("G {t:.7} {frame} {generated} {start} {seen}"));

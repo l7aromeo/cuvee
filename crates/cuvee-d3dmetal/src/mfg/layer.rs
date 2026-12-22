@@ -115,7 +115,7 @@ pub struct Call {
     pub reset: bool,
     /// The number of the game's last `PRESENT_START` when it asked, as
     /// NGX evaluates inside the game's present; None before any. Pacing
-    /// names the call's batch by it ([`crate::pacing::reflex::batch_start`]).
+    /// numbers the call's batch by it ([`crate::pacing::reflex::Numbers`]).
     pub start: Option<u64>,
     /// What pacing asked of the call's batch, drained or refilled: set at
     /// its encode, not by NGX (see the module's doc).

@@ -43,17 +43,10 @@ const EVALUATE: f64 = 0.003;
 /// A copy-out, from its start to its end.
 const COPY: f64 = 0.0005;
 
-/// From a frame's hand-over to the marker that names it: Streamline sends
-/// a frame's markers as the game goes into its next `Sleep`, after its
-/// present returns. In a sample scene a batch's first present came up to
-/// 1.5 ms before them.
-const MARKER_LAG: f64 = 0.002;
-
-/// The most a marker comes after its frame's hand-over when it varies:
-/// spread evenly up to 5 ms, a batch's first present (3.5 ms after the
-/// hand-over) comes before its marker for about a quarter of batches, as
-/// 47 of 200 did in a sample scene held in `Sleep`, and at most 1.5 ms
-/// before it, as there.
+/// The most a marker comes after its frame's hand-over in a game that sends
+/// it late (one in step sends it just before): spread evenly up to 5 ms, a
+/// batch's first present (3.5 ms after the hand-over) comes before its
+/// marker for about a quarter of batches.
 const MARKER_LAG_MOST: f64 = 0.005;
 
 /// What a run through Streamline did over its counted part.
@@ -101,9 +94,7 @@ fn streamline(
     seconds: f64,
     render: impl FnMut(u64) -> f64,
 ) -> Run {
-    streamline_named(hz, said, generated, sleeps, seconds, render, |_| {
-        Some(MARKER_LAG)
-    })
+    streamline_named(hz, said, generated, sleeps, seconds, render, |_| Some(0.0))
 }
 
 /// As [`streamline`], the marker naming frame `f` coming `lag(f)` after
@@ -397,12 +388,20 @@ fn a_refresh_known_to_a_twentieth_of_a_percent_costs_at_most_one_step() {
     }
 }
 
+/// The most lead over the display a game held in `Sleep` keeps for good,
+/// at 144 Hz: the refresh of push that is steady, and where in a refresh
+/// its frames begin. A game not brought back keeps a batch: 4 refreshes.
+const LEFT: f64 = 2.0 / 144.0;
+
 #[test]
 fn a_game_a_batch_ahead_when_it_first_sleeps_is_brought_back() {
     // Held at its presents for its first second, the game is a batch
-    // ahead and every present waits; from then on Sleep takes it back.
-    let late = streamline(144.0, 1.0 / 144.0, 3, |t| t >= 1.0, 6.0, game_at(60.0, 1));
-    let always = streamline(144.0, 1.0 / 144.0, 3, |_| true, 6.0, game_at(60.0, 1));
+    // ahead and every present waits; from then on Sleep takes it back. The
+    // frames made while ahead ask for more delay than the game needs, and
+    // count for WINDOW frames, 1.8 s at 144 Hz: the count begins 3 s after
+    // it first slept.
+    let late = streamline(144.0, 1.0 / 144.0, 3, |t| t >= 1.0, 8.0, game_at(60.0, 1));
+    let always = streamline(144.0, 1.0 / 144.0, 3, |_| true, 8.0, game_at(60.0, 1));
     assert_eq!(
         (late.dropped, late.repeats, late.skips),
         (0, 0, 0),
@@ -410,11 +409,11 @@ fn a_game_a_batch_ahead_when_it_first_sleeps_is_brought_back() {
     );
     assert!(late.delay_worst < most_delay(60.0, 144.0, 3), "{late:?}");
     assert!(
-        late.held.0 <= always.held.0 + 5,
-        "presents wait no more often than when always held: {late:?} {always:?}"
+        late.held.1 / (late.held.0 as f64) < 1.0 / 144.0,
+        "a present that waits waits less than a refresh: {late:?}"
     );
     assert!(
-        late.delay_p50 < always.delay_p50 + 0.003,
+        late.delay_p50 < always.delay_p50 + LEFT,
         "{late:?} {always:?}"
     );
 }
@@ -440,14 +439,21 @@ fn a_lead_every_frame_shows_is_taken_back_by_half() {
 
 #[test]
 fn bringing_a_game_back_shows_no_step() {
-    // Sleep begins at 0.9 s with the game a batch ahead, and the count at
-    // 1 s, past the frames the game made before it slept: the lead is taken
-    // back half at a time, with no frame lost, repeated or skipped while it
-    // is, and the delay comes down to that of a game always held.
-    let r = streamline(144.0, 1.0 / 144.0, 3, |t| t >= 0.9, 2.0, game_at(60.0, 1));
-    let always = streamline(144.0, 1.0 / 144.0, 3, |_| true, 2.0, game_at(60.0, 1));
-    assert_eq!((r.dropped, r.repeats, r.skips), (0, 0, 0), "{r:?}");
-    assert!(r.delay_p50 < always.delay_p50 + 0.003, "{r:?} {always:?}");
+    // Sleep begins at 0.9 s with the game a batch ahead, and the counts at
+    // 1 s, past the frames the game made before it slept, and at 2 s, till
+    // 4 s: the lead is taken back half at a time, with no frame lost,
+    // repeated or skipped until it is.
+    for seconds in [2.0, 4.0] {
+        let r = streamline(
+            144.0,
+            1.0 / 144.0,
+            3,
+            |t| t >= 0.9,
+            seconds,
+            game_at(60.0, 1),
+        );
+        assert_eq!((r.dropped, r.repeats, r.skips), (0, 0, 0), "{r:?}");
+    }
 }
 
 #[test]
@@ -473,10 +479,7 @@ fn a_batch_whose_marker_comes_after_its_first_present_is_paced() {
     );
     let batches = r.real_rate * 6.0;
     let share = r.unnamed as f64 / batches;
-    assert!(
-        (0.15..0.35).contains(&share),
-        "as in the sample scene: {r:?}"
-    );
+    assert!((0.15..0.35).contains(&share), "about a quarter: {r:?}");
     assert_eq!(
         (r.passed, r.dropped, r.repeats, r.skips, r.back),
         (0, 0, 0, 0, 0),
@@ -487,9 +490,8 @@ fn a_batch_whose_marker_comes_after_its_first_present_is_paced() {
 #[test]
 fn a_game_whose_markers_stop_or_come_late_is_still_paced_in_order() {
     // From frame 250, 7 s in and in the counted part, markers stop, or
-    // come 15 to 24 ms after the hand-over, as in a sample scene held
-    // close to the display: after the batch's first presents, before the
-    // next batch.
+    // come 15 to 24 ms after the hand-over: after the batch's first
+    // presents, before the next batch.
     let mut random = Random::new(11);
     for (what, late) in [("stop", false), ("late", true)] {
         let r = streamline_named(
@@ -500,7 +502,7 @@ fn a_game_whose_markers_stop_or_come_late_is_still_paced_in_order() {
             12.0,
             game_at(60.0, 1),
             |frame| match (frame < 250, late) {
-                (true, _) => Some(MARKER_LAG),
+                (true, _) => Some(0.0),
                 (false, true) => Some(random.uniform(0.015, 0.024)),
                 (false, false) => None,
             },

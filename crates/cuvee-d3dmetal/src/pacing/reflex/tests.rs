@@ -1,4 +1,5 @@
 use super::*;
+use crate::pacing::sim::Random;
 
 /// `NV_LATENCY_MARKER_PARAMS_V1`: 80 bytes, version 1.
 const MARKER_V1: u32 = 80 | 1 << 16;
@@ -252,55 +253,123 @@ fn only_the_last_starts_are_kept() {
     assert_eq!(starts.frame(MOST_STARTS as u64 + 2), frames.last().copied());
 }
 
-/// The traced sequence: the evaluations of frames 24, 25 and 26 saw
-/// `PRESENT_START` 24, 24 and 26, as frame 25's marker came just after
-/// its evaluation. The second batch is named by the start after 24's.
-#[test]
-fn a_batch_whose_start_came_after_its_evaluation_takes_the_next() {
-    let mut starts = Starts::default();
-    let mut last = 0;
-    let mut named = vec![];
-    for (marker, seen_after) in [(24, true), (25, false), (26, true)] {
-        if seen_after {
-            starts.record(marker);
-        }
-        let Some(start) = batch_start(starts.last(), last) else {
-            panic!("a start was seen");
-        };
-        last = start;
-        if !seen_after {
-            starts.record(marker);
-        }
-        named.push(starts.frame(start));
-    }
-    assert_eq!(named, [Some(24), Some(25), Some(26)]);
+/// The numbers of batches whose evaluations saw starts `seen`.
+fn numbers(seen: &[u64]) -> Vec<u64> {
+    let mut numbers = Numbers::new();
+    seen.iter()
+        .filter_map(|&seen| numbers.next(Some(seen)))
+        .collect()
 }
 
-/// Ids the game skips (frames without generation, a menu) or begins
-/// again from (a reset) are its own: a batch whose evaluation saw a newer
-/// start keeps that start's frame.
+#[test]
+fn batches_in_step_take_the_start_they_saw() {
+    assert_eq!(numbers(&[24, 25, 26, 27]), [24, 25, 26, 27]);
+}
+
+#[test]
+fn a_batch_before_any_start_has_no_number() {
+    let mut numbers = Numbers::new();
+    assert_eq!(numbers.next(None), None);
+    assert_eq!(
+        numbers.next(Some(3)),
+        Some(3),
+        "the first takes what it saw"
+    );
+    assert_eq!(numbers.next(None), None);
+    assert_eq!(numbers.next(Some(4)), Some(4), "the count goes on");
+}
+
+#[test]
+fn a_late_evaluation_puts_no_batch_ahead() {
+    // Frame 26's evaluation came after frame 27's start, and 28's after
+    // 30's.
+    assert_eq!(
+        numbers(&[24, 25, 27, 27, 30, 29, 30]),
+        [24, 25, 26, 27, 28, 29, 30]
+    );
+}
+
+/// The traced sequence of a run's first batches: the evaluations of frames
+/// 23, 24 and 25 saw starts 24, 24 and 26. The first cannot be known late;
+/// the second shows it was.
+#[test]
+fn a_first_batch_evaluated_late_is_put_right_by_the_next() {
+    assert_eq!(numbers(&[24, 24, 26, 26, 27]), [24, 24, 25, 26, 27]);
+}
+
+#[test]
+fn frames_presented_without_a_batch_are_followed_after_a_few() {
+    // Frame 25 had no batch: each one after it sees a start one later.
+    let seen: Vec<u64> = std::iter::once(24).chain(26..46).collect();
+    let numbers = numbers(&seen);
+    let follow = FOLLOW as usize;
+    for (k, (&seen, &number)) in seen.iter().zip(&numbers).enumerate().skip(1) {
+        let behind = u64::from(k < follow);
+        assert_eq!(number, seen - behind, "batch {k}");
+    }
+}
+
+#[test]
+fn batches_follow_by_the_least_they_were_late() {
+    // Every other evaluation late on top of one frame without a batch.
+    let seen: Vec<u64> = std::iter::once(24)
+        .chain((0..20).map(|k| 26 + k + k % 2))
+        .collect();
+    let numbers = numbers(&seen);
+    let follow = FOLLOW as usize;
+    assert_eq!(numbers[follow - 1], 24 + u64::from(FOLLOW) - 1);
+    for (k, &number) in numbers.iter().enumerate().skip(follow) {
+        assert_eq!(number, 25 + k as u64, "batch {k}");
+    }
+}
+
+#[test]
+fn one_batch_in_step_among_late_ones_keeps_the_numbers() {
+    let mut frame = 24;
+    let mut seen = vec![frame];
+    for _ in 0..3 {
+        for _ in 1..FOLLOW {
+            frame += 1;
+            seen.push(frame + 1);
+        }
+        frame += 1;
+        seen.push(frame);
+    }
+    let own: Vec<u64> = (24..=frame).collect();
+    assert_eq!(numbers(&seen), own);
+}
+
+#[test]
+fn batches_after_a_while_without_any_begin_at_the_start_seen() {
+    assert_eq!(numbers(&[24, 25, 90, 91]), [24, 25, 90, 91]);
+    // The latest an evaluation can be is no such while.
+    assert_eq!(numbers(&[24, 25, 26 + LATEST, 27]), [24, 25, 26, 27]);
+    assert_eq!(numbers(&[24, 25, 27 + LATEST]), [24, 25, 27 + LATEST]);
+}
+
+#[test]
+fn a_batch_is_never_numbered_past_the_start_it_saw() {
+    let mut random = Random::new(5);
+    let mut numbers = Numbers::new();
+    let mut frame = 1;
+    for _ in 0..5000 {
+        // Frames without a batch now and then, evaluations up to two late.
+        frame += 1 + u64::from(random.uniform(0.0, 1.0) < 0.01);
+        let seen = frame + (3.0 * random.uniform(0.0, 1.0).powi(6)) as u64;
+        let number = numbers.next(Some(seen));
+        assert!(number.is_some_and(|n| n <= seen), "{number:?} past {seen}");
+    }
+}
+
+/// Ids the game skips (frames without generation, a menu) or begins again
+/// from (a reset) are its own: starts are counted, whatever their frames.
 #[test]
 fn frame_ids_that_skip_or_go_back_are_kept() {
     let starts = starts(&[24, 30, 2]);
-    assert_eq!(
-        batch_start(Some(2), 1).and_then(|n| starts.frame(n)),
-        Some(30)
-    );
-    assert_eq!(
-        batch_start(Some(3), 2).and_then(|n| starts.frame(n)),
-        Some(2)
-    );
-    // Starts without a batch between (frames presented without frame
-    // generation): the batch keeps the start its evaluation saw.
-    assert_eq!(batch_start(Some(5), 2), Some(5));
-}
-
-/// A batch named by a start that has not come yet has no frame for now.
-#[test]
-fn a_start_not_come_yet_names_no_frame() {
-    let starts = starts(&[24]);
-    assert_eq!(batch_start(Some(1), 1), Some(2));
-    assert_eq!(starts.frame(2), None);
-    assert_eq!(batch_start(None, 0), None, "no start seen: no frame");
-    assert_eq!(batch_start(None, 5), None);
+    let named: Vec<Option<u64>> = numbers(&[1, 2, 3])
+        .into_iter()
+        .map(|number| starts.frame(number))
+        .collect();
+    assert_eq!(named, [Some(24), Some(30), Some(2)]);
+    assert_eq!(starts.frame(4), None, "not come yet");
 }

@@ -230,14 +230,72 @@ impl Starts {
     }
 }
 
-/// The start that names a batch whose evaluation saw start `seen` (None
-/// before any), after a batch named by start `last` (0 for none). It is
-/// `seen` when that is newer. Otherwise the game's `PRESENT_START` for
-/// this batch's frame was not recorded before the evaluation, so the
-/// batch is named by the start after `last`.
-pub fn batch_start(seen: Option<u64>, last: u64) -> Option<u64> {
-    let seen = seen?;
-    Some(if seen > last { seen } else { last + 1 })
+/// The most frames an evaluation is late by: Streamline holds one frame
+/// waiting and one being presented. A batch that saw a start further on
+/// comes after frames presented without one (frame generation was off).
+pub const LATEST: u64 = 2;
+/// Batches in a row that saw a later start than their own before their
+/// numbers follow it: a fifth of a second at a 36 base. Late evaluations
+/// come alone or a few together; a frame presented without a batch leaves
+/// every batch after it seeing a later start.
+pub const FOLLOW: u32 = 8;
+
+/// Numbers each batch by its real frame's `PRESENT_START` ([`Starts`]).
+///
+/// Frame generation makes one batch of each frame the game presents, and
+/// evaluates it after that frame's start. So a batch's number is the one
+/// after the last batch's, and never past the start its evaluation saw.
+/// An evaluation that comes late sees the next frame's start as well:
+/// followed at once, it would put this batch and all after it a frame
+/// ahead of their own, with nothing to bring them back. Batches a frame or
+/// two ahead get their content times only once they are being shown, or
+/// later, so the steady delay learns from few of them or none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Numbers {
+    /// The last batch's number: 0 before any.
+    last: u64,
+    /// Batches in a row that saw a later start than their own.
+    later: u32,
+    /// The least any of those saw it later by.
+    least: u64,
+}
+
+impl Numbers {
+    pub const fn new() -> Self {
+        Self {
+            last: 0,
+            later: 0,
+            least: 0,
+        }
+    }
+
+    /// The number of the next batch, whose evaluation saw start `seen`:
+    /// None before any start.
+    pub fn next(&mut self, seen: Option<u64>) -> Option<u64> {
+        let seen = seen?;
+        let own = self.last + 1;
+        let by = seen.saturating_sub(own);
+        self.last = if self.last == 0 || by == 0 || by > LATEST {
+            // In step; ahead of the start just seen, so numbered too far
+            // until now; or the first after a while without batches.
+            self.later = 0;
+            seen
+        } else {
+            self.least = if self.later == 0 {
+                by
+            } else {
+                self.least.min(by)
+            };
+            self.later += 1;
+            if self.later == FOLLOW {
+                self.later = 0;
+                own + self.least
+            } else {
+                own
+            }
+        };
+        Some(self.last)
+    }
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {

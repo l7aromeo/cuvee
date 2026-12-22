@@ -850,37 +850,86 @@ fn content_times_keep_the_newest_frames_across_gaps_and_repeats() {
 }
 
 #[test]
-fn a_slot_past_the_lead_limit_starts_the_delay_again() {
-    // L ran away (half a second) after a hitch: the frame takes the
-    // earliest refresh it can make, and L starts again.
+fn a_delay_of_half_a_second_lasts_until_one_frame_comes_on_time() {
     let mut m = on_100_hz(3, 1.02);
-    assert_eq!(m.restarts(), 0);
     m.need(0.5);
+    assert_eq!(m.delay(), 0.5);
     assert_eq!(slot_of(m.present(1.0295)), Some(1.04));
-    assert_eq!(m.restarts(), 1);
-    assert_eq!(m.delay(), 0.0);
+    assert!(m.delay() < 0.04, "{}", m.delay());
     assert_eq!(
         slot_of(m.present(1.0295)),
         Some(1.05),
         "then a refresh apart"
     );
-    assert_eq!(m.restarts(), 1);
+    assert_eq!(m.restarts(), 0);
 }
 
 #[test]
-fn l_takes_a_late_frame_only_under_the_steady_limit() {
-    // 4x on 100 Hz: the limit is two batch spans less a refresh, 70 ms.
-    // The first generated frame's content time is 1.005.
+fn a_slot_past_the_lead_limit_starts_the_delay_again() {
+    // Three 4x batches at once at 1.0295 on 100 Hz: two spans are 80 ms, so
+    // the frame for 1.11 is one too many. It still follows the one before.
     let mut m = on_100_hz(3, 1.02);
-    m.present(1.065);
-    assert!(
-        (m.delay() - 0.065).abs() < 1e-9,
-        "65 ms late: taken, {}",
-        m.delay()
-    );
+    for k in 0..3 {
+        if k > 0 {
+            m.content(2 + k, 1.02 + 0.04 * k as f64);
+            report(&mut m, 2 + k, Some(3));
+        }
+        for _ in 0..4 {
+            assert_eq!(m.restarts(), 0);
+            let at = slot_of(m.present(1.0295));
+            if at > Some(1.1) {
+                assert_eq!(at, Some(1.11));
+                assert_eq!((m.restarts(), m.delay()), (1, 0.0));
+                return;
+            }
+        }
+    }
+    panic!("never past the limit");
+}
+
+/// L after frames that needed delays of `needs`, in turn, in a 4x batch on
+/// 100 Hz: a batch's span is 40 ms.
+fn delay_after(needs: &[f64]) -> f64 {
     let mut m = on_100_hz(3, 1.02);
-    m.present(1.08);
-    assert_eq!(m.delay(), 0.0, "85 ms late: a hitch, left out");
+    for &need in needs {
+        m.need(need);
+    }
+    m.delay()
+}
+
+#[test]
+fn l_takes_a_late_frame_up_to_a_batch_past_the_least_needed() {
+    // However long the game's frames take: it is no hitch by itself.
+    for usual in [0.01, 0.05, 0.12] {
+        let late = usual + 0.04;
+        assert_eq!(delay_after(&[usual, usual, late, usual]), late, "{usual}");
+        let hitch = usual + 0.041;
+        assert_eq!(delay_after(&[usual, usual, hitch, usual]), usual, "{usual}");
+    }
+}
+
+#[test]
+fn a_hitch_among_the_first_frames_is_left_out_once_one_comes_on_time() {
+    assert_eq!(delay_after(&[0.1]), 0.1, "nothing to tell it by");
+    assert_eq!(delay_after(&[0.1, 0.11, 0.05]), 0.05);
+}
+
+#[test]
+fn a_game_whose_frames_take_longer_for_good_is_followed() {
+    let after = |frames: usize| {
+        let mut needs = vec![0.02; 50];
+        needs.extend(vec![0.08; frames]);
+        delay_after(&needs)
+    };
+    assert_eq!(after(RECENT - 1), 0.02, "a long hitch so far");
+    assert_eq!(after(RECENT), 0.08);
+}
+
+#[test]
+fn a_game_whose_frames_take_less_drops_the_old_delay_at_once() {
+    let mut needs = vec![0.08; 50];
+    needs.push(0.02);
+    assert_eq!(delay_after(&needs), 0.02);
 }
 
 #[test]
@@ -965,7 +1014,7 @@ fn past_the_most_batches_waiting_the_oldest_begins() {
 /// counts until [`WINDOW`] smaller ones follow it.
 #[test]
 fn the_delay_keeps_the_last_window_of_needs() {
-    let mut m = Meter::default();
+    let mut m = on_100_hz(3, 1.02);
     m.need(0.02);
     for _ in 1..WINDOW {
         m.need(0.01);

@@ -395,13 +395,15 @@ fn a_batch_reaches_the_pacer() {
         "{:#?}",
         log::lines()
     );
-    // Two batches: the first named by the start its evaluation saw; the
-    // second's evaluation saw the same start, its own came after its
-    // encode, and the pacer finds it when the batch's frames come.
+    // Three batches: two named by the start their evaluations saw, and one
+    // evaluated late, after the next frame's start too, by its own.
     pacing::record_start(BATCH_FRAME);
     pacing::batch(pacing::started(), 3);
-    pacing::batch(pacing::started(), 3);
     pacing::record_start(BATCH_FRAME + 1);
+    pacing::batch(pacing::started(), 3);
+    pacing::record_start(BATCH_FRAME + 2);
+    pacing::record_start(BATCH_FRAME + 3);
+    pacing::batch(pacing::started(), 3);
     next(&layer);
     assert!(
         said("pacing passes frames through: the screen has no fixed refresh known"),
@@ -417,7 +419,7 @@ fn a_batch_reaches_the_pacer() {
         .map(|l| l.split(' ').collect())
         .filter(|f: &Vec<&str>| !["D", "C", "H"].contains(&f[0]) && !COPY_STEPS.contains(&f[0]))
         .collect();
-    let first = BATCH_FRAME.to_string();
+    let [first, second, third] = [0, 1, 2].map(|later| BATCH_FRAME + later);
     let fields = |k: &Vec<&str>, from: usize| (k[0].to_string(), k[from..].join(" "));
     let got: Vec<_> = kinds
         .iter()
@@ -429,7 +431,8 @@ fn a_batch_reaches_the_pacer() {
     let want = [
         ("R", "1 0 0".to_string()),
         ("G", format!("{first} 3 1 1")),
-        ("G", "0 3 2 1".to_string()),
+        ("G", format!("{second} 3 2 2")),
+        ("G", format!("{third} 3 3 4")),
         ("R", format!("1 3 {first}")),
     ]
     .map(|(kind, rest)| (kind.to_string(), rest));

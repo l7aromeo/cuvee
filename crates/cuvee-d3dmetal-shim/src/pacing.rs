@@ -45,7 +45,7 @@ mod reflex;
 mod screen;
 mod thread;
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use cuvee_d3dmetal::pacing::decide::{Mode, PACING_ENV};
@@ -54,7 +54,7 @@ use cuvee_d3dmetal::pacing::handoff::{Batch, Handoff};
 use cuvee_d3dmetal::pacing::layers::{Drawn, Turn};
 use cuvee_d3dmetal::pacing::meter::{self, Decision};
 use cuvee_d3dmetal::pacing::presenter::{self, RING_WAKE_EARLY, SHORT_SLEEP, Wake};
-use cuvee_d3dmetal::pacing::reflex::batch_start;
+use cuvee_d3dmetal::pacing::reflex::Numbers;
 use cuvee_d3dmetal::pacing::ring::{Need, Refused, Ring, Use, Why};
 use cuvee_d3dmetal::pacing::{Fate, Pacer};
 use cuvee_d3dmetal::tally::Tally;
@@ -473,24 +473,22 @@ impl State {
 /// a game drawing on two layers in turn, which is not paced.
 static MOVED: Tally = Tally::new();
 
-/// The start that named the last batch: 0 for none. Read and written by
-/// [`batch`] alone, on D3DMetal's encode thread.
-static NAMED: AtomicU64 = AtomicU64::new(0);
+/// The batches' numbers. Reached by [`batch`] alone, on D3DMetal's encode
+/// thread.
+fn numbers() -> &'static Lock<Numbers> {
+    static NUMBERS: OnceLock<Lock<Numbers>> = OnceLock::new();
+    NUMBERS.get_or_init(|| Lock::new(Numbers::new()))
+}
 
 /// A batch begins, with `generated` frames before its real frame; its
 /// evaluation saw `PRESENT_START` number `seen` (None before any). Called
 /// at its first interpolator encode, on D3DMetal's thread, ahead of this
-/// batch's presents (the batch before's real frame may still come). The
-/// pacer names its frame when the start that names it comes, which can be
-/// after this encode; the batch's first present waits a little for it.
+/// batch's presents (the batch before's real frame may still come).
 pub(crate) fn batch(seen: Option<u64>, generated: u32) {
     if !ON.load(Ordering::Relaxed) {
         return;
     }
-    let start = batch_start(seen, NAMED.load(Ordering::Relaxed)).unwrap_or(0);
-    if start != 0 {
-        NAMED.store(start, Ordering::Relaxed);
-    }
+    let start = numbers().lock().next(seen).unwrap_or(0);
     let frame = reflex::frame_of(start).unwrap_or(0);
     events::batch(clock::now(), frame, generated, start, seen.unwrap_or(0));
     BATCHES.push(Batch::Begins { start, generated });
