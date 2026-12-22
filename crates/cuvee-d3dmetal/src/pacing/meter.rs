@@ -70,7 +70,7 @@ use super::handed::Handed;
 use super::lead::FIRST_LEAD;
 use super::reflex::MOST_STARTS;
 use super::ring::FEWEST_SLOTS;
-use super::{copy_start, next_refresh, past};
+use super::{copy_start, nearest_refresh, next_refresh, past};
 
 #[cfg(test)]
 mod tests;
@@ -862,7 +862,7 @@ impl Meter {
         // The frame's time: no earlier than it can be shown, and a pace
         // after the last frame's time; then the first refresh at or after
         // it, never one already taken.
-        let (last, ideal, refresh) = (self.last, self.ideal, self.refresh);
+        let ((last, ideal), refresh) = (self.last_on_grid(anchor), self.refresh);
         let place = |t: f64| {
             let t = ideal.map_or(t, |i| t.max(i + pace));
             let at = next_refresh(anchor, refresh, t);
@@ -880,16 +880,15 @@ impl Meter {
         // frames for one refresh queue one more. The frames after it are
         // placed from the frame before it, so its real frame keeps its slot.
         let extra = self.ask == Ask::Refill && !real && index == generated;
-        if let (true, Some(last)) = (extra, self.last) {
+        if let (true, Some(last)) = (extra, last) {
             at = last;
-            time = self.ideal.unwrap_or(time);
+            time = ideal.unwrap_or(time);
         }
         let own = self.slot(anchor, due);
         self.pushed = at - own;
         // With a refresh free before its slot, it would be shown there if it
-        // came sooner. Rounded: the grid's phase is a shown time, which
-        // wanders by microseconds.
-        let behind = last.is_some_and(|last| ((at - last) / refresh).round() <= 1.0);
+        // came sooner.
+        let behind = last.is_some_and(|last| !past(at - last, refresh));
         self.copy_out_for(if behind { own.min(at) } else { at });
         if self.in_ring(now) >= self.ring {
             self.overflow += 1;
@@ -955,7 +954,8 @@ impl Meter {
     /// frame is ever shown before one presented ahead of it.
     fn after_scheduled(&mut self, anchor: f64, now: f64) -> What {
         let earliest = self.slot(anchor, now + self.ahead);
-        let Some(last) = self.last.filter(|&last| earliest <= last) else {
+        let (last, _) = self.last_on_grid(anchor);
+        let Some(last) = last.filter(|&last| earliest <= last) else {
             return What::PassThrough;
         };
         let at = last + self.refresh;
@@ -978,6 +978,22 @@ impl Meter {
             self.copies.pop_front();
         }
         self.copies.len()
+    }
+
+    /// The last slot, and the last frame's time with it, moved onto the
+    /// refreshes as the newest shown frame puts them.
+    ///
+    /// The display's refresh is not quite the one told: 3 millionths shorter,
+    /// measured at 144 Hz. Slots each counted on from the last leave the
+    /// display's, by 0.2 ms in a minute, and take that from every copy-out's
+    /// lead. And a time that was on a refresh comes to be past it: rounded
+    /// up, it would leave that refresh empty.
+    fn last_on_grid(&self, anchor: f64) -> (Option<f64>, Option<f64>) {
+        let Some(last) = self.last else {
+            return (None, self.ideal);
+        };
+        let on = nearest_refresh(anchor, self.refresh, last);
+        (Some(on), self.ideal.map(|ideal| ideal + (on - last)))
     }
 
     /// The first refresh at or after `t`.

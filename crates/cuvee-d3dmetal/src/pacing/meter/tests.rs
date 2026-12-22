@@ -26,6 +26,9 @@ const REFRESH: f64 = 1.0 / 144.0;
 const READY: f64 = 0.0;
 /// Game frame time variation, one standard deviation.
 const JITTER: f64 = 0.08;
+/// How far shown times wander from one refresh to the next, in seconds: a
+/// tenth of a microsecond, measured.
+const WANDERS: f64 = 1e-7;
 /// From `SIMULATION_START` to the batch's presents: the frame's CPU and GPU
 /// work.
 const WORK: f64 = 0.004;
@@ -350,6 +353,23 @@ fn a_present_passed_through_goes_after_the_frames_scheduled_before() {
     let last = at(m.present(1.025)).unwrap_or(0.0);
     assert_eq!(m.behind_scheduled(1.026), What::PresentAt(last + REFRESH));
     assert_eq!(m.behind_scheduled(last + 1.0), What::PassThrough);
+}
+
+/// A shown frame puts the refreshes a hair before or after where the last
+/// slot was placed. The earliest refresh the present could make is still
+/// that slot's own, and it goes on the one after.
+#[test]
+fn a_present_passed_through_goes_after_the_last_frame_as_the_phase_wanders() {
+    for off in [-WANDERS, WANDERS] {
+        let mut m = begun(Some(1));
+        m.present(1.024);
+        let last = at(m.present(1.025)).unwrap_or(0.0);
+        m.shown(last - REFRESH + off, true);
+        let What::PresentAt(slot) = m.behind_scheduled(last - 0.75 * REFRESH) else {
+            panic!("passed through before the frame at {last}");
+        };
+        assert!((slot - last - REFRESH - off).abs() < 1e-9, "{slot}, {last}");
+    }
 }
 
 /// With the display's refresh lost, there is no grid: through at once.
@@ -1132,16 +1152,66 @@ fn a_game_whose_frames_take_less_drops_the_old_delay_at_once() {
 }
 
 #[test]
-fn a_frame_never_comes_within_a_refresh_of_the_last_when_the_phase_moves() {
-    // A pace of 12.5 ms on 100 Hz: the second frame's time 1.0525 is
-    // shown at 1.06. Then the grid's phase moves to 1.0666, a refresh
-    // inside the one 1.06 took: the next frame waits for 1.07.
+fn a_frame_takes_the_refresh_after_the_lasts_when_the_phase_moves() {
+    // The second frame is placed at 1.05. Then the refreshes come at 1.0466
+    // and 1.0566, as on another display: the frame shows at the one nearest
+    // its slot, and the next at the one after.
     let mut m = on_100_hz(3, 1.02);
-    m.set_target(Some(80.0));
     assert_eq!(slot_of(m.present(1.0295)), Some(1.04));
-    assert_eq!(slot_of(m.present(1.0295)), Some(1.06));
-    m.shown(1.0666, true);
-    assert_eq!(slot_of(m.present(1.0295)), Some(1.07));
+    assert_eq!(slot_of(m.present(1.0295)), Some(1.05));
+    m.shown(1.0366, true);
+    let slot = at(m.present(1.0295)).expect("placed");
+    assert!((slot - 1.0566).abs() < 1e-9, "{slot}");
+}
+
+#[test]
+fn a_frame_a_refresh_after_the_last_leaves_none_empty_as_the_phase_wanders() {
+    // The first frame came late: its time is a refresh, 1.04. The second's
+    // own, 1.045, is before the next. That one comes a hair before 1.05, and
+    // a refresh after the first's time is past it.
+    let mut m = on_100_hz(3, 1.02);
+    assert_eq!(slot_of(m.present(1.0295)), Some(1.04));
+    m.shown(1.03 - WANDERS, true);
+    assert_eq!(slot_of(m.present(1.0295)), Some(1.05));
+}
+
+#[test]
+fn a_cap_at_half_the_refresh_rate_takes_every_other_refresh_as_the_phase_wanders() {
+    // 50 a second on 100 Hz, the first frame's time a refresh.
+    let mut m = on_100_hz(3, 1.02);
+    m.set_target(Some(50.0));
+    for (n, off) in [0.0, -WANDERS, WANDERS, -WANDERS].into_iter().enumerate() {
+        m.shown(1.03 + off, true);
+        assert_eq!(slot_of(m.present(1.0295)), Some(1.04 + 0.02 * n as f64));
+    }
+}
+
+/// How much shorter the display's refresh is than the one told: three
+/// millionths, as measured on a display of 144 Hz.
+const SHORTER: f64 = 3e-6;
+
+/// A steady 2x game on a display told as 100 Hz: 2000 refreshes in a row
+/// with a frame each, over which the refreshes told come 60 microseconds
+/// late.
+#[test]
+fn slots_stay_on_the_displays_refreshes_while_every_one_gets_a_frame() {
+    let refresh = 0.01 * (1.0 - SHORTER);
+    let own = |n: i32| 1.02 + f64::from(n) * refresh;
+    let mut m = on_100_hz(1, own(0));
+    m.shown(own(0), false);
+    for batch in 0..1000 {
+        let start = own(2 * batch);
+        if batch > 0 {
+            let frame = 2 + batch as u64;
+            m.content(frame, start);
+            report(&mut m, frame, Some(1));
+        }
+        for n in 2 * batch + 1..=2 * batch + 2 {
+            let slot = at(m.present(start + 0.002)).expect("placed");
+            assert!((slot - own(n)).abs() < 1e-6, "{n}: {slot}, {}", own(n));
+            m.shown(own(n - 2), true);
+        }
+    }
 }
 
 #[test]
@@ -1596,6 +1666,20 @@ fn a_refilled_batch_shows_an_extra_frame_at_fifths_on_the_slot_before_it() {
         "the extra frame shares the slot before it"
     );
     assert_eq!(at(r[4]), at(p[3]), "the real frame keeps its slot");
+}
+
+#[test]
+fn a_refills_extra_frame_stays_with_the_frame_before_it_when_the_phase_moves() {
+    let mut m = after_a_4x_batch();
+    assert!(m.ask(Ask::Refill));
+    m.encoded();
+    let last = batch_3_of(&mut m, 3).pop().and_then(at).unwrap_or(0.0);
+    // The refreshes come a fifth of one earlier: the frame before it shows
+    // at the one nearest its slot.
+    let moved = last - 0.2 * REFRESH;
+    m.shown(moved - 2.0 * REFRESH, true);
+    let extra = at(m.present(1.053)).expect("placed");
+    assert!((extra - moved).abs() < 1e-9, "{extra}, {moved}");
 }
 
 /// When each of the game's own presents of batch 3 and batch 4 may go,
