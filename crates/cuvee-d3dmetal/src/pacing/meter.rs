@@ -74,7 +74,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use super::drain::{Ask, DRAWABLES};
 use super::handed::Handed;
-use super::late::Late;
+use super::late::{LATELY, Late};
 use super::lead::FIRST_LEAD;
 use super::reflex::MOST_STARTS;
 use super::ring::FEWEST_SLOTS;
@@ -300,6 +300,11 @@ pub struct Meter {
     could: Option<f64>,
     /// [`Meter::pushed`] of the last scheduled frame.
     pushed: f64,
+    /// Whether the refresh changed, with no frame scheduled since.
+    changed: bool,
+    /// Until when the game's lead is taken for one left from before the last
+    /// change of refresh; 0 before any.
+    left_until: f64,
     times: BTreeMap<u64, f64>,
     /// The frames of the last [`MOST_STARTS`] `PRESENT_START`s, by number.
     starts: BTreeMap<u64, u64>,
@@ -353,6 +358,8 @@ impl Default for Meter {
             own_hold: 0.0,
             could: None,
             pushed: 0.0,
+            changed: false,
+            left_until: 0.0,
             times: BTreeMap::new(),
             starts: BTreeMap::new(),
             needs: VecDeque::new(),
@@ -364,10 +371,12 @@ impl Default for Meter {
 impl Meter {
     /// The display's refresh in seconds (0 while unknown); copy-outs start
     /// half a refresh ahead until [`Meter::set_ahead`]. How many refreshes of
-    /// another length the game's frames were late by tells nothing.
+    /// another length the game's frames were late by tells nothing, and its
+    /// lead is one left from there ([`Meter::pushed`]).
     pub fn display(&mut self, refresh: f64) {
         if refresh.to_bits() != self.refresh.to_bits() {
             self.late.clear();
+            self.changed |= self.refresh > 0.0;
         }
         self.refresh = refresh;
         self.ahead = FIRST_LEAD * refresh;
@@ -991,6 +1000,16 @@ impl Meter {
     /// refresh or two late for seconds with nothing seen of it. The holds of
     /// the presents before it are left out: how much sooner it would have
     /// come without those is not known, as its batch is made meanwhile.
+    ///
+    /// For [`LATELY`] after a change of refresh those count too, all since
+    /// its batch was reported. The lead a game had at the other refresh is of
+    /// no use at this one, and at 2x no frame tells of it by itself: each is
+    /// asked for only once the one before it is let go, about a refresh
+    /// before its turn. After a change from 60 to 120 Hz a simulated game
+    /// stayed four refreshes too far ahead for good. Counted always, they
+    /// would take away the frames that hide a game's hitches: with one on the
+    /// GPU every 150 frames, 17 refreshes a minute got no new frame instead
+    /// of 3.
     pub fn pushed(&self) -> f64 {
         self.pushed
     }
@@ -1107,6 +1126,14 @@ impl Meter {
             }
         }
         let own = self.slot(anchor, due);
+        if std::mem::take(&mut self.changed) {
+            self.left_until = now + LATELY;
+        }
+        let asked = if now < self.left_until {
+            now - self.held
+        } else {
+            asked
+        };
         let unheld = self.slot(anchor, (content + self.delay).max(asked + self.ahead));
         // The batch's frames before it go first, one a refresh.
         let could = self.could.map_or(unheld, |before| {

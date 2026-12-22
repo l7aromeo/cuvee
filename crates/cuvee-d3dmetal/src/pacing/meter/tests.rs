@@ -1,3 +1,4 @@
+use crate::pacing::late::LATELY;
 use std::collections::BTreeSet;
 
 use super::*;
@@ -1849,6 +1850,51 @@ fn a_frames_push_leaves_the_holds_of_the_presents_before_out() {
         assert_eq!(slot_of(m.present(1.034)), Some(1.07));
         assert_eq!((m.pushed() / 0.01).round(), 3.0, "held from {hold:?}");
     }
+}
+
+/// How many refreshes past its own the real frame presented at `now` goes, in
+/// a 2x game that fills 100 Hz and was `told` these refreshes before its
+/// second batch. Its batch's generated frame was held 9 ms, itself only 2,
+/// and the refreshes up to 30 ms after its time were taken.
+fn pushed_behind_a_hold(told: &[f64], now: f64) -> f64 {
+    let mut m = on_100_hz(1, 1.02);
+    for &refresh in told {
+        m.display(refresh);
+    }
+    let t = now - 0.024;
+    let n = 2 + ((t - 1.02) / 0.02).round() as u64;
+    for before in 2..n {
+        next_batch(&mut m, before, 0.02, 0.004);
+    }
+    if n > 2 {
+        m.content(n, t);
+        report(&mut m, n, Some(1));
+    }
+    m.queue_placed(t + 0.03, t + 0.025);
+    m.held(t - 0.005, t + 0.004);
+    m.present(t + 0.004);
+    m.held(t + 0.022, now);
+    assert!(slot_of(m.present(now)).is_some());
+    (m.pushed() / 0.01).round()
+}
+
+#[test]
+fn lately_after_a_change_of_refresh_a_push_counts_every_hold() {
+    // Asked for 22 ms after its time it could have made 30, and 13 after it,
+    // with the frame before it not held either, 20. It goes 50 after it.
+    let (own, every) = (2.0, 3.0);
+    let batch_2 = 1.02 + 0.024;
+    let pushed = pushed_behind_a_hold(&[], batch_2);
+    assert_eq!(pushed, own, "the first one told");
+    let pushed = pushed_behind_a_hold(&[0.01], batch_2);
+    assert_eq!(pushed, own, "the same told again");
+    assert_eq!(pushed_behind_a_hold(&[0.02, 0.01], batch_2), every);
+    let pushed = pushed_behind_a_hold(&[0.0, 0.01], batch_2);
+    assert_eq!(pushed, every, "by way of none");
+    // From the first frame presented after the change on.
+    let until = 1.02 + 0.004 + LATELY;
+    assert_eq!(pushed_behind_a_hold(&[0.02, 0.01], until - 0.02), every);
+    assert_eq!(pushed_behind_a_hold(&[0.02, 0.01], until), own);
 }
 
 /// A batch's frames come together and go one a refresh: each counts from the
