@@ -896,6 +896,68 @@ fn a_refilled_batch_holds_the_game_for_its_own_frames_alone() {
     assert!((next - (t + 3.0 / 144.0)).abs() < 1e-12, "{next}");
 }
 
+/// Were the extra frame counted, the trace would say twice at every refill
+/// that pacing changed.
+#[test]
+fn a_refill_changes_nothing_of_what_is_said() {
+    let (mut p, t) = pacing_3x();
+    let before = p.said();
+    p.content(9, t + 1.0 / 48.0);
+    report(&mut p, 9, Some(2));
+    assert!(p.asked(Ask::Refill));
+    assert!(p.meter().refilled());
+    assert_eq!(p.said(), before);
+}
+
+#[test]
+fn what_is_said_names_the_frames_held_for_or_why_none_are() {
+    let (held, t) = pacing_3x();
+    let said = |change: &dyn Fn(&mut Pacer)| {
+        let mut p = held.clone();
+        change(&mut p);
+        p.said().to_string()
+    };
+    let holds =
+        "pacing holds the game: 2 generated frames per real frame, each on a refresh of its own";
+    assert_eq!(
+        said(&|_| {}),
+        format!("{holds}; no Reflex sleep: holding at present")
+    );
+    assert_eq!(
+        said(&|p| {
+            p.wake_at(t);
+        }),
+        format!("{holds}; held in Reflex's sleep")
+    );
+    let passes = |why: &str| format!("pacing passes frames through: {why}");
+    assert_eq!(
+        Pacer::default().said().to_string(),
+        passes("no frame generation batch yet")
+    );
+    assert_eq!(said(&|p| p.set_mode(Mode::Uncapped)), passes("uncapped"));
+    assert_eq!(
+        said(&|p| p.display(None)),
+        passes("the screen has no fixed refresh known")
+    );
+    assert_eq!(
+        said(&|p| {
+            for _ in 0..HIDDEN_AFTER {
+                p.shown(0.0, true);
+            }
+        }),
+        passes("the window shows nothing")
+    );
+    // A real frame older than the one before: not paced, by none of these.
+    assert_eq!(
+        said(&|p| {
+            p.content(9, t - 0.1);
+            report(p, 9, Some(2));
+            p.present(t + GAME_WORK);
+        }),
+        passes("the batches are not steady yet")
+    );
+}
+
 #[test]
 fn a_reflex_cap_below_the_refresh_lengthens_the_sleep() {
     let (mut p, t) = pacing_3x();

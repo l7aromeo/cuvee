@@ -48,7 +48,7 @@ mod thread;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use cuvee_d3dmetal::pacing::decide::{Mode, PACING_ENV};
+use cuvee_d3dmetal::pacing::decide::{Mode, PACING_ENV, Said};
 use cuvee_d3dmetal::pacing::drain::{Ask, DRAIN_ENV, Depth, SPACING_ENV, Spacing};
 use cuvee_d3dmetal::pacing::handoff::{Batch, Handoff};
 use cuvee_d3dmetal::pacing::layers::{Drawn, Turn};
@@ -170,61 +170,6 @@ struct Layer {
     said: Option<Said>,
     /// The copy-outs' lead last said, so a change is said once.
     told_ahead: Option<f64>,
-}
-
-/// Whether pacing holds a layer's game, and why not.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Said {
-    Holds { generated: u32, sleeps: bool },
-    NoBatch,
-    Uncapped,
-    NoRefresh,
-    Hidden,
-    Settling,
-}
-
-impl Said {
-    fn of(pacer: &Pacer, screen: Option<f64>) -> Self {
-        let generated = pacer.meter().generated();
-        if pacer.holds() {
-            Self::Holds {
-                generated,
-                sleeps: pacer.sleeps(),
-            }
-        } else if generated == 0 {
-            Self::NoBatch
-        } else if pacer.mode() == Mode::Uncapped {
-            Self::Uncapped
-        } else if screen.is_none() {
-            Self::NoRefresh
-        } else if pacer.hidden() {
-            Self::Hidden
-        } else {
-            Self::Settling
-        }
-    }
-
-    fn say(self) {
-        let why = match self {
-            Self::Holds { generated, sleeps } => {
-                let at = if sleeps {
-                    "held in Reflex's sleep"
-                } else {
-                    "no Reflex sleep: holding at present"
-                };
-                log::say(format_args!(
-                    "pacing holds the game: {generated} generated frames per real frame, each on a refresh of its own; {at}"
-                ));
-                return;
-            }
-            Self::NoBatch => "no frame generation batch yet",
-            Self::Uncapped => "uncapped",
-            Self::NoRefresh => "the screen has no fixed refresh known",
-            Self::Hidden => "the window shows nothing",
-            Self::Settling => "the batches are not steady yet",
-        };
-        log::say(format_args!("pacing passes frames through: {why}"));
-    }
 }
 
 /// Core Animation's own drawable is handed out at `now`, after `waited`,
@@ -887,10 +832,10 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
     let l = state.layer(key)?;
     l.pacer.display(screen);
     keep(layer, mode);
-    let said = Said::of(&l.pacer, screen);
+    let said = l.pacer.said();
     if l.said != Some(said) {
         l.said = Some(said);
-        said.say();
+        log::say(format_args!("{said}"));
     }
     // Uncapped, presents go out as made: Core Animation's own drawables,
     // with no copy, exactly the path without pacing, so a game's vsync is

@@ -25,6 +25,7 @@ use super::ring::{MOST_SLOTS, SYNCED_WAIT, full_wait};
 use super::sleep::Sleep;
 use super::{copy_start, refresh_or_default};
 use std::collections::VecDeque;
+use std::fmt::{self, Display, Formatter};
 
 /// Scheduled frames in a row shown with presentedTime 0 after which the
 /// window counts as covered: a whole ring at 8x ([`MOST_SLOTS`]), so a few
@@ -78,6 +79,47 @@ pub enum Fate {
     /// Not shown: a drained batch's dropped frame ([`Drain`]). Its ring
     /// drawable is free at once.
     Drop,
+}
+
+/// Whether pacing holds a layer's game, and why not: what the trace says of
+/// the layer, once each time it changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// Held, in Reflex's `Sleep` or at its presents, for `generated` frames
+    /// before each real one.
+    Holds {
+        generated: u32,
+        sleeps: bool,
+    },
+    NoBatch,
+    Uncapped,
+    NoRefresh,
+    Hidden,
+    Settling,
+}
+
+impl Display for Said {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let why = match self {
+            Self::Holds { generated, sleeps } => {
+                let at = if *sleeps {
+                    "held in Reflex's sleep"
+                } else {
+                    "no Reflex sleep: holding at present"
+                };
+                return write!(
+                    f,
+                    "pacing holds the game: {generated} generated frames per real frame, each on a refresh of its own; {at}"
+                );
+            }
+            Self::NoBatch => "no frame generation batch yet",
+            Self::Uncapped => "uncapped",
+            Self::NoRefresh => "the screen has no fixed refresh known",
+            Self::Hidden => "the window shows nothing",
+            Self::Settling => "the batches are not steady yet",
+        };
+        write!(f, "pacing passes frames through: {why}")
+    }
 }
 
 /// The pacing of one swap chain.
@@ -424,6 +466,28 @@ impl Pacer {
     /// a window that shows its frames.
     pub fn holds(&self) -> bool {
         self.mode == Mode::Paced && !self.hidden() && self.meter.pacing()
+    }
+
+    /// What the trace says of the layer now. A refilled batch is said as
+    /// the batches around it: its extra frame has no refresh of its own.
+    pub fn said(&self) -> Said {
+        let generated = self.meter.own_generated();
+        if self.holds() {
+            Said::Holds {
+                generated,
+                sleeps: self.sleeps(),
+            }
+        } else if generated == 0 {
+            Said::NoBatch
+        } else if self.mode == Mode::Uncapped {
+            Said::Uncapped
+        } else if self.screen.is_none() {
+            Said::NoRefresh
+        } else if self.hidden() {
+            Said::Hidden
+        } else {
+            Said::Settling
+        }
     }
 
     /// Whether presents go out as made, without the meter or the queue: in
