@@ -102,6 +102,7 @@ use cuvee_d3dmetal::pacing::drain::{Ask, STEADY};
 use cuvee_d3dmetal::pacing::meter::MOST_PLAIN;
 use cuvee_d3dmetal::pacing::reflex::{SET_ASYNC_FRAME_MARKER, SET_LATENCY_MARKER, Seen};
 use cuvee_d3dmetal::pacing::ring::SYNCED_WAIT;
+use cuvee_d3dmetal::pacing::screen::WATCHED;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Imp, ProtocolObject, Sel};
 use objc2::{msg_send, sel};
@@ -410,7 +411,7 @@ fn a_batch_reaches_the_pacer() {
     pacing::testing::hand(0, Some(1));
     next(&layer);
     assert!(
-        said("pacing passes frames through: the screen has no fixed refresh known"),
+        said("pacing passes frames through: the screen's refresh rate is not known"),
         "{:#?}",
         log::lines()
     );
@@ -1478,13 +1479,143 @@ fn a_batch_too_short_to_drain_is_not_retimed_and_the_next_is_asked() {
     // Frames shown a second after their refresh, as many as a round
     // starts from: deeper than any floor.
     for _ in 0..STEADY {
-        pacing::testing::shown(key(&layer), LONG_AFTER + 1.0, LONG_AFTER);
+        pacing::testing::shown(key(&layer), LONG_AFTER + 1.0, LONG_AFTER, 0.0);
     }
     pacing::batch(pacing::seen(), TWO_X);
     assert_eq!(pacing::asked(TWO_X), Ask::Nothing, "too short to drain");
     draw(&layer, &queue);
     pacing::batch(pacing::seen(), FOUR_X);
     assert_eq!(pacing::asked(FOUR_X), Ask::Drain, "the next is asked");
+}
+
+/// The fields of each event of `kind`, in order.
+fn events_of(events: &std::path::Path, kind: &str) -> Vec<Vec<String>> {
+    let text = std::fs::read_to_string(events).unwrap_or_default();
+    text.lines()
+        .map(|l| l.split(' ').map(str::to_owned).collect::<Vec<_>>())
+        .filter(|f| f[0] == kind)
+        .collect()
+}
+
+/// macOS tells nothing of a screen that takes fewer frames than it
+/// refreshes, but frames ready long before are shown late there: pacing goes
+/// by what the screen takes, and says so. Frames whose copy-outs' ends are
+/// not told show nothing.
+#[test]
+fn a_screen_that_takes_fewer_frames_than_told_is_found_out() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    start_with_events(&events);
+    pacing::testing::screen(REFRESH);
+    let layer = layer(&device);
+    draw(&layer, &queue);
+    let line =
+        "pacing goes by 72.0 frames a second: the screen takes no more of its 144.0 refreshes";
+    let said = || log::lines().iter().filter(|l| *l == line).count();
+    let mut at = LONG_AFTER;
+    for (told, times) in [(false, 0), (true, 1)] {
+        for _ in 0..2 * WATCHED {
+            let ready = if told { at - 1.5 * REFRESH } else { 0.0 };
+            at += 2.0 * REFRESH;
+            pacing::testing::shown(key(&layer), at, at, ready);
+        }
+        assert_eq!(said(), times, "{:#?}", log::lines());
+    }
+    let paced_by: Vec<String> = events_of(&events, "F")
+        .into_iter()
+        .map(|f| f[2].clone())
+        .collect();
+    let refreshes = [REFRESH, 2.0 * REFRESH].map(|refresh| format!("{refresh:.7}"));
+    assert_eq!(paced_by, refreshes);
+}
+
+/// Core Animation's presented handlers, called when the test says. On a
+/// screen a frame that waits for others is shown long after its copy-out is
+/// done; off screen it is told just before that is.
+mod told_later {
+    use std::ptr::NonNull;
+    use std::sync::{Mutex, PoisonError};
+
+    use block2::{Block, RcBlock};
+    use objc2::Message;
+    use objc2_metal::MTLDrawable;
+
+    use super::{CAMetalLayer, Imp, ProtocolObject, Retained, Sel, autoreleasepool, replace, sel};
+
+    type Shown = ProtocolObject<dyn MTLDrawable>;
+    type Handler = dyn Fn(NonNull<Shown>);
+    type Add = unsafe extern "C-unwind" fn(&Shown, Sel, *mut Block<Handler>);
+
+    /// A handler and the drawable it was added to.
+    struct Kept(Retained<Shown>, RcBlock<Handler>);
+
+    // SAFETY: Core Animation calls its handlers on a thread of its own, so
+    // pacing's may be called and let go on any; so may a drawable.
+    unsafe impl Send for Kept {}
+
+    static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+
+    unsafe extern "C-unwind" fn add(drawable: &Shown, _: Sel, handler: *mut Block<Handler>) {
+        // SAFETY: the caller gives a block of the handler's type.
+        let Some(handler) = (unsafe { RcBlock::copy(handler) }) else {
+            panic!("no handler");
+        };
+        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.push(Kept(drawable.retain(), handler));
+    }
+
+    /// Keeps the handlers added to the drawables of layers like `layer`,
+    /// from before pacing starts.
+    pub(super) fn install(layer: &CAMetalLayer) {
+        // SAFETY: a function pointer as the runtime's type for one, called
+        // only as its own type.
+        let add = unsafe { std::mem::transmute::<Add, Imp>(add) };
+        autoreleasepool(|_| {
+            let Some(drawable) = layer.nextDrawable() else {
+                panic!("no drawable");
+            };
+            replace(drawable.as_ref(), sel!(addPresentedHandler:), add);
+        });
+    }
+
+    /// Calls the handlers kept, how many there were.
+    pub(super) fn tell() -> usize {
+        let kept = std::mem::take(&mut *KEPT.lock().unwrap_or_else(PoisonError::into_inner));
+        for Kept(drawable, handler) in &kept {
+            handler.call((NonNull::from(&**drawable),));
+        }
+        kept.len()
+    }
+}
+
+/// How long a frame waited for the display is told by when its copy-out
+/// ended: each is told shown with the end of its own.
+#[test]
+fn a_frame_shown_is_told_with_the_end_of_its_copy_out() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let (_folder, events) = events_file();
+    let layer = layer(&device);
+    told_later::install(&layer);
+    start_with_events(&events);
+    for done in 1..=3 {
+        draw(&layer, &queue);
+        assert_eq!(copies_completed(&events, done, COPIED_SOON), done);
+        assert_eq!(told_later::tell(), 1);
+    }
+    let ends = |kind: &str| -> Vec<(String, String)> {
+        events_of(&events, kind)
+            .into_iter()
+            .map(|f| (f[1].clone(), f[3].clone()))
+            .collect()
+    };
+    // Each copy-out: its ring drawable and its end on the GPU.
+    let done = ends("B");
+    assert!(done.iter().all(|(_, end)| end != "0.0000000"), "{done:?}");
+    assert_eq!(ends("S"), done);
 }
 
 /// What a layer's pacer asked of the next batch is asked no longer once
@@ -1583,7 +1714,7 @@ fn a_frame_shown_while_the_state_is_held_does_not_wait_for_it() {
     // A frame shown a second after its refresh, which is said once the
     // state takes it in.
     let late = "a frame was shown +1000.00 ms from its refresh";
-    pacing::testing::shown(key(&layer), 100.0, 99.0);
+    pacing::testing::shown(key(&layer), 100.0, 99.0, 0.0);
     let said = |line: &str| log::lines().iter().any(|l| l.contains(line));
     assert!(!said(late), "taken in with the state held elsewhere");
     let _ = done.send(());
@@ -2046,7 +2177,7 @@ fn a_thread_is_held_with_no_file_descriptor_left() {
 /// Tells pacing a frame of `layer` was shown. Off screen Core Animation
 /// shows none; a refresh long past tells the display's phase as well as any.
 fn show(layer: &CAMetalLayer) {
-    pacing::testing::shown(key(layer), REFRESH, REFRESH);
+    pacing::testing::shown(key(layer), REFRESH, REFRESH, 0.0);
 }
 
 /// The game's frame `frame` on `layer`, with its 4x batch presented and

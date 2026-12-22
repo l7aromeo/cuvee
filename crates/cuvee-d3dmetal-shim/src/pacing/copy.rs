@@ -18,6 +18,7 @@ mod tests;
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use block2::RcBlock;
@@ -37,7 +38,7 @@ use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
 use super::drawable::Frame;
 use super::lock::Lock;
-use super::{clock, events};
+use super::{Shown, clock, events};
 use crate::log;
 
 /// A drawable texture's usage when no real drawable could be had to read
@@ -250,12 +251,23 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
     let (key, content) = (frame.key, frame.real_content());
     // Carried as an address: the drawable is only named, never reached.
     let named = ring as usize;
+    // When the GPU was done, as `f64` bits; 0 until that is told, which is
+    // before a frame that waits for another is shown.
+    let ended = Arc::new(AtomicU64::new(0));
+    let ready = Arc::clone(&ended);
     let handler = RcBlock::new(move |shown: NonNull<ProtocolObject<dyn MTLDrawable>>| {
         // SAFETY: Core Animation passes the drawable that was shown, whose
         // presentedTime is a CFTimeInterval.
         let at: f64 = unsafe { objc2::msg_send![shown.as_ref(), presentedTime] };
-        events::shown(named as *const c_void, at);
-        super::shown(key, at, slot, content);
+        let ready = f64::from_bits(ready.load(Ordering::Acquire));
+        events::shown(named as *const c_void, at, ready);
+        super::shown(Shown {
+            key,
+            at,
+            slot,
+            content,
+            ready,
+        });
     });
     // SAFETY: the handler takes the shown drawable, as Core Animation
     // calls it; the block is copied by the method.
@@ -299,19 +311,20 @@ pub(super) fn copy_out(frame: &Frame, slot: Option<f64>, ring: *const c_void) {
         );
     }
     buffer.presentDrawable(ProtocolObject::from_ref(&*real));
-    if let Some(slot) = slot {
-        let ended = RcBlock::new(move |done: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
-            // SAFETY: Metal passes the command buffer that completed, whose
-            // GPUEndTime is a CFTimeInterval.
-            let end: f64 = unsafe { objc2::msg_send![done.as_ref(), GPUEndTime] };
-            // 0: no GPU time was given; now is later than the end.
-            let end = if end > 0.0 { end } else { clock::now() };
+    let completed = RcBlock::new(move |done: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+        // SAFETY: Metal passes the command buffer that completed, whose
+        // GPUEndTime is a CFTimeInterval.
+        let end: f64 = unsafe { objc2::msg_send![done.as_ref(), GPUEndTime] };
+        // 0: no GPU time was given; now is later than the end.
+        let end = if end > 0.0 { end } else { clock::now() };
+        ended.store(end.to_bits(), Ordering::Release);
+        if let Some(slot) = slot {
             super::copied(key, lead::copy_time(started, waited, end), end, slot);
-        });
-        // SAFETY: the handler takes the completed command buffer, as Metal
-        // calls it; the block is copied by the method.
-        unsafe { buffer.addCompletedHandler(RcBlock::as_ptr(&ended)) };
-    }
+        }
+    });
+    // SAFETY: the handler takes the completed command buffer, as Metal calls
+    // it; the block is copied by the method.
+    unsafe { buffer.addCompletedHandler(RcBlock::as_ptr(&completed)) };
     if events::tracing() {
         trace_buffer(&buffer, ring);
     }

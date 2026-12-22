@@ -206,13 +206,16 @@ struct State {
 
 /// A frame Core Animation showed, as its presented handler tells it:
 /// layer `key`'s, at `at` (0 when it never was), for the refresh at `slot`
-/// when it was scheduled, its real content of time `content`.
+/// when it was scheduled, its real content of time `content` when it was a
+/// real one, its copy-out ended on the GPU at `ready` (0 when that was not
+/// told by then).
 #[derive(Clone, Copy)]
 struct Shown {
     key: usize,
     at: f64,
     slot: Option<f64>,
     content: Option<f64>,
+    ready: f64,
 }
 
 /// What a frame shown gives to say, once the state is let go.
@@ -221,10 +224,15 @@ struct Noted {
     off: Option<f64>,
     /// The worst delay of a real frame so far, when this one's is.
     worst: Option<f64>,
+    /// The refresh frames are paced by from here on, when it is another.
+    paced_by: Option<String>,
 }
 
 impl Noted {
     fn say(&self) {
+        if let Some(paced_by) = &self.paced_by {
+            log::say(format_args!("{paced_by}"));
+        }
         if let Some(off) = self.off {
             log::count(
                 &OFF,
@@ -863,7 +871,9 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
     let now = clock::now();
     let screen = screen::refresh();
     let l = state.layer(key)?;
+    let before = l.pacer.meter().refresh();
     l.pacer.display(screen);
+    paced_anew(l, before, now);
     keep(layer, mode);
     let said = l.pacer.said();
     if l.said != Some(said) {
@@ -958,6 +968,17 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
             }
         }
     }
+}
+
+/// Whether the frames of `l` are paced by another refresh than `before`,
+/// from `t` on, which the events are told.
+fn paced_anew(l: &Layer, before: f64, t: f64) -> bool {
+    let refresh = l.pacer.meter().refresh();
+    let anew = refresh.to_bits() != before.to_bits();
+    if anew {
+        events::paced_by(t, refresh);
+    }
+    anew
 }
 
 /// Sets what pacing needs of `layer`, before each frame, as D3DMetal or
@@ -1179,19 +1200,12 @@ fn presented(
     Some((fate, decision, extra))
 }
 
-/// A copy of a frame reached the display at `at` (0: never shown); `slot`
-/// the refresh the presenter placed it at, `content` the real frame's
-/// content time when it was one.
-fn shown(key: usize, at: f64, slot: Option<f64>, content: Option<f64>) {
+/// A copy of a frame reached the display, or never will.
+fn shown(frame: Shown) {
     let shared = shared();
     {
         let mut late = shared.late.lock();
-        late.push(Shown {
-            key,
-            at,
-            slot,
-            content,
-        });
+        late.push(frame);
         shared.late_any.store(true, Ordering::Release);
     }
     settle(shared);
@@ -1206,10 +1220,17 @@ impl State {
             at,
             slot,
             content,
+            ready,
         } = frame;
         let drawn = self.drawn.is(key);
         let l = self.layer(key)?;
-        l.pacer.shown(at, slot.is_some());
+        let before = l.pacer.meter().refresh();
+        l.pacer
+            .shown(at, slot.is_some(), (ready > 0.0).then_some(ready));
+        let paced_by = paced_anew(l, before, at)
+            .then(|| l.pacer.meter().refresh() / before)
+            .filter(|longer| (longer - 1.0).abs() > PACED_TOLD)
+            .map(|_| l.pacer.screen().to_string());
         if let Some(slot) = slot {
             l.pacer.reached(slot, at);
         }
@@ -1231,9 +1252,18 @@ impl State {
         if let Some(worst) = worst {
             l.worst_real = worst;
         }
-        (off.is_some() || worst.is_some()).then_some(Noted { off, worst })
+        (off.is_some() || worst.is_some() || paced_by.is_some()).then_some(Noted {
+            off,
+            worst,
+            paced_by,
+        })
     }
 }
+
+/// A change of the refresh frames are paced by worth saying, as a part of
+/// it: a held screen's rate moves by less as it is measured closer, and by a
+/// tenth at least when the screen starts or stops being held.
+const PACED_TOLD: f64 = 0.01;
 
 /// A scheduled copy-out for the refresh at `slot` took `took` seconds and
 /// ended at `end`: its lead learns from it, and one that ended past its
@@ -1400,9 +1430,16 @@ pub(crate) mod testing {
     }
 
     /// Core Animation showed a frame of the layer keyed `key` at `at`,
-    /// scheduled for the refresh at `slot`, as its presented handler tells.
-    pub(crate) fn shown(key: usize, at: f64, slot: f64) {
-        super::shown(key, at, Some(slot), None);
+    /// scheduled for the refresh at `slot`, its copy-out ended at `ready` (0:
+    /// not told yet), as its presented handler tells.
+    pub(crate) fn shown(key: usize, at: f64, slot: f64, ready: f64) {
+        super::shown(super::Shown {
+            key,
+            at,
+            slot: Some(slot),
+            content: None,
+            ready,
+        });
     }
 
     /// Takes `refresh`, in seconds, as the window's screen's.

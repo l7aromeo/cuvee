@@ -148,7 +148,7 @@ fn a_pacer_without_a_screen_places_copy_outs_by_60_hz() {
     p.set_interval(1);
     p.display(None);
     // Nothing is active without a screen: frames go now.
-    p.shown(1.0, false);
+    p.shown(1.0, false, None);
     assert_eq!(p.present(1.0).0, Fate::CopyNow);
     p.display(Some(0.0));
     assert_eq!(
@@ -164,14 +164,14 @@ fn a_pacer_paces_steady_2x_batches_one_refresh_apart() {
     let mut p = Pacer::default();
     p.display(Some(refresh));
     p.set_ring(3);
-    p.shown(1.0, false);
+    p.shown(1.0, false, None);
     let mut slots = Vec::new();
     let mut shown: Vec<f64> = Vec::new();
     for frame in 0..200u64 {
         let t = 1.0 + frame as f64 / 72.0;
         p.content(frame, t);
         while shown.first().is_some_and(|&s| s <= t) {
-            p.shown(shown.remove(0), true);
+            p.shown(shown.remove(0), true, None);
         }
         report(&mut p, frame, Some(1));
         for _ in 0..2 {
@@ -197,7 +197,7 @@ fn a_pacer_paces_steady_2x_batches_one_refresh_apart() {
 fn the_games_present_waits_for_the_queue_only_with_vsync() {
     let mut p = Pacer::default();
     p.display(Some(REFRESH));
-    p.shown(1.0, false);
+    p.shown(1.0, false, None);
     p.set_latency(1);
     assert_eq!(p.latency(), 1);
     p.set_interval(1);
@@ -215,7 +215,7 @@ fn the_games_present_waits_for_the_queue_only_with_vsync() {
 fn a_skipped_present_counts_in_the_batch() {
     let mut p = Pacer::default();
     p.display(Some(REFRESH));
-    p.shown(0.5, false);
+    p.shown(0.5, false, None);
     p.content(1, 1.0);
     report(&mut p, 1, Some(0));
     p.content(2, 1.02);
@@ -245,7 +245,7 @@ fn a_pacer_never_drops_a_frame_even_past_the_rings_size() {
         let mut p = Pacer::default();
         p.display(Some(1.0 / 144.0));
         p.set_ring(slots);
-        p.shown(0.5, false);
+        p.shown(0.5, false, None);
         let second = 1.0 + 1.0 / 36.0;
         p.content(1, 1.0);
         report(&mut p, 1, Some(0));
@@ -307,7 +307,7 @@ fn held_with(
     let mut refresh = HZ144;
     p.display(Some(refresh));
     p.set_ring(generated as usize + 2);
-    p.shown(1.0 - 0.5 * refresh, false);
+    p.shown(1.0 - 0.5 * refresh, false, None);
     let mut random = Random::new(11);
     let (mut t, mut ready) = (1.0, 1.0);
     let mut on_screen: Vec<f64> = Vec::new();
@@ -336,7 +336,7 @@ fn held_with(
             now = now.max(p.free_at(now));
             on_screen.sort_by(f64::total_cmp);
             while on_screen.first().is_some_and(|&s| s <= now) {
-                p.shown(on_screen.remove(0), true);
+                p.shown(on_screen.remove(0), true, None);
             }
             match p.present(now).0 {
                 Fate::CopyAt { slot, .. } => {
@@ -421,7 +421,7 @@ fn pacing(generated: u32) -> (Pacer, f64) {
     let mut p = Pacer::default();
     p.display(Some(HZ144));
     p.set_ring(batch as usize + 1);
-    p.shown(1.0, false);
+    p.shown(1.0, false, None);
     let mut t = 1.0;
     for n in 0..4u64 {
         t += f64::from(batch) * HZ144;
@@ -446,7 +446,7 @@ fn a_covered_window_falls_back_to_pass_through() {
     // would only stall it.
     let (mut p, mut t) = pacing_3x();
     for _ in 0..crate::pacing::decide::HIDDEN_AFTER {
-        p.shown(0.0, true);
+        p.shown(0.0, true, None);
     }
     t += 1.0 / 48.0;
     p.content(9, t);
@@ -455,7 +455,7 @@ fn a_covered_window_falls_back_to_pass_through() {
     assert_eq!(p.free_at(t + GAME_WORK), t + GAME_WORK, "never held");
     assert!(!p.holds());
     // Shown again: paced again.
-    p.shown(t + 0.01, false);
+    p.shown(t + 0.01, false, None);
     let (fate, _) = p.present(t + GAME_WORK);
     assert!(matches!(fate, Fate::CopyAt { .. }), "{fate:?}");
 }
@@ -467,7 +467,7 @@ fn a_window_that_looks_hidden_never_shows_a_frame_before_one_scheduled_earlier()
     let last = p.own_drawable_at(now);
     assert!(last > now, "frames still scheduled ahead");
     for _ in 0..crate::pacing::decide::HIDDEN_AFTER {
-        p.shown(0.0, true);
+        p.shown(0.0, true, None);
     }
     p.content(9, t + 0.001);
     report(&mut p, 9, Some(2));
@@ -547,7 +547,7 @@ fn core_animations_own_drawable_waits_for_every_scheduled_copy_out() {
 fn a_few_unshown_frames_keep_pacing() {
     let (mut p, mut t) = pacing_3x();
     for _ in 1..crate::pacing::decide::HIDDEN_AFTER {
-        p.shown(0.0, true);
+        p.shown(0.0, true, None);
     }
     t += 1.0 / 48.0;
     p.content(9, t);
@@ -571,8 +571,8 @@ fn a_window_that_stops_reporting_shown_frames_falls_back_to_pass_through() {
     }
     assert_eq!(fates.last(), Some(&Fate::CopyNow), "{fates:?}");
     assert!(!p.holds());
-    p.shown(0.0, false);
-    p.shown(t + 0.01, false);
+    p.shown(0.0, false, None);
+    p.shown(t + 0.01, false, None);
     assert!(p.holds(), "a shown frame brings pacing back");
 }
 
@@ -582,7 +582,7 @@ fn a_game_that_stops_frame_generation_leaves_pacing_within_a_batch() {
     let (mut p, t) = pacing_3x();
     assert!(p.holds());
     let later = t + 1.0;
-    p.shown(later, false);
+    p.shown(later, false, None);
     let (fate, d) = p.present(later);
     assert_eq!(fate, Fate::CopyNow, "{d:?}");
     assert!(!p.holds());
@@ -666,7 +666,7 @@ fn a_window_is_minimized_only_past_the_silent_limit() {
     let mut p = Pacer::default();
     p.display(Some(HZ144));
     p.set_ring(3);
-    p.shown(1.0, false);
+    p.shown(1.0, false, None);
     let mut first_passed = None;
     let mut presents = 0;
     for n in 0..SILENT_MOST as u64 {
@@ -687,7 +687,7 @@ fn a_window_is_minimized_only_past_the_silent_limit() {
 fn passed_through_presents_keep_their_place_in_the_batch() {
     let (mut p, t) = pacing_3x();
     for _ in 0..HIDDEN_AFTER {
-        p.shown(0.0, true);
+        p.shown(0.0, true, None);
     }
     p.content(9, t + 0.02);
     report(&mut p, 9, Some(2));
@@ -713,7 +713,7 @@ fn held_4x(interval: u32) -> (Vec<i64>, Vec<i64>) {
     p.set_ring(5);
     p.set_latency(4);
     p.set_interval(interval);
-    p.shown(1.0, false);
+    p.shown(1.0, false, None);
     let (mut slots, mut went, mut shown) = (Vec::new(), Vec::new(), Vec::<f64>::new());
     let mut now: f64 = 1.0;
     for frame in 0..120u64 {
@@ -724,7 +724,7 @@ fn held_4x(interval: u32) -> (Vec<i64>, Vec<i64>) {
             now += 0.0005;
             now = now.max(p.free_at(now));
             while shown.first().is_some_and(|&s| s <= now) {
-                p.shown(shown.remove(0), true);
+                p.shown(shown.remove(0), true, None);
             }
             went.push(now);
             let (fate, decision) = p.present(now);
@@ -782,7 +782,7 @@ fn went_through(stretches: &[Stretch], slots: usize) -> Vec<Vec<Went>> {
     p.display(Some(HZ144));
     p.set_ring(slots);
     p.set_latency(3);
-    p.shown(1.0, false);
+    p.shown(1.0, false, None);
     let (mut now, mut started, mut frame): (f64, f64, u64) = (1.0, 0.0, 0);
     let mut in_ring: Vec<f64> = Vec::new();
     let mut on_screen: Vec<(f64, bool)> = Vec::new();
@@ -808,7 +808,7 @@ fn went_through(stretches: &[Stretch], slots: usize) -> Vec<Vec<Went>> {
                     }
                     on_screen.retain(|&(shown, scheduled)| {
                         if shown <= now {
-                            p.shown(shown, scheduled);
+                            p.shown(shown, scheduled, None);
                         }
                         shown > now
                     });
@@ -900,7 +900,7 @@ fn a_batch_that_passes_through_is_not_held_for_the_frames_before_it() {
     let mut p = Pacer::default();
     p.display(Some(REFRESH));
     p.set_ring(6);
-    p.shown(1.0, false);
+    p.shown(1.0, false, None);
     for (frame, began) in [(1, 1.02), (2, 1.06), (3, 1.10)] {
         p.content(frame, began);
         report(&mut p, frame, Some(3));
@@ -981,7 +981,7 @@ fn flips(hz: f64, rate: f64, measure: bool, mut copy: impl FnMut(&mut Random) ->
     p.display(Some(refresh));
     p.set_ring(5);
     p.set_latency(4);
-    p.shown(1.0, false);
+    p.shown(1.0, false, None);
     // (when, copy-out took or None, shown at or None), delivered in order.
     let mut later: Vec<(f64, Option<f64>, Option<f64>)> = Vec::new();
     let mut r = Flips::default();
@@ -1000,7 +1000,7 @@ fn flips(hz: f64, rate: f64, measure: bool, mut copy: impl FnMut(&mut Random) ->
                     p.copied(took);
                 }
                 if let Some(shown) = shown {
-                    p.shown(shown, true);
+                    p.shown(shown, true, None);
                 }
             }
             let (Fate::CopyAt { copy_at, slot }, _) = p.present(now) else {
@@ -1074,7 +1074,7 @@ fn copies_longer_than_a_lead_may_be_are_all_one_refresh_late() {
 fn with_vsync_the_queue_holds_the_game_to_the_measured_copy_out() {
     let mut p = Pacer::default();
     p.display(Some(REFRESH));
-    p.shown(1.0, false);
+    p.shown(1.0, false, None);
     p.set_latency(1);
     p.set_interval(1);
     for _ in 0..crate::pacing::lead::FEWEST {
@@ -1177,12 +1177,12 @@ fn what_is_said_names_the_frames_held_for_or_why_none_are() {
     assert_eq!(said(&|p| p.set_mode(Mode::Uncapped)), passes("uncapped"));
     assert_eq!(
         said(&|p| p.display(None)),
-        passes("the screen has no fixed refresh known")
+        passes("the screen's refresh rate is not known")
     );
     assert_eq!(
         said(&|p| {
             for _ in 0..HIDDEN_AFTER {
-                p.shown(0.0, true);
+                p.shown(0.0, true, None);
             }
         }),
         passes("the window shows nothing")
@@ -1214,7 +1214,7 @@ fn later_under_a_cap(sleeps: bool) -> f64 {
     let mut p = Pacer::default();
     p.display(Some(0.01));
     p.set_ring(3);
-    p.shown(0.5, false);
+    p.shown(0.5, false, None);
     p.set_target(Some(50.0));
     if sleeps {
         p.wake_at(1.0);
@@ -1222,7 +1222,7 @@ fn later_under_a_cap(sleeps: bool) -> f64 {
     let after: Vec<f64> = (0..40)
         .map(|n| {
             let t = 1.0 + 0.04 * n as f64;
-            p.shown(t, true);
+            p.shown(t, true, None);
             p.content(n, t);
             report(&mut p, n, Some(1));
             let late = if n == 20 { 0.02 } else { 0.0 };
@@ -1251,7 +1251,7 @@ fn uncapped_or_hidden_the_games_sleep_never_waits() {
     assert_eq!(p.wake_at(t), t);
     let (mut p, t) = pacing_3x();
     for _ in 0..HIDDEN_AFTER {
-        p.shown(0.0, true);
+        p.shown(0.0, true, None);
     }
     assert!(p.hidden());
     p.wake_at(t);
@@ -1266,7 +1266,7 @@ fn a_pacer_passes_a_presents_hold_to_the_meter() {
         let mut p = Pacer::default();
         p.display(Some(0.01));
         p.set_ring(8);
-        p.shown(0.5, false);
+        p.shown(0.5, false, None);
         p.content(1, 1.0);
         report(&mut p, 1, Some(0));
         p.present(1.0);
@@ -1286,7 +1286,7 @@ fn unnamed_pacer() -> Pacer {
     let mut p = Pacer::default();
     p.display(Some(0.01));
     p.set_ring(8);
-    p.shown(0.5, false);
+    p.shown(0.5, false, None);
     p.content(1, 1.0);
     report(&mut p, 1, Some(0));
     p.present(1.0);
@@ -1341,7 +1341,7 @@ fn batches_named_after_their_first_present_are_paced_in_order() {
     let mut last = 0.0;
     for (k, frame) in (3..40).enumerate() {
         let t = 1.05 + 0.04 * k as f64;
-        p.shown(t, true);
+        p.shown(t, true, None);
         for slot in named_after_its_first(&mut p, frame, t) {
             let slot = slot.unwrap_or_else(|| panic!("batch {frame} passed a present through"));
             assert!(slot > last, "batch {frame}: {slot} after {last}");
@@ -1366,8 +1366,8 @@ const QUEUED_FRAMES: u64 = 600;
 enum Heard {
     /// Its copy-out took this long.
     Copied(f64),
-    /// It was shown, placed at this slot.
-    Shown(f64),
+    /// It was shown, placed at this slot, its copy-out ended then.
+    Shown { slot: f64, ready: f64 },
 }
 
 /// What became of a paced run shown through Core Animation's queue.
@@ -1385,6 +1385,11 @@ struct Queued {
     delay: Vec<f64>,
     /// Counted real frames' start to screen, in seconds.
     lag: Vec<f64>,
+    /// When each of those was shown, in seconds from the start.
+    lag_at: Vec<f64>,
+    /// The refreshes pacing went by, each with when it began to, in seconds
+    /// from the start.
+    paced_by: Vec<(f64, f64)>,
     /// Batches drained.
     drains: u64,
     /// Batches refilled.
@@ -1461,6 +1466,9 @@ struct Game {
     /// is held in Reflex's `Sleep` before each, as Streamline's games are;
     /// else it keeps `rate`.
     sleeps: bool,
+    /// How long a frame takes it from its begin to its presents, in
+    /// seconds, a quarter more or less from one to the next.
+    work: f64,
     /// The most a frame begins off the time it keeps, in seconds, either
     /// way.
     jitter: f64,
@@ -1475,6 +1483,7 @@ const KEEPS_PACE: Game = Game {
     frames: QUEUED_FRAMES,
     rate: 36.0,
     sleeps: false,
+    work: 0.0,
     jitter: 0.0,
     late: 1.0,
 };
@@ -1523,11 +1532,25 @@ fn queued_game(
     miss_every: u64,
     game: Game,
 ) -> Queued {
+    queued_on(&|_| false, stall, every, told_late, drain, miss_every, game)
+}
+
+/// [`queued_game`] on a screen that shows no new frame at the refreshes it
+/// `leaves_out`, counted from the start.
+fn queued_on(
+    leaves_out: &dyn Fn(usize) -> bool,
+    stall: usize,
+    every: usize,
+    told_late: usize,
+    drain: Option<(Depth, Spacing)>,
+    miss_every: u64,
+    game: Game,
+) -> Queued {
     let hz = 144.0;
     let refresh = 1.0 / hz;
     let index = |t: f64| ((t - 1.0) / refresh - 1e-9).ceil().max(0.0) as usize;
     let at = |k: usize| 1.0 + k as f64 * refresh;
-    let stalled = |k: usize| every > 0 && k % every < stall;
+    let stalled = |k: usize| (every > 0 && k % every < stall) || leaves_out(k);
     let mut p = Pacer::default();
     let batch = game.generated + 1;
     // Frames presented and not yet copied out.
@@ -1535,7 +1558,7 @@ fn queued_game(
     p.display(Some(refresh));
     p.set_ring(ring);
     p.set_latency(batch);
-    p.shown(1.0, false);
+    p.shown(1.0, false, None);
     let (depth, spacing) = drain.unwrap_or_default();
     p.set_drain_depth(depth);
     p.set_drain_spacing(spacing);
@@ -1569,6 +1592,9 @@ fn queued_game(
         }
         p.content(frame, now);
         report(&mut p, frame, Some(game.generated));
+        if game.work > 0.0 {
+            now += game.work * random.uniform(0.75, 1.25);
+        }
         // The generator makes the batches past 2x alone.
         let ask = if drainable(game.generated) {
             std::mem::take(&mut asked)
@@ -1605,9 +1631,13 @@ fn queued_game(
             while later.first().is_some_and(|e| e.0 <= now) {
                 match later.remove(0) {
                     (_, Heard::Copied(took)) => p.copied(took),
-                    (seen, Heard::Shown(slot)) => {
-                        p.shown(seen, true);
+                    (seen, Heard::Shown { slot, ready }) => {
+                        p.shown(seen, true, Some(ready));
                         p.reached(slot, seen);
+                        let by = p.meter().refresh();
+                        if r.paced_by.last().is_none_or(|&(_, last)| last != by) {
+                            r.paced_by.push((seen - 1.0, by));
+                        }
                         if let Some(ask) = p.drain_signal() {
                             asked = if drain.is_some() { ask } else { Ask::Nothing };
                         }
@@ -1658,6 +1688,7 @@ fn queued_game(
                 r.delay.push(seen - now);
                 if place == presents - 1 {
                     r.lag.push(seen - began);
+                    r.lag_at.push(seen - 1.0);
                 }
                 let off = ((seen - slot) / refresh).round().max(0.0) as usize;
                 if r.late.len() <= off {
@@ -1668,7 +1699,7 @@ fn queued_game(
             shown.push(seen);
             later.push((end, Heard::Copied(took)));
             let told = seen + told_late as f64 * refresh;
-            later.push((told, Heard::Shown(slot)));
+            later.push((told, Heard::Shown { slot, ready: end }));
         }
     }
     r.drains = p.drain().drains();
@@ -1950,7 +1981,7 @@ fn behind(generated: u32) -> Pacer {
     let refresh = 1.0 / 144.0;
     let mut p = Pacer::default();
     p.display(Some(refresh));
-    p.shown(1.0, false);
+    p.shown(1.0, false, None);
     let late = f64::from(crate::pacing::drain::FLOOR + 1);
     p.set_drain_depth(Depth::Full);
     steadily(&mut p, 1.0, 1.0 + late * refresh);
@@ -2015,7 +2046,7 @@ fn a_spare_used_up_asks_the_generator_once_for_a_refill() {
     let refresh = 1.0 / 144.0;
     let mut p = Pacer::default();
     p.display(Some(refresh));
-    p.shown(1.0, false);
+    p.shown(1.0, false, None);
     let late = f64::from(crate::pacing::drain::FLOOR);
     steadily(&mut p, 1.0, 1.0 + late * refresh);
     p.content(1, 1.0);
@@ -2336,7 +2367,7 @@ fn a_batch_drained_for_anothers_ask_is_none_of_this_drains_round() {
     reached(&mut p, last, late);
     assert_eq!(p.drain_signal(), Some(Ask::Drain));
     // Frames are seen shown, so the window counts as visible.
-    p.shown(last + f64::from(late) * HZ144, true);
+    p.shown(last + f64::from(late) * HZ144, true, None);
     let t = t + 2.0 / 36.0;
     p.content(5, t);
     report(&mut p, 5, Some(3));
@@ -2406,10 +2437,10 @@ const STEADY_BATCHES: u64 = crate::pacing::drain::STEADY as u64 / 4;
 fn behind_content() -> (Pacer, Vec<f64>, f64) {
     let (mut p, t) = pacing_4x(Depth::Full);
     let t = t + 1.0 / 36.0 - HZ144;
-    p.shown(t, true);
+    p.shown(t, true, None);
     asked_batch_at(&mut p, 4, t, Ask::Nothing);
     let t = t + 1.0 / 36.0;
-    p.shown(t, true);
+    p.shown(t, true, None);
     let slots = asked_batch_at(&mut p, 5, t, Ask::Nothing)
         .into_iter()
         .filter_map(|(_, slot)| slot)
@@ -2437,7 +2468,7 @@ fn read_behind(lag: usize) -> Option<Ask> {
     let mut asked = None;
     for n in 6..6 + lag as u64 + STEADY_BATCHES {
         t += 1.0 / 36.0;
-        p.shown(t, true);
+        p.shown(t, true, None);
         let slots: Vec<f64> = asked_batch_at(&mut p, n, t, Ask::Nothing)
             .into_iter()
             .filter_map(|(_, slot)| slot)
@@ -2476,7 +2507,7 @@ fn the_games_own_empty_slots_take_their_drains_off_the_round() {
     assert_eq!(p.drain().round_state(), (Ask::Drain, 3, 0));
     // The game's next frame comes a refresh late: one slot stays empty.
     let t = t + 1.0 / 36.0 + HZ144;
-    p.shown(t, true);
+    p.shown(t, true, None);
     asked_batch_at(&mut p, 4, t, Ask::Nothing);
     assert_eq!(p.drain().round_state(), (Ask::Drain, 2, 0));
 }
@@ -2556,7 +2587,7 @@ fn a_refilled_batch_whose_end_is_never_told_leaves_a_later_one_to_be_refilled() 
             let Fate::CopyAt { slot, .. } = fate else {
                 panic!("batch {n}: {fate:?}");
             };
-            p.shown(slot + f64::from(floor) * HZ144, true);
+            p.shown(slot + f64::from(floor) * HZ144, true, None);
             reached(&mut p, slot, floor);
         }
     }
@@ -2588,7 +2619,7 @@ fn a_drained_batch_whose_first_frame_never_came_keeps_its_own_empty_slot_apart()
     assert_eq!(p.drain_signal(), Some(Ask::Drain));
     assert_eq!(p.drain().round_state(), (Ask::Drain, 3, 0));
     let t = t + 1.0 / 36.0;
-    p.shown(t, true);
+    p.shown(t, true, None);
     p.content(4, t);
     report(&mut p, 4, Some(3));
     assert!(p.asked(Ask::Drain));
@@ -2616,7 +2647,7 @@ fn a_drained_batch_whose_first_frame_never_came_has_its_empty_slot_judged() {
         reached(&mut p, before, FLOOR + 1);
         assert_eq!(p.drain_signal(), Some(Ask::Drain), "batch {n}");
         t += 1.0 / 36.0;
-        p.shown(t, true);
+        p.shown(t, true, None);
         p.content(n, t);
         report(&mut p, n, Some(3));
         assert!(p.asked(Ask::Drain));
@@ -2645,7 +2676,7 @@ fn a_drained_batch_that_lost_its_real_frame_has_no_empty_slot_judged() {
         assert_eq!(p.drain_signal(), Some(Ask::Drain), "batch {drained}");
         for n in [drained, drained + 1] {
             t += 1.0 / 36.0;
-            p.shown(t, true);
+            p.shown(t, true, None);
             p.content(n, t);
             report(&mut p, n, Some(3));
             let mut told = &whole(n)[..];
@@ -2734,7 +2765,7 @@ fn a_drained_batchs_empty_slot_is_read_from_the_frame_before_that_batch() {
     let mut before = 0.0;
     for (n, told) in [(4u64, 0..3), (5, 1..3)] {
         let t = t + (n - 3) as f64 / 36.0;
-        p.shown(t, true);
+        p.shown(t, true, None);
         p.content(n, t);
         assert_eq!(p.drain_signal(), Some(Ask::Drain));
         report(&mut p, n, Some(3));
@@ -2824,7 +2855,7 @@ fn the_drain_starts_over_once_when_frame_generation_stops() {
 #[test]
 fn a_refilled_batchs_shared_slot_covers_no_empty_one_of_the_games() {
     let (mut p, t) = pacing_4x(Depth::Full);
-    p.shown(t, true);
+    p.shown(t, true, None);
     asked_batch(&mut p, t, Ask::Refill);
     let t = t + 1.0 / 36.0;
     reached(&mut p, t, crate::pacing::drain::FLOOR + 3);
@@ -2833,7 +2864,7 @@ fn a_refilled_batchs_shared_slot_covers_no_empty_one_of_the_games() {
     // `the_games_own_empty_slots_take_their_drains_off_the_round`: one slot
     // stays empty.
     let t = t + 1.0 / 36.0 + HZ144;
-    p.shown(t, true);
+    p.shown(t, true, None);
     asked_batch_at(&mut p, 5, t, Ask::Nothing);
     assert_eq!(p.drain().round_state(), (Ask::Drain, 2, 0));
 }
@@ -2849,7 +2880,7 @@ fn a_time_without_frame_generation_leaves_no_slots_empty() {
     let mut t = t + 1.0;
     for n in 10..14u64 {
         t += 1.0 / 36.0;
-        p.shown(t, true);
+        p.shown(t, true, None);
         asked_batch_at(&mut p, n, t, Ask::Nothing);
     }
     // The last frame of before is told as late as the ones since: taken to
@@ -2861,6 +2892,251 @@ fn a_time_without_frame_generation_leaves_no_slots_empty() {
         p.reached(after, after + late);
     }
     assert_eq!(p.drain_signal(), Some(Ask::Drain));
+}
+
+/// The refreshes, counted from the start, in which the screen of
+/// [`on_a_held_screen`] shows half the frames it is told to: from 5 s to 13 s.
+const HELD: std::ops::Range<usize> = 720..1872;
+/// And one frame in 49 comes a refresh late, the next in its own time.
+const LATE_ONCE_IN: usize = 98;
+
+/// A game on a screen told as 144 Hz that takes 72 frames a second in
+/// [`HELD`], drained to `depth`: its run, and the middle of its real frames'
+/// start to screen, in refreshes told, from `from` to `to` seconds in.
+fn on_a_held_screen(game: Game, depth: Depth) -> (Queued, impl Fn(f64, f64) -> f64) {
+    let leaves_out = |k: usize| {
+        HELD.contains(&k)
+            && match k % LATE_ONCE_IN {
+                0 => true,
+                1 => false,
+                k => k % 2 == 1,
+            }
+    };
+    let drain = Some((depth, Spacing::InARow));
+    let r = queued_on(&leaves_out, 0, 0, 0, drain, 0, game);
+    let lag: Vec<(f64, f64)> = r.lag_at.iter().copied().zip(r.lag.clone()).collect();
+    let middle = move |from: f64, to: f64| {
+        let lag: Vec<f64> = lag
+            .iter()
+            .filter(|&&(at, _)| (from..to).contains(&at))
+            .map(|&(_, lag)| lag / HZ144)
+            .collect();
+        quantile(&lag, 0.5)
+    };
+    (r, middle)
+}
+
+/// macOS tells nothing of a screen that takes fewer frames: paced as told,
+/// every queue before it stood full, and each frame came many refreshes
+/// late. Paced by what it takes, the frames of a batch take twice as long to
+/// show and no more of them wait than before. With the spare turned off one
+/// is kept there all the same: without, no frame would be ready early, and
+/// pacing would go by the refresh told again every other second.
+#[test]
+fn a_screen_that_takes_fewer_frames_than_told_is_paced_by_what_it_takes() {
+    for (generated, depth) in [
+        (1, Depth::Spare),
+        (2, Depth::Spare),
+        (3, Depth::Spare),
+        (1, Depth::Full),
+        (2, Depth::Full),
+        (3, Depth::Full),
+    ] {
+        let game = Game {
+            generated,
+            frames: 20 * 144 / u64::from(generated + 1),
+            sleeps: true,
+            jitter: 0.0005,
+            ..KEEPS_PACE
+        };
+        let (r, lag) = on_a_held_screen(game, depth);
+        let what = format!("{}x, {depth:?}: {:?}", generated + 1, r.paced_by);
+        let by: Vec<f64> = r.paced_by.iter().map(|&(_, by)| by / HZ144).collect();
+        assert_eq!(by, [1.0, 2.0, 1.0], "{what}");
+        assert!(r.paced_by[1].0 < 5.5, "{what}");
+        assert!(r.paced_by[2].0 < 13.6, "{what}");
+        let (before, held, after) = (lag(3.0, 5.0), lag(10.0, 13.0), lag(17.0, 20.0));
+        // Kept there alone, the spare is one of the held screen's refreshes
+        // more.
+        let spare = if depth == Depth::Full { 2.0 } else { 0.0 };
+        assert!(held < 2.0 * before + spare + 1.0, "{what}: {before} {held}");
+        assert!(after < before + 1.5, "{what}: {before} {after}");
+    }
+}
+
+/// A 4x game under a frame cap of `rate`, if any, on a screen told as 144 Hz
+/// that was seen to take 72 frames a second. Its frames come to an empty
+/// queue from then on, each at its slot. How long until pacing goes by the
+/// 144 again, None after 10 s. `wait` has the game wait before a present,
+/// told which, from 0, and when it is.
+fn paced_as_told_after(rate: Option<f64>, wait: impl Fn(&mut Pacer, u64, f64)) -> Option<f64> {
+    let (mut p, mut at) = pacing(3);
+    p.set_target(rate);
+    for _ in 0..=crate::pacing::screen::WATCHED {
+        let ready = at - 2.1 * HZ144;
+        at += 2.0 * HZ144;
+        p.held(at - 0.001, at);
+        p.shown(at, true, Some(ready));
+    }
+    assert_eq!(p.screen().held(), Some(2.0 * HZ144));
+    let from = at;
+    let apart = p.meter().pace();
+    (0..(10.0 / apart) as u64).find_map(|n| {
+        wait(&mut p, n, at);
+        let batch = 4 + n / 4;
+        if n % 4 == 0 {
+            p.content(batch, at);
+            report(&mut p, batch, Some(3));
+        }
+        p.present(at);
+        at += apart;
+        p.shown(at, true, Some(at - 0.5 * HZ144));
+        p.screen().held().is_none().then_some(at - from)
+    })
+}
+
+/// Frames that come to an empty queue tell that a held screen takes more
+/// again only of a game that the display holds up: one held by its own frame
+/// cap, or by nothing, makes no more than the screen may still be held to.
+#[test]
+fn a_held_screen_is_judged_by_frames_of_a_game_that_waits_for_it() {
+    let at_presents = |every: u64, wait: f64| {
+        move |p: &mut Pacer, n: u64, t: f64| {
+            p.held(t, if n.is_multiple_of(every) { t + wait } else { t });
+        }
+    };
+    // It sleeps from 2 ms before each of its frames is due.
+    let in_sleep = |p: &mut Pacer, n: u64, t: f64| {
+        if n.is_multiple_of(4) {
+            p.wake_at(if n == 0 { t } else { t - 0.002 });
+        }
+    };
+    let half_a_second = 0.3..0.5;
+    let lately = 5.0..5.2;
+    for (what, after, expected) in [
+        (
+            "at each present",
+            paced_as_told_after(None, at_presents(1, 0.001)),
+            Some(&half_a_second),
+        ),
+        (
+            "once in two batches",
+            paced_as_told_after(None, at_presents(8, 0.001)),
+            Some(&half_a_second),
+        ),
+        (
+            "less than once in two batches",
+            paced_as_told_after(None, at_presents(9, 0.001)),
+            None,
+        ),
+        (
+            "no longer than a slot takes to get",
+            paced_as_told_after(None, at_presents(1, 0.0004)),
+            Some(&lately),
+        ),
+        (
+            "in Reflex's sleep",
+            paced_as_told_after(None, in_sleep),
+            Some(&half_a_second),
+        ),
+        (
+            "in it by a cap above the 72",
+            paced_as_told_after(Some(100.0), in_sleep),
+            Some(&half_a_second),
+        ),
+        (
+            "in it by a cap below the 72",
+            paced_as_told_after(Some(60.0), in_sleep),
+            Some(&lately),
+        ),
+    ] {
+        match expected {
+            Some(expected) => assert!(
+                after.is_some_and(|after| expected.contains(&after)),
+                "waits {what}: {after:?}"
+            ),
+            None => assert_eq!(after, None, "waits {what}"),
+        }
+    }
+}
+
+/// A frame that goes out as soon as it is made waits behind all others made
+/// before it, on any screen, and one of a game that need not wait may come
+/// late for other reasons: only those pacing gave a refresh, of a game that
+/// waits, tell whether the screen takes one every refresh.
+#[test]
+fn only_scheduled_frames_of_a_game_that_waits_tell_of_the_screen() {
+    let held = Some(2.0 * HZ144);
+    for (scheduled, wait, expected) in [
+        (false, 0.001, None),
+        (true, 0.0004, None),
+        (true, 0.001, held),
+    ] {
+        let (mut p, mut at) = pacing(3);
+        for _ in 0..=crate::pacing::screen::WATCHED {
+            let ready = at - 2.1 * HZ144;
+            at += 2.0 * HZ144;
+            p.held(at - wait, at);
+            p.shown(at, scheduled, Some(ready));
+        }
+        let what = format!("scheduled: {scheduled}, waits {wait} s");
+        assert_eq!(p.screen().held(), expected, "{what}");
+    }
+}
+
+/// A game that makes about as many frames as a held screen takes leaves its
+/// queue empty now and then by itself, no sign of a screen that takes more
+/// again: pacing does not go back and forth between the two.
+#[test]
+fn a_game_about_as_fast_as_a_held_screen_hardly_changes_its_pace() {
+    for generated in [1, 2, 3] {
+        for speed in [0.95, 0.97, 0.99, 1.01] {
+            let batch = f64::from(generated + 1);
+            let game = Game {
+                generated,
+                frames: 20 * 144 / u64::from(generated + 1),
+                sleeps: true,
+                work: batch / (72.0 * speed) - 0.0005 * batch,
+                ..KEEPS_PACE
+            };
+            let (r, _) = on_a_held_screen(game, Depth::Spare);
+            // The rate is measured closer all the time; from one screen's to
+            // the other's it doubles or halves.
+            let changes = r
+                .paced_by
+                .windows(2)
+                .filter(|w| (w[1].1 / w[0].1).ln().abs() > 0.5 && w[1].0 < 13.0)
+                .count();
+            let what = format!("{}x, {speed} as fast: {:?}", generated + 1, r.paced_by);
+            assert!(changes <= 3, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_hold_as_short_as_it_takes_to_go_on_is_no_wait() {
+    let mut p = Pacer::default();
+    for _ in 0..10 {
+        p.present(0.0);
+    }
+    assert!(!p.waits());
+    p.held(0.0, LEAST_WAIT);
+    assert!(!p.waits());
+    p.held(0.0, 2.0 * LEAST_WAIT);
+    assert!(p.waits());
+}
+
+#[test]
+fn another_refresh_starts_the_drain_over() {
+    let (mut p, _) = told_with_a_round_begun();
+    p.display(Some(HZ144));
+    let round = p.drain().round_state();
+    assert_eq!(round, (Ask::Drain, 3, 0), "told the same again");
+    p.display(Some(2.0 * HZ144));
+    let round = p.drain().round_state();
+    assert_eq!(round, Pacer::default().drain().round_state());
+    assert_eq!(p.drain_signal(), Some(Ask::Nothing), "the ask is stale");
+    assert!(p.meter().pacing(), "frames are paced on");
 }
 
 /// The refreshes past a frame's slot the drain aims for with the spare kept.

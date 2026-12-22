@@ -11,6 +11,10 @@
 //! without frame generation it does what DXGI's flip-model queue does
 //! ([`fifo`]). A window that shows nothing is never held ([`decide`]).
 //!
+//! A refresh is the screen's fastest as macOS tells it, whatever that is
+//! and whenever it changes, or the time between two frames the screen takes
+//! where it is seen to take fewer ([`screen`]).
+//!
 //! To present a frame at its refresh, the library owns the drawable it
 //! presents. D3DMetal renders into one of the library's own textures
 //! ([`ring`]); at D3DMetal's present the frame's fate is decided
@@ -51,6 +55,7 @@ pub mod order;
 pub mod presenter;
 pub mod reflex;
 pub mod ring;
+pub mod screen;
 #[cfg(test)]
 mod sim;
 pub mod skips;

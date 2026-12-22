@@ -363,8 +363,12 @@ impl Default for Meter {
 
 impl Meter {
     /// The display's refresh in seconds (0 while unknown); copy-outs start
-    /// half a refresh ahead until [`Meter::set_ahead`].
+    /// half a refresh ahead until [`Meter::set_ahead`]. How many refreshes of
+    /// another length the game's frames were late by tells nothing.
     pub fn display(&mut self, refresh: f64) {
+        if refresh.to_bits() != self.refresh.to_bits() {
+            self.late.clear();
+        }
         self.refresh = refresh;
         self.ahead = FIRST_LEAD * refresh;
     }

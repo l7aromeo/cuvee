@@ -32,8 +32,12 @@
 //! - `Q <ring drawable> <t>`: the copy-out's command buffer was scheduled;
 //! - `B <ring drawable> <gpu start> <gpu end> <t>`: it completed, its GPU
 //!   time and when its completion was told;
-//! - `S <ring drawable> <shown>`: its copy reached the display at `shown`
-//!   (0: never shown);
+//! - `S <ring drawable> <shown> <ready>`: its copy reached the display at
+//!   `shown` (0: never shown), the GPU done with it at `ready` (0: not told
+//!   by then);
+//! - `F <t> <refresh>`: from `t` on frames are paced by a refresh of
+//!   `refresh` seconds: the fastest macOS tells of the screen, or the time
+//!   between two frames it takes where that is longer (0: none known);
 //! - `M <t> <type> <frame> <thread>`: the game's `SetLatencyMarker` of
 //!   `type` (`SimulationStart`, `PresentStart`, ...) for frame id `frame`,
 //!   on that thread;
@@ -207,10 +211,19 @@ pub(super) fn decided(ring: *const c_void, now: f64, fate: Fate, decision: Decis
     ));
 }
 
-/// `ring`'s copy reached the display at `shown` (0: never).
-pub(super) fn shown(ring: *const c_void, shown: f64) {
+/// `ring`'s copy, which the GPU was done with at `ready` (0: not told yet),
+/// reached the display at `shown` (0: never).
+pub(super) fn shown(ring: *const c_void, shown: f64, ready: f64) {
     if on() {
-        write(format_args!("S {ring:p} {shown:.7}"));
+        write(format_args!("S {ring:p} {shown:.7} {ready:.7}"));
+    }
+}
+
+/// Frames are paced by a refresh of `refresh` seconds from `t` on (0: none
+/// known).
+pub(super) fn paced_by(t: f64, refresh: f64) {
+    if on() {
+        write(format_args!("F {t:.7} {refresh:.7}"));
     }
 }
 

@@ -1,14 +1,16 @@
-//! The refresh of the screen the game's window is on.
+//! What macOS tells of the screen the game's window is on.
 //!
 //! AppKit's window and screen may only be asked on the main thread, so a
 //! look is sent to the main queue at most once every [`EVERY`] seconds from
 //! the layer's `nextDrawable`, and its answer kept here for every thread.
-//! Pacing runs only on a fixed refresh: on a display whose refresh varies
-//! (VRR) the refresh reads as unknown and frames are shown as they come.
+//! Pacing goes by the fastest refresh told, of a screen that varies its own
+//! (VRR) too; one that takes fewer frames is not told, and found out by the
+//! frames shown ([`cuvee_d3dmetal::pacing::screen`]).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use cuvee_d3dmetal::pacing::screen::Told;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -22,11 +24,7 @@ use crate::log;
 /// another display, or a refresh changed in Settings, is caught within it.
 const EVERY: f64 = 1.0;
 
-/// How close two refresh intervals are to count as one fixed refresh, in
-/// seconds: far below the gap between any two rates a display offers.
-const FIXED_WITHIN: f64 = 1e-6;
-
-/// The refresh in seconds, as `f64` bits; 0 while none is known.
+/// The fastest refresh in seconds, as `f64` bits; 0 while none is known.
 static REFRESH: AtomicU64 = AtomicU64::new(0);
 /// When the last look was sent, as `f64` bits.
 static ASKED: AtomicU64 = AtomicU64::new(0);
@@ -37,7 +35,7 @@ static PENDING: AtomicBool = AtomicBool::new(false);
 /// The last line said about the screen, so a change is said once.
 static SAID: Mutex<String> = Mutex::new(String::new());
 
-/// The window's screen's refresh, None while unknown or varying.
+/// The window's screen's fastest refresh, None while unknown.
 pub(super) fn refresh() -> Option<f64> {
     let refresh = f64::from_bits(REFRESH.load(Ordering::Relaxed));
     (refresh > 0.0).then_some(refresh)
@@ -87,38 +85,27 @@ pub(super) fn watch(layer: &CAMetalLayer) {
 
 /// On the main thread: the layer's view's window's screen.
 fn look(layer: &CAMetalLayer) {
-    let screen = screen_of(layer);
-    let (fastest, slowest, fps) = match screen.as_deref() {
+    let told = screen_of(layer).map(|screen| {
         // SAFETY: NSScreen's minimumRefreshInterval and
         // maximumRefreshInterval are NSTimeIntervals, and its
         // maximumFramesPerSecond an NSInteger (macOS 12 and later, which
         // D3DMetal needs).
-        Some(s) => unsafe {
-            let fastest: f64 = msg_send![s, minimumRefreshInterval];
-            let slowest: f64 = msg_send![s, maximumRefreshInterval];
-            let fps: isize = msg_send![s, maximumFramesPerSecond];
-            (fastest, slowest, fps)
-        },
-        None => (0.0, 0.0, 0),
-    };
-    let fixed = fastest > 0.0 && (fastest - slowest).abs() < FIXED_WITHIN;
-    let refresh = if fixed && fps > 0 {
-        1.0 / fps as f64
-    } else {
-        0.0
-    };
+        unsafe {
+            Told {
+                fastest: msg_send![&*screen, minimumRefreshInterval],
+                slowest: msg_send![&*screen, maximumRefreshInterval],
+                most: msg_send![&*screen, maximumFramesPerSecond],
+            }
+        }
+    });
+    let refresh = told.and_then(Told::refresh).unwrap_or(0.0);
     REFRESH.store(refresh.to_bits(), Ordering::Relaxed);
-    VARIES.store(screen.is_some() && !fixed, Ordering::Relaxed);
-    let line = match (screen.is_some(), fixed) {
-        (false, _) => {
+    VARIES.store(told.is_some_and(Told::varies), Ordering::Relaxed);
+    let line = match told {
+        None => {
             "pacing: the window's screen is not known yet; frames are shown as they come".to_owned()
         }
-        (true, true) => format!("pacing: the window's screen refreshes {fps} times a second"),
-        (true, false) => format!(
-            "pacing: the window's screen varies its refresh ({:.1} to {:.1} ms); frames are shown as they come",
-            fastest * 1e3,
-            slowest * 1e3
-        ),
+        Some(told) => format!("pacing: the window's screen {told}"),
     };
     if let Ok(mut said) = SAID.lock()
         && *said != line

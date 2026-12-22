@@ -70,7 +70,9 @@
 //! spare tells of the queue at once. Every round reads its frames anew.
 //! [`Depth::Full`] drains to Core Animation alone and never refills: the
 //! least latency, each empty slot of the game's shown as a repeat.
-//! [`DRAIN_ENV`] picks the depth.
+//! [`DRAIN_ENV`] picks the depth; on a screen that takes fewer frames than
+//! macOS tells the spare is kept all the same, as it shows that the screen
+//! still does ([`screen`](super::screen)).
 //!
 //! [`Spacing`] says whether a round's drains go to batches in a row (the
 //! catch-up done soonest) or with a batch at normal speed between them

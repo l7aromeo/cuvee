@@ -275,6 +275,9 @@ nothing, and a switch Cuvee does not support there shows no chips.
     on, is on by default. On, every frame, made or real, is shown in order
     on a display refresh of its own, and the game is held back to the
     display's pace rather than running ahead of what the screen can show.
+    That pace follows the display while the game runs: a refresh rate
+    changed in macOS or on the monitor, and a screen that takes fewer frames
+    than its rate, as a MacBook's 120 Hz screen can in Low Power Mode.
     Off, each frame is shown as soon as it is made, as V-Sync off would:
     a little less lag, but motion looks uneven, and since D3DMetal waits
     for the display, games make fewer real frames. Off adds a second line

@@ -250,7 +250,7 @@ fn streamline_named(
     p.display(Some(said));
     p.set_ring(generated as usize + 2);
     let first = 1.0;
-    p.shown(first - 0.5 * refresh, false);
+    p.shown(first - 0.5 * refresh, false, None);
     let counted = first + seconds / 2.0;
     let end = first + seconds;
     let mut run = Run::default();
@@ -290,7 +290,7 @@ fn streamline_named(
         waiting.sort_by(|a, b| a.0.total_cmp(&b.0));
         while waiting.first().is_some_and(|&(seen, _)| seen <= now) {
             let (seen, slot) = waiting.remove(0);
-            p.shown(seen, true);
+            p.shown(seen, true, None);
             p.reached(slot, seen);
             *ask = p.drain_signal().unwrap_or(*ask);
         }
@@ -428,7 +428,7 @@ fn streamline_named(
         flipped = at;
         match fate {
             Fate::CopyAt { slot, .. } => waiting.push((at + refresh, slot)),
-            Fate::CopyNow | Fate::Drop => p.shown(at, false),
+            Fate::CopyNow | Fate::Drop => p.shown(at, false, None),
         }
         let i = place.of as usize;
         let before = contents[i.saturating_sub(1)];

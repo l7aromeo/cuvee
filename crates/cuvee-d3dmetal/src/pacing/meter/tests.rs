@@ -1569,6 +1569,16 @@ fn a_new_count_forgets_the_late_frames() {
     assert_eq!(m.latest(), 0);
 }
 
+#[test]
+fn another_refresh_forgets_the_late_frames() {
+    let (mut m, late) = known_late(0.02, 0.0);
+    assert_eq!(late, 2);
+    m.display(m.refresh());
+    assert_eq!(m.latest(), 2, "told the same again");
+    m.display(2.0 * m.refresh());
+    assert_eq!(m.latest(), 0);
+}
+
 /// L is what two batches of the last [`WINDOW`] frames needed, and stays
 /// until neither of the two is among them.
 #[test]

@@ -22,6 +22,7 @@ use super::handed::Handed;
 use super::lead::Lead;
 use super::meter::{Decision, Lost, Meter, What, drainable};
 use super::ring::{MOST_SLOTS, SYNCED_WAIT, full_wait};
+use super::screen::Screen;
 use super::skips::Skips;
 use super::sleep::Sleep;
 use super::{copy_start, refresh_or_default};
@@ -36,6 +37,9 @@ pub const HIDDEN_AFTER: u32 = MOST_SLOTS as u32;
 /// counts as minimized (Core Animation reports none): twice the most a
 /// steady run has in flight, a full ring at 8x plus the layer's drawables.
 pub const SILENT_MOST: usize = 2 * MOST_SLOTS;
+/// How long a hold is at least for the game to have waited for the display,
+/// in seconds: more than it takes to let one that need not wait go on.
+const LEAST_WAIT: f64 = 0.0005;
 /// Placed frames remembered with their content slots until shown: as many
 /// as can be in flight, a full ring at 8x and Core Animation's queue.
 const MOST_PLACED: usize = 2 * MOST_SLOTS;
@@ -116,7 +120,7 @@ impl Display for Said {
             }
             Self::NoBatch => "no frame generation batch yet",
             Self::Uncapped => "uncapped",
-            Self::NoRefresh => "the screen has no fixed refresh known",
+            Self::NoRefresh => "the screen's refresh rate is not known",
             Self::Hidden => "the window shows nothing",
             Self::Settling => "the batches are not steady yet",
         };
@@ -132,13 +136,15 @@ pub struct Pacer {
     lead: Lead,
     sleep: Sleep,
     interval: u32,
-    screen: Option<f64>,
+    screen: Screen,
     mode: Mode,
     /// Scheduled frames in a row shown with presentedTime 0.
     unseen: u32,
     /// Presents since the last report of a shown frame.
     silent: usize,
     drain: Drain,
+    /// The drain's depth as set.
+    depth: Depth,
     /// The frames placed and not yet shown, oldest first: the slot each
     /// was placed at and its content slot, [`Meter::pushed`] before it,
     /// which the drain counts lateness from.
@@ -149,15 +155,32 @@ pub struct Pacer {
     skips: Skips,
     /// Whether there was a batch at the last present ([`Meter::generating`]).
     generating: bool,
+    /// Presents since the game last had to wait for the display.
+    unheld: usize,
 }
 
 impl Pacer {
-    /// The refresh of the window's screen in seconds, None while unknown.
-    pub fn display(&mut self, screen_refresh: Option<f64>) {
-        // A refresh of 0 or less is no screen: nothing is active, and slots
-        // are placed by 60 Hz.
-        self.screen = screen_refresh;
-        let refresh = screen_refresh.unwrap_or(0.0);
+    /// macOS tells `refresh` of the window's screen, in seconds, or None:
+    /// the refresh pacing goes by, unless the screen is seen to take fewer
+    /// frames ([`Screen`]).
+    pub fn display(&mut self, refresh: Option<f64>) {
+        self.screen.tell(refresh);
+        self.refresh_changed();
+    }
+
+    /// The refresh macOS tells, and the one the screen takes frames at.
+    pub fn screen(&self) -> &Screen {
+        &self.screen
+    }
+
+    /// The refresh to pace by may be another.
+    fn refresh_changed(&mut self) {
+        // With none known nothing is active, and slots are placed by 60 Hz.
+        let refresh = self.screen.refresh().unwrap_or(0.0);
+        if refresh.to_bits() != self.meter.refresh().to_bits() {
+            self.start_over();
+        }
+        self.depth_changed();
         self.meter.display(refresh);
         self.fifo.display(refresh);
         self.lead_changed();
@@ -173,7 +196,7 @@ impl Pacer {
 
     /// How far before the refresh it is for a copy-out starts, in seconds.
     pub fn ahead(&self) -> f64 {
-        self.lead.ahead(refresh_or_default(self.screen))
+        self.lead.ahead(refresh_or_default(self.screen.refresh()))
     }
 
     /// The copy-outs' lead and whether they need more than a lead may be.
@@ -239,7 +262,7 @@ impl Pacer {
 
     /// The drain starts over from Core Animation's own refresh: what it read
     /// and asked for tells nothing of the frames that come once frame
-    /// generation is back.
+    /// generation is back, or at refreshes of another length.
     fn start_over(&mut self) {
         self.drain.reset();
         self.skips = Skips::default();
@@ -355,7 +378,17 @@ impl Pacer {
     }
 
     pub fn set_drain_depth(&mut self, depth: Depth) {
-        self.drain.set_depth(depth);
+        self.depth = depth;
+        self.depth_changed();
+    }
+
+    /// The drain goes as deep as set, but on a held screen it always leaves
+    /// the spare: by the frames that wait there the screen shows that it
+    /// still is held ([`Screen`]).
+    fn depth_changed(&mut self) {
+        let held = self.screen.held().is_some();
+        self.drain
+            .set_depth(if held { Depth::Spare } else { self.depth });
     }
 
     /// The latest batch had another generated frame encoded.
@@ -423,6 +456,7 @@ impl Pacer {
 
     fn decide(&mut self, now: f64) -> (Fate, Decision) {
         self.silent = self.silent.saturating_add(1);
+        self.unheld = self.unheld.saturating_add(1);
         if self.interval == 0 {
             self.meter.follow_queue();
         }
@@ -507,16 +541,38 @@ impl Pacer {
     }
 
     /// A drawable reached the display at `presented` (0: dropped);
-    /// `scheduled` when the presenter placed it.
-    pub fn shown(&mut self, presented: f64, scheduled: bool) {
+    /// `scheduled` when the presenter placed it, and its copy-out ended at
+    /// `ready`, None where that is not known. Only one that was placed tells
+    /// by its wait what the screen takes: any other went out behind however
+    /// many there were.
+    pub fn shown(&mut self, presented: f64, scheduled: bool, ready: Option<f64>) {
         self.silent = 0;
         if presented > 0.0 {
             self.unseen = 0;
         } else if scheduled {
             self.unseen = self.unseen.saturating_add(1);
         }
-        self.meter.shown(presented, scheduled);
-        self.fifo.shown(presented);
+        let ready = ready.filter(|_| scheduled);
+        if self.screen.shown(ready, presented, self.waits()) {
+            self.refresh_changed();
+        }
+        let refreshed = self.screen.refreshed().unwrap_or(0.0);
+        self.meter.shown(refreshed, scheduled);
+        self.fifo.shown(refreshed);
+    }
+
+    /// Whether the game had to wait for the display within its last two
+    /// frames, in Reflex's `Sleep` or at a present: it makes them faster than
+    /// they are shown.
+    fn waits(&self) -> bool {
+        self.unheld <= 2 * (self.meter.own_generated() as usize + 1)
+    }
+
+    /// The game is let go at `until`, asked to go on at `from`.
+    fn let_go(&mut self, from: f64, until: f64) {
+        if until - from > LEAST_WAIT {
+            self.unheld = 0;
+        }
     }
 
     /// Whether the window confirms no slot: covered (frames shown with
@@ -544,7 +600,7 @@ impl Pacer {
             Said::NoBatch
         } else if self.mode == Mode::Uncapped {
             Said::Uncapped
-        } else if self.screen.is_none() {
+        } else if self.screen.refresh().is_none() {
             Said::NoRefresh
         } else if self.hidden() {
             Said::Hidden
@@ -580,7 +636,7 @@ impl Pacer {
     pub fn slot_deadline(&mut self, asked: f64, now: f64) -> f64 {
         let held = self.holds() || self.interval >= 1;
         let scheduled = self.own_drawable_at(now).min(asked + SYNCED_WAIT);
-        (asked + full_wait(held, self.screen)).max(scheduled)
+        (asked + full_wait(held, self.screen.refresh())).max(scheduled)
     }
 
     /// When the game's next present at `now` may go on: while frame
@@ -629,13 +685,19 @@ impl Pacer {
             self.drain.read_anew();
         }
         self.meter.set_sleeps();
-        self.sleep.wake(now, span, self.meter.refresh())
+        let wake = self.sleep.wake(now, span, self.meter.refresh());
+        // Under a cap below the refresh rate the game waits for that.
+        if self.meter.pace() <= self.meter.refresh() {
+            self.let_go(now, wake);
+        }
+        wake
     }
 
     /// A present was held for a ring slot from `from` until `until`: the
     /// meter's delay leaves the hold out ([`Meter::held`]).
     pub fn held(&mut self, from: f64, until: f64) {
         self.meter.held(from, until);
+        self.let_go(from, until);
     }
 
     /// Whether the game holds itself through Reflex's `Sleep`: one that
