@@ -471,6 +471,74 @@ fn one_sleep_takes_back_at_most_a_quarter_refresh() {
     assert!((next - (1.03 + DRAIN_MOST * 0.01)).abs() < 1e-12, "{next}");
 }
 
+/// A quarter of the 10 ms refresh in the tests below: a shift's step.
+const STEP: f64 = 0.0025;
+
+/// The times between the next frames of a game that asks as soon as it can,
+/// each less its 30 ms span.
+fn moved(s: &mut Sleep, frames: usize) -> Vec<f64> {
+    let mut last = s.wake(1.0, Some(0.03), 0.01);
+    (0..frames)
+        .map(|_| {
+            let next = s.wake(1.0, Some(0.03), 0.01);
+            next - std::mem::replace(&mut last, next) - 0.03
+        })
+        .collect()
+}
+
+fn assert_near(moved: &[f64], expected: &[f64]) {
+    assert_eq!(moved.len(), expected.len());
+    for (a, b) in moved.iter().zip(expected) {
+        assert!((a - b).abs() < 1e-12, "{moved:?}, not {expected:?}");
+    }
+}
+
+#[test]
+fn a_shift_moves_each_of_the_next_frames_a_quarter_refresh() {
+    let mut s = Sleep::default();
+    moved(&mut s, 1);
+    assert!(!s.shifting());
+    s.shift(2);
+    assert!(s.shifting());
+    // `moved` asks once before the first time it measures: seven steps, and
+    // the eighth after.
+    assert_near(&moved(&mut s, 6), &[STEP; 6]);
+    assert!(s.shifting());
+    assert_near(&moved(&mut s, 2), &[0.0; 2]);
+    assert!(!s.shifting());
+    s.shift(-1);
+    assert_near(&moved(&mut s, 5), &[-STEP, -STEP, -STEP, 0.0, 0.0]);
+}
+
+#[test]
+fn a_lead_taken_back_is_part_of_a_shift_to_later() {
+    let mut s = Sleep::default();
+    let woke = s.wake(1.0, Some(0.03), 0.01);
+    s.shift(1);
+    s.pushed(0.02);
+    let next = s.wake(1.0, Some(0.03), 0.01);
+    assert!((next - (woke + 0.03 + STEP)).abs() < 1e-12, "{next}");
+    // Against one to earlier it counts in full.
+    s.shift(-1);
+    s.pushed(0.004);
+    let after = s.wake(1.0, Some(0.03), 0.01);
+    assert!(
+        (after - (next + 0.03 + DRAIN * 0.004 - STEP)).abs() < 1e-12,
+        "{after}"
+    );
+}
+
+#[test]
+fn a_shift_ends_where_the_game_is_no_longer_held() {
+    let mut s = Sleep::default();
+    s.wake(1.0, Some(0.03), 0.01);
+    s.shift(1);
+    assert_eq!(s.wake(1.01, None, 0.01), 1.01);
+    assert!(!s.shifting());
+    let next = s.wake(1.01, Some(0.03), 0.01);
+    assert!((next - 1.04).abs() < 1e-12, "{next}");
+}
+
 #[test]
 fn a_batch_whose_marker_comes_after_its_first_present_is_paced() {
     let mut random = Random::new(7);

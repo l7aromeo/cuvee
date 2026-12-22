@@ -9,6 +9,11 @@
 //! of each frame instead, as NVIDIA's driver holds it, the game begins its
 //! frames a batch span apart, and every frame it hands over gets a refresh
 //! of its own.
+//!
+//! The same hold moves the game's clock ([`Sleep::shift`]): frames begun a
+//! little later each, until they come a refresh later than they would have,
+//! leave one refresh empty, and Core Animation shows a frame it had queued
+//! there. At 2x that is how its queue is drained ([`super::drain`]).
 
 #[cfg(test)]
 mod tests;
@@ -20,6 +25,8 @@ pub const DRAIN: f64 = 0.5;
 /// lead goes over a dozen frames or more, never a step on screen (taken
 /// half at a time, the first steps of a batch's lead showed as a repeat).
 pub const DRAIN_MOST: f64 = 0.25;
+/// The steps of [`DRAIN_MOST`] that make a refresh.
+const STEPS: i32 = (1.0 / DRAIN_MOST) as i32;
 
 /// When the game's frames may begin.
 #[derive(Clone, Copy, Debug, Default)]
@@ -30,6 +37,9 @@ pub struct Sleep {
     /// past its refresh: when every one was, the game is at least this far
     /// ahead of the display. None when none came.
     least_pushed: Option<f64>,
+    /// Steps of [`DRAIN_MOST`] the game's clock is still to be moved by,
+    /// one at each frame: later above 0, earlier below.
+    steps: i32,
 }
 
 impl Sleep {
@@ -45,15 +55,40 @@ impl Sleep {
     /// late (in a sample scene the real frame's delay stayed at 81 ms).
     /// Each frame then begins [`DRAIN`] of the least push later, at most
     /// [`DRAIN_MOST`] of a `refresh`, until frames are no longer pushed.
+    ///
+    /// A shift under way moves the frame by a step more, in place of a lead
+    /// taken back when both are later. A game no longer held keeps its own
+    /// time, and what is left of the shift is dropped.
     pub fn wake(&mut self, now: f64, span: Option<f64>, refresh: f64) -> f64 {
         let ahead = self.least_pushed.take().unwrap_or(0.0);
-        let back = (DRAIN * ahead).min(DRAIN_MOST * refresh);
-        let wake = match (span, self.woke) {
-            (Some(span), Some(woke)) => now.max(woke + span + back),
-            _ => now,
+        let most = DRAIN_MOST * refresh;
+        let back = (DRAIN * ahead).min(most);
+        let wake = if let (Some(span), Some(woke)) = (span, self.woke) {
+            let step = self.steps.signum();
+            self.steps -= step;
+            let moved = if step > 0 {
+                most
+            } else {
+                back + f64::from(step) * most
+            };
+            now.max(woke + span + moved)
+        } else {
+            self.steps = 0;
+            now
         };
         self.woke = Some(wake);
         wake
+    }
+
+    /// Moves the game's clock `refreshes` later (below 0: earlier), a step
+    /// at each frame from the next one on, so that no frame's step shows.
+    pub fn shift(&mut self, refreshes: i32) {
+        self.steps = refreshes.saturating_mul(STEPS);
+    }
+
+    /// Whether a shift is under way.
+    pub fn shifting(&self) -> bool {
+        self.steps != 0
     }
 
     /// A frame was scheduled `seconds` past the refresh its delay gave it

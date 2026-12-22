@@ -44,6 +44,15 @@
 //! no refill: the spare would be gone before the next one, and the extra
 //! frame shown off its own moment.
 //!
+//! At 2x a batch has one generated frame, MetalFX's own, and none that
+//! could be retimed or left out. There a round goes to the game's clock
+//! instead ([`Drain::by_clock`]): Reflex's `Sleep` has its next frames begin
+//! a little later each until they come a refresh later than they would have
+//! ([`Sleep::shift`](super::sleep::Sleep::shift)), which leaves the empty
+//! slot, or a little earlier, which has two frames share one. No frame is
+//! dropped, repeated or retimed, and each still shows its own moment. The
+//! floor rises there as it does after a drained batch.
+//!
 //! One frame's lateness is not the queue's depth. The schedule places a
 //! frame a refresh or two past its content slot for a few batches at a
 //! time and then on it again, with nothing queued deeper or shallower
@@ -289,6 +298,9 @@ pub struct Drain {
     /// Empty slots the schedule left of its own, by the slot after them,
     /// and how many, oldest first.
     gaps: std::collections::VecDeque<(f64, u32)>,
+    /// Refreshes the game's clock was last moved later by whose empty slots
+    /// are not placed yet; 0 once [`STEADY`] frames were read since.
+    moved: u32,
     /// Drains in a row whose empty slot showed a repeat.
     missed: u32,
     /// When the floor last changed; None at the start.
@@ -301,6 +313,9 @@ pub struct Drain {
     refresh: f64,
     drains: u64,
     refills: u64,
+    /// Refreshes the game's clock was moved later and earlier, in all.
+    later: u64,
+    earlier: u64,
     rises: u32,
     falls: u32,
     probes: u32,
@@ -325,6 +340,7 @@ impl Default for Drain {
             seen: std::collections::VecDeque::new(),
             read: f64::MIN,
             gaps: std::collections::VecDeque::new(),
+            moved: 0,
             missed: 0,
             changed: None,
             probed: false,
@@ -334,6 +350,8 @@ impl Default for Drain {
             refresh: 0.0,
             drains: 0,
             refills: 0,
+            later: 0,
+            earlier: 0,
             rises: 0,
             falls: 0,
             probes: 0,
@@ -381,6 +399,11 @@ impl Drain {
             self.steady.pop_front();
         }
         self.steady.push_back(Reading { late, depth });
+        if self.steady.len() == STEADY {
+            // The clock's empty slots are placed by now: a later one is the
+            // game's own.
+            self.moved = 0;
+        }
         let target = f64::from(self.floor + self.depth.spare());
         let over = self.over(target);
         // At the target, or either side of it, a refill of none: nothing
@@ -495,6 +518,8 @@ impl Drain {
             told: self.told,
             drains: self.drains,
             refills: self.refills,
+            later: self.later,
+            earlier: self.earlier,
             rises: self.rises,
             falls: self.falls,
             probes: self.probes,
@@ -502,9 +527,15 @@ impl Drain {
         };
     }
 
-    /// The schedule left `empty` slots of its own before the frame placed
-    /// at `after`, for good ([`Skips::lasting`](super::skips::Skips::lasting)).
-    pub fn gap(&mut self, after: f64, empty: u32) {
+    /// The schedule left `empty` slots of its own between the frames placed
+    /// at `before` and `after`, for good
+    /// ([`Skips::lasting`](super::skips::Skips::lasting)). Those the game's
+    /// clock was moved for are judged as a drained batch's is.
+    pub fn gap(&mut self, before: f64, after: f64, empty: u32) {
+        if self.moved > 0 {
+            self.moved = self.moved.saturating_sub(empty);
+            self.hole(before, after);
+        }
         if self.gaps.len() == MOST_GAPS {
             self.gaps.pop_front();
         }
@@ -612,6 +643,36 @@ impl Drain {
         }
     }
 
+    /// Hands the round just begun to the game's clock, of a game whose
+    /// batches cannot be retimed: how many refreshes later its frames are
+    /// to come (a drain's; below 0 earlier, a refill's), 0 when no round is
+    /// owed or its batches are taken already. The round is over with that,
+    /// and the next reads its frames anew.
+    pub fn by_clock(&mut self) -> i32 {
+        if self.owed == 0 || self.pending > 0 {
+            return 0;
+        }
+        let owed = std::mem::take(&mut self.owed);
+        self.round = false;
+        // A refill leaves no slot empty.
+        self.moved = 0;
+        let refreshes = i32::try_from(owed).unwrap_or(i32::MAX);
+        if self.kind == Ask::Drain {
+            self.moved = owed;
+            self.later += u64::from(owed);
+            refreshes
+        } else {
+            self.earlier += u64::from(owed);
+            -refreshes
+        }
+    }
+
+    /// The game's clock moved a step: the frames read before it no longer
+    /// tell what the queue will be.
+    pub fn read_anew(&mut self) {
+        self.steady.clear();
+    }
+
     /// The batch asked for cannot be (too few frames, its frame to drop
     /// already presented, or no room for an extra frame): the next is
     /// asked again.
@@ -708,6 +769,17 @@ impl Drain {
     /// Batches refilled so far.
     pub fn refills(&self) -> u64 {
         self.refills
+    }
+
+    /// Refreshes the game's clock was moved later so far, in place of
+    /// drained batches.
+    pub fn later(&self) -> u64 {
+        self.later
+    }
+
+    /// Refreshes it was moved earlier, in place of refilled batches.
+    pub fn earlier(&self) -> u64 {
+        self.earlier
     }
 
     /// Times the floor rose.

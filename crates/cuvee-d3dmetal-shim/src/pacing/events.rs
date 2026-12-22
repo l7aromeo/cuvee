@@ -39,11 +39,13 @@
 //!   time and delay gave it `content slot` (earlier when the schedule runs
 //!   behind): the drain counts lateness from the content slot;
 //! - `P <t> <floor> <rises> <falls> <probes> <probed> <wait> <ask> <owed>
-//!   <pending> <drains> <refills>`: the drain's state, once a second while
-//!   frames are shown: its floor in refreshes, how often it rose, fell and
-//!   was lowered to probe, whether a probe is unproved (1) and the seconds
-//!   the next probe waits, the round under way (what it asks, batches owed
-//!   and awaited), and the batches drained and refilled so far.
+//!   <pending> <drains> <refills> <later> <earlier>`: the drain's state,
+//!   once a second while frames are shown: its floor in refreshes, how
+//!   often it rose, fell and was lowered to probe, whether a probe is
+//!   unproved (1) and the seconds the next probe waits, the round under way
+//!   (what it asks, batches owed and awaited), the batches drained and
+//!   refilled so far, and the refreshes the game's clock was moved later
+//!   and earlier in their place.
 //!
 //! Times are seconds on the host clock (`mach_absolute_time`), the clock
 //! Core Animation's `presentedTime` and other tracers use, so their files
@@ -224,7 +226,7 @@ pub(super) fn drain(t: f64, drain: &Drain) {
     }
     let (ask, owed, pending) = drain.round_state();
     write(format_args!(
-        "P {t:.7} {} {} {} {} {} {} {ask:?} {owed} {pending} {} {}",
+        "P {t:.7} {} {} {} {} {} {} {ask:?} {owed} {pending} {} {} {} {}",
         drain.floor(),
         drain.rises(),
         drain.falls(),
@@ -232,7 +234,9 @@ pub(super) fn drain(t: f64, drain: &Drain) {
         u8::from(drain.probed()),
         drain.probe_wait(),
         drain.drains(),
-        drain.refills()
+        drain.refills(),
+        drain.later(),
+        drain.earlier()
     ));
 }
 

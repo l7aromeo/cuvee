@@ -20,7 +20,7 @@ use super::drain::{Ask, Depth, Drain, Spacing};
 use super::fifo::Fifo;
 use super::handed::Handed;
 use super::lead::Lead;
-use super::meter::{Decision, Lost, Meter, What};
+use super::meter::{Decision, Lost, Meter, What, drainable};
 use super::ring::{MOST_SLOTS, SYNCED_WAIT, full_wait};
 use super::skips::Skips;
 use super::sleep::Sleep;
@@ -237,9 +237,28 @@ impl Pacer {
     /// What to set the generator's ask for its next batch to
     /// ([`Drain::signal`]): a drain while frames reach the screen later
     /// than Core Animation and the spare make them, a refill while the
-    /// spare is used up.
+    /// spare is used up. Where the game's clock does either, the generator
+    /// is asked nothing.
     pub fn drain_signal(&mut self) -> Option<Ask> {
+        if self.clocked() {
+            let refreshes = self.drain.by_clock();
+            if refreshes != 0 {
+                self.sleep.shift(refreshes);
+            }
+        }
         self.drain.signal()
+    }
+
+    /// Whether the game's clock drains and refills ([`Drain::by_clock`]):
+    /// that of a game held in Reflex's `Sleep` whose batches cannot be
+    /// retimed. Not under a frame cap below the refresh rate: that leaves
+    /// slots empty all the time, so nothing stays queued, and a refill
+    /// would have the game run past its cap.
+    fn clocked(&self) -> bool {
+        self.holds()
+            && self.sleeps()
+            && !drainable(self.meter.own_generated())
+            && self.meter.pace() <= self.meter.refresh()
     }
 
     /// The generator retimed the latest batch reported as `ask`ed: drained
@@ -447,7 +466,7 @@ impl Pacer {
         self.skips.own(own);
         let empty = self.skips.lasting();
         if empty > 0 {
-            self.drain.gap(content, empty);
+            self.drain.gap(before, content, empty);
         }
     }
 
@@ -555,6 +574,9 @@ impl Pacer {
         let span = self
             .holds()
             .then(|| f64::from(self.meter.own_generated() + 1) * self.meter.pace());
+        if self.sleep.shifting() {
+            self.drain.read_anew();
+        }
         self.sleep.wake(now, span, self.meter.refresh())
     }
 

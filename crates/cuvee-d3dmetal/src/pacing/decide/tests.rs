@@ -390,22 +390,29 @@ fn a_game_slower_than_the_cap_is_never_held() {
     assert!((h.real_rate - 30.0).abs() < 1.0, "{h:?}");
 }
 
-/// A pacer at 3x on 144 Hz with a few batches paced, and the time after.
-fn pacing_3x() -> (Pacer, f64) {
+/// A pacer on 144 Hz with a few batches of `generated` frames paced, as
+/// fast as the display shows them, and the content time of its last batch.
+fn pacing(generated: u32) -> (Pacer, f64) {
+    let batch = generated + 1;
     let mut p = Pacer::default();
     p.display(Some(HZ144));
-    p.set_ring(4);
+    p.set_ring(batch as usize + 1);
     p.shown(1.0, false);
     let mut t = 1.0;
     for n in 0..4u64 {
-        t += 1.0 / 48.0;
+        t += f64::from(batch) * HZ144;
         p.content(n, t);
-        report(&mut p, n, Some(2));
-        for _ in 0..3 {
+        report(&mut p, n, Some(generated));
+        for _ in 0..batch {
             p.present(t + GAME_WORK);
         }
     }
     (p, t)
+}
+
+/// [`pacing`] at 3x.
+fn pacing_3x() -> (Pacer, f64) {
+    pacing(2)
 }
 
 #[test]
@@ -1087,8 +1094,6 @@ const CA_REFRESHES: usize = 1;
 /// Core Animation's drawables per layer: `nextDrawable` waits while all
 /// are queued or on screen.
 const CA_POOL: usize = 3;
-/// The ring's slots in [`queued`]: frames presented and not yet copied out.
-const RING: usize = 5;
 /// Real frames in [`queued`]'s run: 16.7 s at 36 a second.
 const QUEUED_FRAMES: u64 = 600;
 
@@ -1100,7 +1105,7 @@ enum Heard {
     Shown(f64),
 }
 
-/// What became of a paced 4x run shown through Core Animation's queue.
+/// What became of a paced run shown through Core Animation's queue.
 #[derive(Debug, Default)]
 struct Queued {
     /// Frames counted, by refreshes from their slot to the screen.
@@ -1114,6 +1119,8 @@ struct Queued {
     drains: u64,
     /// Batches refilled.
     refills: u64,
+    /// Refreshes the game's clock was moved later and earlier.
+    clock: (u64, u64),
     /// Refreshes from the end of the last stall to each drained batch's
     /// dropped present.
     after_stall: Vec<usize>,
@@ -1159,6 +1166,9 @@ fn queued(
 /// How [`queued_game`]'s game makes its frames.
 #[derive(Clone, Copy)]
 struct Game {
+    /// Generated frames before each real one: 36 real frames a second at 3,
+    /// 72 at 1.
+    generated: u32,
     /// Its first frames made at once, as by a game held only at its
     /// presents: it then runs that far ahead of the display, and the
     /// schedule places its frames behind their content.
@@ -1169,15 +1179,16 @@ struct Game {
     rate: f64,
     /// Whether it makes its frames faster than the display shows them and
     /// is held in Reflex's `Sleep` before each, as Streamline's games are;
-    /// else it keeps its own rate.
+    /// else it keeps `rate`.
     sleeps: bool,
     /// The most a frame begins off the time it keeps, in seconds, either
     /// way.
     jitter: f64,
 }
 
-/// [`queued`]'s game: 36 a second by itself, none ahead.
+/// [`queued`]'s game: 4x, 36 a second by itself, none ahead.
 const KEEPS_PACE: Game = Game {
+    generated: 3,
     ahead: 0,
     frames: QUEUED_FRAMES,
     rate: 36.0,
@@ -1235,9 +1246,12 @@ fn queued_game(
     let at = |k: usize| 1.0 + k as f64 * refresh;
     let stalled = |k: usize| every > 0 && k % every < stall;
     let mut p = Pacer::default();
+    let batch = game.generated + 1;
+    // Frames presented and not yet copied out.
+    let ring = batch as usize + 1;
     p.display(Some(refresh));
-    p.set_ring(RING);
-    p.set_latency(4);
+    p.set_ring(ring);
+    p.set_latency(batch);
     p.shown(1.0, false);
     let (depth, spacing) = drain.unwrap_or_default();
     p.set_drain_depth(depth);
@@ -1265,14 +1279,19 @@ fn queued_game(
                 missed += refresh;
             }
             now = now.max(1.0 + frame.saturating_sub(game.ahead) as f64 / game.rate + missed);
-            now += random.uniform(0.0, 2.0 * game.jitter);
         }
+        now += random.uniform(0.0, 2.0 * game.jitter);
         if frame >= SETTLED {
             r.l.push(p.meter().delay());
         }
         p.content(frame, now);
-        report(&mut p, frame, Some(3));
-        let ask = std::mem::take(&mut asked);
+        report(&mut p, frame, Some(game.generated));
+        // The generator makes the batches past 2x alone.
+        let ask = if drainable(game.generated) {
+            std::mem::take(&mut asked)
+        } else {
+            Ask::Nothing
+        };
         let taken = ask != Ask::Nothing && p.asked(ask);
         // A refilled batch's extra frame: encoded with its last generated
         // frame, presented after it.
@@ -1280,15 +1299,15 @@ fn queued_game(
         if refilled {
             p.encoded();
         }
-        for _ in 0..4 + usize::from(refilled) {
+        for _ in 0..batch + u32::from(refilled) {
             now += 0.0005;
             now = now.max(p.free_at(now));
             // The ring: a present waits for a slot while all are still to
             // be copied out.
             copying.retain(|&end| end > now);
-            if copying.len() >= RING {
+            if copying.len() >= ring {
                 copying.sort_by(f64::total_cmp);
-                now = now.max(copying[copying.len() - RING]);
+                now = now.max(copying[copying.len() - ring]);
                 copying.retain(|&end| end > now);
             }
             later.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1358,6 +1377,7 @@ fn queued_game(
     }
     r.drains = p.drain().drains();
     r.refills = p.drain().refills();
+    r.clock = (p.drain().later(), p.drain().earlier());
     r.floor = p.drain().floor();
     r.probe_wait = p.drain().probe_wait();
     r
@@ -1778,20 +1798,8 @@ fn after_each_stall_the_spare_is_all_that_stays_queued() {
 /// A pacer pacing steady 4x batches at 36 fps on 144 Hz, draining to
 /// `depth`, and the content time of its last batch.
 fn pacing_4x(depth: Depth) -> (Pacer, f64) {
-    let mut p = Pacer::default();
-    p.display(Some(HZ144));
-    p.set_ring(RING);
+    let (mut p, t) = pacing(3);
     p.set_drain_depth(depth);
-    p.shown(1.0, false);
-    let mut t = 1.0;
-    for n in 0..4u64 {
-        t += 1.0 / 36.0;
-        p.content(n, t);
-        report(&mut p, n, Some(3));
-        for _ in 0..4 {
-            p.present(t + GAME_WORK);
-        }
-    }
     (p, t)
 }
 
@@ -2252,4 +2260,166 @@ fn a_time_without_frame_generation_leaves_no_slots_empty() {
         p.reached(after, after + late);
     }
     assert_eq!(p.drain_signal(), Some(Ask::Drain));
+}
+
+/// The refreshes past a frame's slot the drain aims for with the spare kept.
+const AIM: u32 = crate::pacing::drain::FLOOR + crate::pacing::drain::SPARE;
+
+/// [`pacing`] at 2x, its game asking to sleep and its frames read `late`
+/// refreshes past their slots.
+fn clocked_2x(late: u32) -> (Pacer, f64) {
+    let (mut p, t) = pacing(1);
+    p.wake_at(t);
+    reached(&mut p, t, late);
+    (p, t)
+}
+
+/// How much later than a batch's span after the one before each of the next
+/// `frames` frames of a 2x game may begin, in refreshes, asked as soon as it
+/// can.
+fn moved(p: &mut Pacer, t: f64, frames: usize) -> Vec<f64> {
+    let mut woke = t;
+    (0..frames)
+        .map(|_| {
+            let next = p.wake_at(t);
+            (next - std::mem::replace(&mut woke, next)) / HZ144 - 2.0
+        })
+        .collect()
+}
+
+#[test]
+fn at_2x_the_games_clock_does_the_drains_rounds() {
+    for (late, step, clock) in [(AIM + 1, 0.25, (1, 0)), (AIM - 1, -0.25, (0, 1))] {
+        let (mut p, t) = clocked_2x(late);
+        assert_eq!(p.drain_signal(), None, "the generator is asked nothing");
+        let moved = moved(&mut p, t, 6);
+        for (k, (moved, expected)) in moved
+            .iter()
+            .zip([step, step, step, step, 0.0, 0.0])
+            .enumerate()
+        {
+            assert!((moved - expected).abs() < 1e-9, "frame {k}: {moved}");
+        }
+        assert_eq!((p.drain().later(), p.drain().earlier()), clock);
+    }
+}
+
+#[test]
+fn where_the_games_clock_is_not_the_displays_the_generator_keeps_the_rounds() {
+    let asked = |generated: u32, change: &dyn Fn(&mut Pacer, f64)| {
+        let (mut p, t) = pacing(generated);
+        change(&mut p, t);
+        reached(&mut p, t, AIM + 1);
+        (p.drain_signal(), p.sleep.shifting())
+    };
+    let sleeps = |p: &mut Pacer, t: f64| {
+        p.wake_at(t);
+    };
+    let kept = (Some(Ask::Drain), false);
+    assert_eq!(asked(1, &sleeps), (None, true), "at 2x the clock's");
+    assert_eq!(asked(1, &|_, _| {}), kept, "the game never sleeps");
+    assert_eq!(asked(2, &sleeps), kept, "its batches can be retimed");
+    let capped = |rate: f64| {
+        asked(1, &move |p, t| {
+            p.set_target(Some(rate));
+            p.wake_at(t);
+        })
+    };
+    assert_eq!(capped(143.0), kept, "its cap leaves slots empty");
+    assert_eq!(capped(144.0), (None, true), "its cap leaves none");
+    let uncapped = |p: &mut Pacer, t: f64| {
+        p.set_mode(Mode::Uncapped);
+        p.wake_at(t);
+    };
+    assert_eq!(asked(1, &uncapped), kept, "it is not held");
+}
+
+#[test]
+fn the_clocks_next_round_reads_only_frames_after_its_last_step() {
+    let (mut p, t) = clocked_2x(AIM + 1);
+    let read = |p: &mut Pacer| {
+        p.reached(t, t + f64::from(AIM + 1) * HZ144);
+        assert_eq!(p.drain_signal(), None);
+        p.drain().later()
+    };
+    assert_eq!(p.drain_signal(), None);
+    // A batch's two frames are shown between one step and the next.
+    while p.sleep.shifting() {
+        assert_eq!((read(&mut p), read(&mut p)), (1, 1));
+        p.wake_at(t);
+    }
+    for k in 1..crate::pacing::drain::STEADY {
+        assert_eq!(read(&mut p), 1, "frame {k}");
+    }
+    assert_eq!(read(&mut p), 2);
+}
+
+/// A game faster than the display at 2x, held in `Sleep`, 33 s of it: its
+/// frames begin up to a millisecond after they may.
+const HELD_2X: Game = Game {
+    generated: 1,
+    frames: 4 * QUEUED_FRAMES,
+    sleeps: true,
+    jitter: 0.0005,
+    ..KEEPS_PACE
+};
+
+/// Real frames from one late frame to the next, 1.4 s at 2x: enough
+/// between them for a reading.
+const LATE_NOW_AND_THEN: u64 = 100;
+
+/// Frames shown later than the drain aims for.
+fn deeper(r: &Queued) -> usize {
+    r.late.iter().skip(AIM as usize + 1).sum()
+}
+
+#[test]
+fn at_2x_the_games_clock_empties_the_queue_after_each_stall() {
+    let r = queued_game(1, SELDOM, 0, SPARE, 0, HELD_2X);
+    // A stall repeats one frame and queues one more, and the clock moves a
+    // refresh for it: no other repeat, and no frame dropped or added.
+    assert!(r.repeats > 5, "{r:?}");
+    assert_eq!(r.clock.0, r.repeats as u64, "{:?}", r.late);
+    assert!(r.clock.1 <= 1, "{:?}", r.clock);
+    assert_eq!((r.drains, r.refills), (0, 0));
+    let counted: usize = r.late.iter().sum();
+    assert!(
+        deeper(&r) * 100 < counted * (100 - NEARLY_ALL),
+        "{:?}",
+        r.late
+    );
+}
+
+/// A game that keeps its time but for a frame a refresh late now and then:
+/// the clock puts the spare in place before the first of them, and the frame
+/// after each, on time again, brings it back.
+#[test]
+fn at_2x_the_games_clock_keeps_the_spare_that_covers_late_frames() {
+    let game = Game {
+        jitter: 0.0001,
+        ..HELD_2X
+    };
+    let r = queued_game(0, 0, 0, SPARE, LATE_NOW_AND_THEN, game);
+    assert_eq!(r.repeats, 0, "{:?}", r.late);
+    assert_eq!(r.clock, (0, 1));
+}
+
+/// Two minutes at 2x where Core Animation takes two refreshes more than the
+/// drain takes it to: the floor rises, and only its probes repeat a frame.
+#[test]
+fn at_2x_the_floor_rises_where_the_clocks_empty_slots_repeat() {
+    let game = Game {
+        frames: 2 * TWO_MINUTES,
+        ..HELD_2X
+    };
+    let r = queued_game(0, 0, 2, SPARE, 0, game);
+    let misses = crate::pacing::drain::MISSES;
+    assert_eq!(r.probe_wait, crate::pacing::drain::PROBE_MOST_WAIT);
+    assert!(r.clock.0 > 0, "{:?}", r.clock);
+    let (first, second) = (in_minute(&r, 0.0), in_minute(&r, 60.0));
+    assert!(first <= (FIRST_MINUTE_PROBES * misses) as usize, "{first}");
+    assert!(
+        second <= (LATER_MINUTE_PROBES * misses) as usize,
+        "{second}"
+    );
 }

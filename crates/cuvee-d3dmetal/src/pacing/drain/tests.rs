@@ -440,7 +440,7 @@ fn a_refill_during_a_drain_round_waits_for_its_end() {
 fn an_empty_slot_of_the_games_asks_a_refill_only_of_frames_shown_after_it() {
     let mut drain = spare();
     frame(&mut drain, 1, FLOOR + SPARE);
-    drain.gap(slot(3), 1);
+    drain.gap(slot(1), slot(3), 1);
     // A frame placed before it, then those after it, the spare used up.
     one(&mut drain, 2, FLOOR + SPARE);
     assert_eq!(drain.wants(), Ask::Nothing);
@@ -472,7 +472,7 @@ fn an_empty_slot_of_the_games_during_a_refill_changes_nothing() {
     let mut drain = spare();
     frame(&mut drain, 0, FLOOR);
     assert_eq!(drain.signal(), Some(Ask::Refill));
-    drain.gap(slot(3), 1);
+    drain.gap(slot(1), slot(3), 1);
     assert_eq!(drain.wants(), Ask::Refill);
     assert_eq!(drain.signal(), None);
 }
@@ -541,7 +541,7 @@ fn a_reset_keeps_the_refills_counted() {
 fn an_empty_slot_before_the_frame_read_is_in_its_lateness_already() {
     for before in [4, 5] {
         let mut drain = full();
-        drain.gap(slot(before), 1);
+        drain.gap(slot(before - 2), slot(before), 1);
         frame(&mut drain, 5, FLOOR + 1);
         assert_eq!(
             drain.wants(),
@@ -554,8 +554,8 @@ fn an_empty_slot_before_the_frame_read_is_in_its_lateness_already() {
 #[test]
 fn every_empty_slot_after_the_frame_read_counts() {
     let mut drain = full();
-    drain.gap(slot(6), 1);
-    drain.gap(slot(7), 1);
+    drain.gap(slot(4), slot(6), 1);
+    drain.gap(slot(6), slot(8), 1);
     frame(&mut drain, 5, FLOOR + 2);
     assert_eq!(drain.wants(), Ask::Nothing);
 }
@@ -1063,7 +1063,7 @@ fn an_empty_slot_of_the_schedules_drains_what_the_frames_before_it_read() {
     for k in 0..NOT_YET {
         one(&mut drain, k, FLOOR + 1);
     }
-    drain.gap(slot(NOT_YET), 1);
+    drain.gap(slot(NOT_YET - 2), slot(NOT_YET), 1);
     // A frame placed after the empty slot, a refresh deep again: the
     // frames before it are a refresh less deep than they read.
     one(&mut drain, NOT_YET, FLOOR + 1);
@@ -1106,4 +1106,144 @@ fn a_reset_keeps_the_falls_and_probes_counted() {
     assert_eq!((drain.probes(), drain.falls()), (1, 1));
     drain.reset();
     assert_eq!((drain.probes(), drain.falls()), (1, 1));
+}
+
+#[test]
+fn a_round_goes_to_the_games_clock_whole() {
+    let mut drain = spare();
+    assert_eq!(drain.by_clock(), 0, "nothing read yet");
+    frame(&mut drain, 0, FLOOR + SPARE + 2);
+    assert_eq!(drain.by_clock(), 2, "two refreshes later");
+    assert_eq!(drain.round_state(), (Ask::Nothing, 0, 0));
+    assert_eq!((drain.by_clock(), drain.signal()), (0, None), "once");
+    frame(&mut drain, 10, FLOOR);
+    assert_eq!(drain.by_clock(), -1, "one refresh earlier");
+    assert_eq!(drain.round_state(), (Ask::Nothing, 0, 0));
+    assert_eq!((drain.later(), drain.earlier()), (2, 1));
+    assert_eq!((drain.drains(), drain.refills()), (0, 0));
+    drain.reset();
+    assert_eq!((drain.later(), drain.earlier()), (2, 1), "in all");
+}
+
+#[test]
+fn the_game_clocks_next_round_starts_from_frames_read_anew() {
+    let mut drain = full();
+    frame(&mut drain, 0, FLOOR + 1);
+    assert_eq!(drain.by_clock(), 1);
+    for k in 0..NOT_YET {
+        one(&mut drain, 10 + k, FLOOR + 1);
+        assert_eq!(drain.by_clock(), 0, "frame {k}");
+    }
+    one(&mut drain, 10 + NOT_YET, FLOOR + 1);
+    assert_eq!(drain.by_clock(), 1);
+}
+
+#[test]
+fn frames_read_before_the_clocks_last_step_start_nothing() {
+    let mut drain = full();
+    for k in 0..NOT_YET {
+        one(&mut drain, k, FLOOR + 1);
+    }
+    drain.read_anew();
+    for k in 0..NOT_YET {
+        one(&mut drain, 50 + k, FLOOR + 1);
+        assert_eq!(drain.wants(), Ask::Nothing, "frame {k}");
+    }
+    one(&mut drain, 50 + NOT_YET, FLOOR + 1);
+    assert_eq!(drain.wants(), Ask::Drain);
+}
+
+#[test]
+fn a_batch_the_generator_has_taken_keeps_the_round_from_the_clock() {
+    let mut drain = full();
+    frame(&mut drain, 0, FLOOR + 2);
+    assert_eq!(drain.signal(), Some(Ask::Drain));
+    drain.taken(Ask::Drain);
+    assert_eq!(drain.by_clock(), 0, "its drop is still to come");
+    drain.dropped(Some(slot(3)));
+    assert_eq!(drain.by_clock(), 1, "the rest of the round");
+}
+
+#[test]
+fn an_ask_told_before_the_clock_took_its_round_is_lowered() {
+    let mut drain = full();
+    frame(&mut drain, 0, FLOOR + 1);
+    assert_eq!(drain.signal(), Some(Ask::Drain));
+    assert_eq!(drain.by_clock(), 1);
+    assert_eq!(drain.signal(), Some(Ask::Nothing));
+    assert_eq!(drain.signal(), None);
+}
+
+/// A round from frame `k`, shown `late` refreshes behind, done by the
+/// game's clock: each empty slot it owes left between frames `b` and
+/// `b + 2`, and those shown, the one after it a refresh less late when it
+/// `works`, else as late.
+fn clock_round(drain: &mut Drain, k: u32, late: u32, works: bool) {
+    frame(drain, k, late);
+    let refreshes = drain.by_clock().unsigned_abs();
+    assert!(refreshes > 0);
+    empty_slots(drain, k, late, works, refreshes);
+}
+
+/// `slots` slots left empty after frame `k`, as in [`clock_round`].
+fn empty_slots(drain: &mut Drain, k: u32, mut late: u32, works: bool, slots: u32) {
+    for i in 1..=slots {
+        let b = k + 10 * i;
+        drain.gap(slot(b), slot(b + 2), 1);
+        one(drain, b, late);
+        late -= u32::from(works);
+        one(drain, b + 2, late);
+    }
+}
+
+#[test]
+fn slots_the_clock_leaves_empty_raise_the_floor_when_they_repeat() {
+    let mut drain = full();
+    clock_round(&mut drain, 0, FLOOR + 1, false);
+    assert_eq!(drain.floor(), FLOOR, "one alone could be a stall");
+    clock_round(&mut drain, 100, FLOOR + 1, false);
+    assert_eq!((drain.floor(), drain.rises()), (FLOOR + 1, 1));
+}
+
+#[test]
+fn slots_the_clock_leaves_empty_keep_the_floor_when_they_catch_up() {
+    let mut drain = full();
+    for i in 0..5 {
+        clock_round(&mut drain, 100 * i, FLOOR + 2, true);
+    }
+    assert_eq!((drain.floor(), drain.rises()), (FLOOR, 0));
+}
+
+#[test]
+fn slots_the_game_leaves_empty_itself_are_not_judged() {
+    // After a round of the clock's has had its own.
+    let mut drain = full();
+    clock_round(&mut drain, 0, FLOOR + 1, false);
+    empty_slots(&mut drain, 20, FLOOR + 1, false, 3);
+    assert_eq!(drain.rises(), 0);
+    // Two at once for a round of two.
+    let mut drain = full();
+    frame(&mut drain, 0, FLOOR + 2);
+    assert_eq!(drain.by_clock(), 2);
+    drain.gap(slot(10), slot(13), 2);
+    one(&mut drain, 10, FLOOR + 2);
+    one(&mut drain, 13, FLOOR + 2);
+    empty_slots(&mut drain, 20, FLOOR + 2, false, 3);
+    assert_eq!(drain.rises(), 0);
+    // After a refill, which leaves none, whatever was still to come.
+    let mut drain = spare();
+    frame(&mut drain, 0, FLOOR + SPARE + 2);
+    assert_eq!(drain.by_clock(), 2);
+    frame(&mut drain, 5, FLOOR);
+    assert_eq!(drain.by_clock(), -1);
+    empty_slots(&mut drain, 20, FLOOR, false, 3);
+    assert_eq!(drain.rises(), 0);
+    // After as many frames as a round starts from, when a frame placed
+    // behind its content took the clock's up.
+    let mut drain = full();
+    frame(&mut drain, 0, FLOOR + 2);
+    assert_eq!(drain.by_clock(), 2);
+    frame(&mut drain, 5, FLOOR);
+    empty_slots(&mut drain, 20, FLOOR, false, 3);
+    assert_eq!(drain.rises(), 0);
 }
