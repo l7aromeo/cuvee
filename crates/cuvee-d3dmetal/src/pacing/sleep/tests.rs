@@ -170,7 +170,7 @@ fn streamline_named(
                     // marker naming this one comes a little after.
                     pending = Some((done.0, game));
                     tell(&mut p, &mut markers, game);
-                    p.batch(done.0 + 1, Some(generated));
+                    p.batch(done.0 + 1, generated, game);
                     for _ in 1..generated {
                         p.encoded();
                     }
@@ -230,7 +230,7 @@ fn streamline_named(
             run.held.0 += 1;
             run.held.1 += presenter - asked;
         }
-        p.held(presenter - asked);
+        p.held(asked, presenter);
         deliver(&mut p, &mut waiting, presenter);
         let (fate, decision) = p.present(presenter);
         if asked >= counted {
@@ -388,34 +388,40 @@ fn a_refresh_known_to_a_twentieth_of_a_percent_costs_at_most_one_step() {
     }
 }
 
-/// The most lead over the display a game held in `Sleep` keeps for good,
-/// at 144 Hz: the refresh of push that is steady, and where in a refresh
-/// its frames begin. A game not brought back keeps a batch: 4 refreshes.
-const LEFT: f64 = 2.0 / 144.0;
+/// The most a game brought back in `Sleep` stays later than one that
+/// always slept, at 144 Hz: less than a refresh, as only where in a refresh
+/// its frames begin is left to chance. A game not brought back keeps a
+/// batch: 4 refreshes at 4x.
+const LEFT: f64 = 0.75 / 144.0;
 
 #[test]
 fn a_game_a_batch_ahead_when_it_first_sleeps_is_brought_back() {
     // Held at its presents for its first second, the game is a batch
     // ahead and every present waits; from then on Sleep takes it back. The
-    // frames made while ahead ask for more delay than the game needs, and
-    // count for WINDOW frames, 1.8 s at 144 Hz: the count begins 3 s after
-    // it first slept.
-    let late = streamline(144.0, 1.0 / 144.0, 3, |t| t >= 1.0, 8.0, game_at(60.0, 1));
-    let always = streamline(144.0, 1.0 / 144.0, 3, |_| true, 8.0, game_at(60.0, 1));
-    assert_eq!(
-        (late.dropped, late.repeats, late.skips),
-        (0, 0, 0),
-        "{late:?}"
-    );
-    assert!(late.delay_worst < most_delay(60.0, 144.0, 3), "{late:?}");
-    assert!(
-        late.held.1 / (late.held.0 as f64) < 1.0 / 144.0,
-        "a present that waits waits less than a refresh: {late:?}"
-    );
-    assert!(
-        late.delay_p50 < always.delay_p50 + LEFT,
-        "{late:?} {always:?}"
-    );
+    // count begins a second after it first slept: the frames made while it
+    // was ahead came late because presents before them were held, which
+    // leaves no delay behind for the WINDOW frames after them (1.8 s).
+    for (generated, rate) in [(1, 100.0), (2, 70.0), (3, 60.0)] {
+        let run = |sleeps: &dyn Fn(f64) -> bool| {
+            streamline(144.0, 1.0 / 144.0, generated, sleeps, 4.0, game_at(rate, 1))
+        };
+        let (late, always) = (run(&|t| t >= 1.0), run(&|_| true));
+        let what = format!("{}x: {late:?} {always:?}", generated + 1);
+        assert_eq!(
+            (late.dropped, late.repeats, late.skips),
+            (0, 0, 0),
+            "{what}"
+        );
+        assert!(
+            late.delay_worst < most_delay(rate, 144.0, generated),
+            "{what}"
+        );
+        assert!(
+            late.held.1 / (late.held.0 as f64) < 1.0 / 144.0,
+            "a present that waits waits less than a refresh: {what}"
+        );
+        assert!(late.delay_p50 < always.delay_p50 + LEFT, "{what}");
+    }
 }
 
 #[test]

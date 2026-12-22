@@ -354,7 +354,7 @@ impl State {
         };
         ASK.store(ask_code(Ask::Nothing), Ordering::Relaxed);
         if let Some(left) = left.and_then(|left| self.layer(left)) {
-            left.pacer.batch(0, None);
+            left.pacer.ended();
             log::count(
                 &MOVED,
                 format_args!(
@@ -370,7 +370,7 @@ impl State {
     fn drain(&mut self) {
         if BATCHES.refused() > 0 {
             for layer in &mut self.layers {
-                layer.pacer.batch(0, None);
+                layer.pacer.ended();
             }
         }
         let told = reflex::take();
@@ -398,7 +398,11 @@ impl State {
                 continue;
             };
             match batch {
-                Batch::Begins { start, generated } => layer.pacer.batch(start, Some(generated)),
+                Batch::Begins {
+                    start,
+                    generated,
+                    ready,
+                } => layer.pacer.batch(start, generated, ready),
                 Batch::Encoded => layer.pacer.encoded(),
                 Batch::Drained => {
                     let _ = layer.pacer.asked(Ask::Drain);
@@ -407,7 +411,7 @@ impl State {
                     let _ = layer.pacer.asked(Ask::Refill);
                 }
                 Batch::CalledOff => layer.pacer.called_off(),
-                Batch::Ended => layer.pacer.batch(0, None),
+                Batch::Ended => layer.pacer.ended(),
             }
         }
     }
@@ -433,10 +437,15 @@ pub(crate) fn batch(seen: Seen, generated: u32) {
     if !ON.load(Ordering::Relaxed) {
         return;
     }
+    let ready = clock::now();
     let start = numbers().lock().next(seen).unwrap_or(0);
     let frame = reflex::frame_of(start).unwrap_or(0);
-    events::batch(clock::now(), frame, generated, start, seen);
-    BATCHES.push(Batch::Begins { start, generated });
+    events::batch(ready, frame, generated, start, seen);
+    BATCHES.push(Batch::Begins {
+        start,
+        generated,
+        ready,
+    });
     handover::begun();
 }
 
@@ -593,7 +602,7 @@ fn keep_extra_of(paced: impl Fn(&Layer) -> bool) -> bool {
         }
     };
     let shape = copy::shape_of(&object);
-    let Some(drawable) = slot_drawable(l, &object, used, shape, 0.0) else {
+    let Some(drawable) = slot_drawable(l, &object, used, shape) else {
         l.ring.give_back(used);
         log::say(format_args!(
             "pacing: ring slot {} has no texture for a refill's extra frame; the next batch is asked",
@@ -881,7 +890,8 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
         if free <= now
             && let Some(used) = l.ring.take()
         {
-            if let Some(drawable) = slot_drawable(l, layer, used, shape, now - asked) {
+            l.pacer.held(asked, now);
+            if let Some(drawable) = slot_drawable(l, layer, used, shape) {
                 events::held(now, now - asked);
                 return Some(drawable);
             }
@@ -905,6 +915,7 @@ fn take(layer: &CAMetalLayer) -> Option<Retained<Drawable>> {
                     (now - asked) * 1e3
                 ),
             );
+            l.pacer.held(asked, now);
             own_drawable(l, now, now - asked);
             return None;
         }
@@ -1028,7 +1039,6 @@ fn slot_drawable(
     layer: &CAMetalLayer,
     used: Use,
     shape: cuvee_d3dmetal::pacing::ring::Shape,
-    held: f64,
 ) -> Option<Retained<Drawable>> {
     let slot = l.slots.get(used.slot)?;
     Some(Drawable::new(Frame::new(
@@ -1038,7 +1048,6 @@ fn slot_drawable(
         l.queue.clone(),
         used,
         shape,
-        held,
     )))
 }
 
@@ -1077,7 +1086,6 @@ fn presented(
         return None;
     }
     l.pacer.set_interval(interval);
-    l.pacer.held(frame.held);
     // What the frame generation handed over for this present: only
     // D3DMetal's own presents on the layer it generates for have one.
     let (shows, passed) = if drawn && by == By::D3DMetal {

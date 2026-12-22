@@ -5,11 +5,15 @@ use crate::pacing::handed::Handed;
 use crate::pacing::sim::Random;
 
 /// Reports real frame `frame`'s batch as the generator does: its first
-/// encode, then one for each later generated frame.
+/// encode, then one for each later generated frame; None ends
+/// frame generation.
 fn report(m: &mut Meter, frame: u64, generated: Option<u32>) {
     // Start number `frame` presented frame `frame`: the batch names it.
     m.start(frame, frame);
-    m.batch(frame, generated);
+    match generated {
+        Some(generated) => m.batch(frame, generated, READY),
+        None => m.ended(),
+    }
     for _ in 1..generated.unwrap_or(0) {
         m.encoded();
     }
@@ -18,6 +22,8 @@ fn report(m: &mut Meter, frame: u64, generated: Option<u32>) {
 /// A fixed 144 Hz display, the commonest fixed refresh among gaming
 /// monitors.
 const REFRESH: f64 = 1.0 / 144.0;
+/// When a batch was reported, where no present is held: any time will do.
+const READY: f64 = 0.0;
 /// Game frame time variation, one standard deviation.
 const JITTER: f64 = 0.08;
 /// From `SIMULATION_START` to the batch's presents: the frame's CPU and GPU
@@ -423,7 +429,7 @@ fn a_batch_named_after_its_first_present_is_paced_from_its_first() {
         m.content(3, 1.04);
     }
     report(&mut early, 3, Some(1));
-    late.batch(3, Some(1));
+    late.batch(3, 1, READY);
     let (e1, l1) = (early.present(1.044), late.present(1.044));
     assert_eq!(l1.frame, 0, "not named yet");
     late.start(3, 3);
@@ -449,7 +455,7 @@ fn the_estimate_adds_the_gap_between_named_frames() {
     report(&mut m, 4, Some(1));
     m.present(1.074);
     m.present(1.075);
-    m.batch(5, Some(1));
+    m.batch(5, 1, READY);
     let mut named = m.clone();
     named.content(5, 1.09);
     named.start(5, 5);
@@ -724,7 +730,7 @@ fn short_batches_do_not_overrule_the_generators_count() {
         m.content(frame, t);
         let short = frame >= 7;
         m.start(frame, frame);
-        m.batch(frame, Some(3));
+        m.batch(frame, 3, READY);
         for _ in 0..if short { 1 } else { 2 } {
             m.encoded();
         }
@@ -1033,7 +1039,7 @@ fn a_batch_named_by_a_start_that_comes_after_its_report_is_paced() {
     m.present(1.024);
     m.present(1.025);
     m.content(30, 1.04);
-    m.batch(3, Some(1));
+    m.batch(3, 1, READY);
     m.start(3, 30);
     let d = m.present(1.044);
     assert_eq!(d.frame, 30);
@@ -1059,7 +1065,7 @@ fn batches_named_a_frame_behind_are_shown_at_their_own_times() {
             let mut now = 1.0 + n as f64 / BASE;
             m.content(n, now);
             m.start(n, n);
-            m.batch(n - behind, Some(GENERATED));
+            m.batch(n - behind, GENERATED, READY);
             now += WORK;
             for k in 0..=GENERATED {
                 if (1..GENERATED).contains(&k) {
@@ -1088,7 +1094,7 @@ fn a_batch_whose_start_never_came_is_paced_by_its_estimate() {
     m.present(1.024);
     m.present(1.025);
     m.content(3, 1.04);
-    m.batch(3, Some(1));
+    m.batch(3, 1, READY);
     let d = m.present(1.044);
     assert_eq!(d.frame, 0, "{d:?}");
     assert!(at(d).is_some(), "paced by its estimate: {d:?}");
@@ -1105,7 +1111,7 @@ fn only_the_last_starts_name_batches() {
     for number in 4..4 + MOST_STARTS as u64 {
         m.start(number, number);
     }
-    m.batch(3, Some(1));
+    m.batch(3, 1, READY);
     assert_eq!(m.present(1.044).frame, 0, "start 3 aged out");
     let mut m = begun(Some(1));
     m.present(1.024);
@@ -1114,7 +1120,7 @@ fn only_the_last_starts_name_batches() {
     for number in 3..3 + MOST_STARTS as u64 {
         m.start(number, number);
     }
-    m.batch(3, Some(1));
+    m.batch(3, 1, READY);
     assert_eq!(m.present(1.044).frame, 3, "start 3 is the oldest kept");
 }
 
@@ -1160,13 +1166,75 @@ fn a_hold_for_a_slot_is_left_out_of_the_delay() {
     // Held 10 ms for a slot, it would have come at 1.016 and made 1.03: the
     // delay is 25 ms, though the frame still takes 1.04.
     let mut m = on_100_hz(3, 1.02);
-    m.held(0.01);
+    m.held(1.016, 1.026);
     assert_eq!(slot_of(m.present(1.026)), Some(1.04));
     assert!((m.delay() - 0.025).abs() < 1e-9, "{}", m.delay());
-    // A hold counts for its own present only: place 2 (1.01) unheld at
-    // 1.026 needs 30 ms, and L is the larger.
+    // The frames behind it waited with it: place 2 (1.01) at 1.026 would
+    // have come at 1.016 too, and place 3 (1.015), itself held from 1.028
+    // to 1.032, 14 ms sooner than it did, at 1.018. Both needs are less.
     assert_eq!(slot_of(m.present(1.026)), Some(1.05));
-    assert!((m.delay() - 0.03).abs() < 1e-9, "{}", m.delay());
+    m.held(1.028, 1.032);
+    assert_eq!(slot_of(m.present(1.032)), Some(1.06));
+    assert!((m.delay() - 0.025).abs() < 1e-9, "{}", m.delay());
+}
+
+/// A meter on 100 Hz with batch 1 presented and the delay each frame needs
+/// read back: batch 2's (3 generated), its real frame started at 1.02,
+/// `ready` when it was reported.
+fn need_of_place_1(ready: f64, holds: &[(f64, f64)]) -> f64 {
+    let mut m = Meter::default();
+    m.display(0.01);
+    m.set_ring(RING_WIDE);
+    m.shown(0.5, false);
+    m.content(1, 1.0);
+    report(&mut m, 1, Some(0));
+    m.present(1.0);
+    m.content(2, 1.02);
+    m.start(2, 2);
+    m.batch(2, 3, ready);
+    for &(from, until) in holds {
+        m.held(from, until);
+    }
+    m.present(1.046);
+    m.delay()
+}
+
+#[test]
+fn a_hold_counts_from_when_its_batch_was_reported() {
+    // Place 1 (1.005) presented at 1.046 makes 1.06 at the earliest: 55 ms.
+    let need = need_of_place_1(1.03, &[]);
+    assert!((need - 0.055).abs() < 1e-9, "{need}");
+    // A present held from 1.02 to 1.04 held a batch reported at 1.03 only
+    // from then on: 10 ms.
+    let need = need_of_place_1(1.03, &[(1.02, 1.04)]);
+    assert!((need - 0.045).abs() < 1e-9, "{need}");
+    // One over before it was reported held it not at all.
+    let need = need_of_place_1(1.03, &[(1.0, 1.02)]);
+    assert!((need - 0.055).abs() < 1e-9, "{need}");
+}
+
+#[test]
+fn a_batch_reported_while_the_one_before_is_held_leaves_that_hold_out() {
+    let mut m = on_100_hz(3, 1.02);
+    // Batch 2's first present, held from 1.02 to 1.05 while batch 3 was
+    // reported at 1.03: 20 ms of the hold are batch 3's too.
+    m.content(3, 1.04);
+    m.start(3, 3);
+    m.batch(3, 3, 1.03);
+    for _ in 1..3 {
+        m.encoded();
+    }
+    m.held(1.02, 1.05);
+    for _ in 0..4 {
+        m.present(1.05);
+    }
+    // The needs of batch 2, presented at 1.05 and held 30 ms, are the
+    // largest at place 1: 1.03 less 1.005.
+    assert!((m.delay() - 0.025).abs() < 1e-9, "{}", m.delay());
+    // Batch 3's place 1 (1.025) presented at 1.066 would have come at 1.046
+    // and made 1.06: 35 ms, not the 55 it took.
+    m.present(1.066);
+    assert!((m.delay() - 0.035).abs() < 1e-9, "{}", m.delay());
 }
 
 /// On 100 Hz, batch 1 named and presented, then batch 2 (3 generated)
@@ -1180,7 +1248,7 @@ fn unnamed_on_100_hz() -> Meter {
     report(&mut m, 1, Some(0));
     m.present(1.0);
     m.content(2, 1.02);
-    m.batch(2, Some(3));
+    m.batch(2, 3, READY);
     for _ in 1..3 {
         m.encoded();
     }
@@ -1820,7 +1888,7 @@ fn a_real_frame_told_before_every_encode_is_counted_loses_the_rest() {
         m.content(3, 1.02 + 4.0 * REFRESH);
         m.start(3, 3);
         // Its first encode begins the batch; no other is counted.
-        m.batch(3, Some(3));
+        m.batch(3, 3, READY);
         if refill {
             assert!(m.ask(Ask::Refill));
         }
@@ -1848,7 +1916,7 @@ fn a_batch_whose_encodes_were_not_all_counted_takes_the_place_it_is_told() {
     }
     m.content(3, 1.02 + 4.0 * REFRESH);
     m.start(3, 3);
-    m.batch(3, Some(3));
+    m.batch(3, 3, READY);
     m.encoded();
     let presents = told(&mut m, &[GENERATED[0], GENERATED[1], GENERATED[2], REAL]);
     assert_eq!(

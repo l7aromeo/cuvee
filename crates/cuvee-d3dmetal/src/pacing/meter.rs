@@ -115,6 +115,23 @@ pub struct Decision {
     pub frame: u64,
 }
 
+/// A batch as it was reported at its first encode.
+#[derive(Clone, Copy, Debug)]
+struct Reported {
+    /// The `PRESENT_START` that names its real frame, 0 for none.
+    start: u64,
+    generated: u32,
+    /// Its generated frames encoded so far.
+    encoded: u32,
+    /// What the drain asked of it.
+    ask: Ask,
+    /// When it was reported: from then on its frames come as fast as the
+    /// presents before them let them.
+    ready: f64,
+    /// How long presents were held for a ring slot since then, in seconds.
+    held: f64,
+}
+
 /// A frame waiting in the ring.
 #[derive(Clone, Copy, Debug)]
 struct Waiting {
@@ -183,9 +200,8 @@ pub struct Meter {
     /// Whether this batch passes through (no count, or no usable times).
     broken: bool,
     /// Batches reported while this one waits for its real frame, oldest
-    /// first: naming start, generated frames, generated frames encoded,
-    /// what the drain asked of it.
-    queued: VecDeque<(u64, u32, u32, Ask)>,
+    /// first.
+    queued: VecDeque<Reported>,
     /// What the drain asked of this batch: drained, its last generated
     /// frame is dropped; refilled, it has one generated frame more.
     ask: Ask,
@@ -196,7 +212,8 @@ pub struct Meter {
     most_in_ring: usize,
     /// The frames waiting in the ring, in slot order.
     copies: VecDeque<Waiting>,
-    /// How long the next present was held for a ring slot.
+    /// This batch's [`Reported::ready`] and [`Reported::held`].
+    ready: f64,
     held: f64,
     /// How far past its delay's refresh the last scheduled frame went, as
     /// the refreshes before it were taken.
@@ -239,6 +256,7 @@ impl Default for Meter {
             restarts: 0,
             most_in_ring: 0,
             copies: VecDeque::new(),
+            ready: 0.0,
             held: 0.0,
             pushed: 0.0,
             times: BTreeMap::new(),
@@ -389,31 +407,45 @@ impl Meter {
     }
 
     /// The batch named by `PRESENT_START` number `start` (0: none) was
-    /// reported at its first encode, with `generated` frames before its
-    /// real frame, as the generator makes them; None (generation not known,
-    /// or ended) passes the batch through. A batch with a count waits
-    /// behind the batches reported before it and begins once the real
-    /// frame of the one before is presented, at once when it is; None
-    /// begins at once and drops the batches waiting. Its frame is
-    /// looked up from its start as it begins, or as the start comes, which
-    /// can be after the report.
-    pub fn batch(&mut self, start: u64, generated: Option<u32>) {
-        let Some(count) = generated else {
-            self.queued.clear();
-            self.begin(start, None, 0, Ask::Nothing);
-            return;
-        };
-        let encoded = count.min(1);
+    /// reported at its first encode, at `ready`, with `generated` frames
+    /// before its real frame, as the generator makes them. It waits behind
+    /// the batches reported before it and begins once the real frame of the
+    /// one before is presented, at once when it is. Its frame is looked up
+    /// from its start as it begins, or as the start comes, which can be
+    /// after the report.
+    pub fn batch(&mut self, start: u64, generated: u32, ready: f64) {
         if self.queued.len() == MOST_QUEUED
-            && let Some((oldest, count, encoded, ask)) = self.queued.pop_front()
+            && let Some(oldest) = self.queued.pop_front()
         {
-            self.begin(oldest, Some(count), encoded, ask);
+            self.begin(oldest, true);
         }
         // Behind the batches already waiting: one reported after the
         // current batch's real frame, with an older one still waiting, is
         // not next.
-        self.queued.push_back((start, count, encoded, Ask::Nothing));
+        self.queued.push_back(Reported {
+            start,
+            generated,
+            encoded: generated.min(1),
+            ask: Ask::Nothing,
+            ready,
+            held: 0.0,
+        });
         self.advance();
+    }
+
+    /// Frame generation ended, or the batches are not known: the batches
+    /// waiting are dropped, and presents pass through until the next one.
+    pub fn ended(&mut self) {
+        self.queued.clear();
+        let none = Reported {
+            start: 0,
+            generated: 0,
+            encoded: 0,
+            ask: Ask::Nothing,
+            ready: 0.0,
+            held: 0.0,
+        };
+        self.begin(none, false);
     }
 
     /// The latest batch reported is drained, refilled, or neither after
@@ -424,7 +456,7 @@ impl Meter {
     /// generated frame; called off, it counts it no longer.
     pub fn ask(&mut self, ask: Ask) -> bool {
         let (count, encoded, now, seen) = match self.queued.back_mut() {
-            Some((_, count, encoded, now)) => (count, encoded, now, 0),
+            Some(batch) => (&mut batch.generated, &mut batch.encoded, &mut batch.ask, 0),
             None => (
                 &mut self.generated,
                 &mut self.encoded,
@@ -483,7 +515,7 @@ impl Meter {
     /// The latest batch reported had another generated frame encoded.
     pub fn encoded(&mut self) {
         match self.queued.back_mut() {
-            Some((_, count, encoded, _)) => *encoded = (*encoded + 1).min(*count),
+            Some(batch) => batch.encoded = (batch.encoded + 1).min(batch.generated),
             None => self.encoded = (self.encoded + 1).min(self.generated),
         }
     }
@@ -510,9 +542,9 @@ impl Meter {
             Handed::Generated(index) => {
                 if index >= 1
                     && index <= self.seen
-                    && let Some((start, count, encoded, ask)) = self.queued.pop_front()
+                    && let Some(next) = self.queued.pop_front()
                 {
-                    self.begin(start, Some(count), encoded, ask);
+                    self.begin(next, true);
                 }
                 // D3DMetal's own frames: a refill's extra frame is Cuvee's.
                 let own = self.generated - u32::from(self.ask == Ask::Refill);
@@ -548,34 +580,36 @@ impl Meter {
     /// presented.
     fn advance(&mut self) {
         if !self.waits()
-            && let Some((start, count, encoded, ask)) = self.queued.pop_front()
+            && let Some(next) = self.queued.pop_front()
         {
-            self.begin(start, Some(count), encoded, ask);
+            self.begin(next, true);
         }
         self.name();
     }
 
-    fn begin(&mut self, start: u64, generated: Option<u32>, encoded: u32, ask: Ask) {
+    /// Begins `batch`; one not `counted` has no count, and passes through.
+    fn begin(&mut self, batch: Reported, counted: bool) {
         // The counts the generator gave, without a refill's extra frame.
         let was = self.generated - u32::from(self.ask == Ask::Refill);
-        let given = generated.map(|count| count - u32::from(ask == Ask::Refill));
-        self.start = start;
-        self.ask = ask;
+        let given = batch.generated - u32::from(batch.ask == Ask::Refill);
+        self.start = batch.start;
+        self.ask = batch.ask;
+        self.ready = batch.ready;
+        self.held = batch.held;
         self.frame = None;
-        self.counted = generated.is_some();
-        self.encoded = encoded;
+        self.counted = counted;
+        self.encoded = batch.encoded;
         self.previous_named = self.current.is_some();
         self.previous = self.current.or(self.estimate);
         self.current = None;
         self.estimate = self.previous.zip(self.gap).map(|(p, gap)| p + gap);
         // Paced from its first present when its time can be estimated;
         // otherwise once named ([`Self::name`]).
-        self.broken = !(generated.is_some() && self.estimate.is_some());
-        let count = generated.unwrap_or(0);
+        self.broken = !(counted && self.estimate.is_some());
         // A new count is a new pace: the old L (4x at 36: 38 ms) can exceed
         // the new limit (2x: 27.8 ms) and would start L again on every real
         // frame until WINDOW frames had aged it out.
-        if given.unwrap_or(0) != was {
+        if given != was {
             self.needs.clear();
             self.delay = 0.0;
         }
@@ -583,8 +617,8 @@ impl Meter {
         // batch's real frame goes after them: under the smaller count's
         // limit it would start L again (4x at 36 to 2x at 72: 20 ms of a
         // 27.8 ms limit already taken).
-        self.lead_count = self.generated.max(count);
-        self.generated = count;
+        self.lead_count = self.generated.max(batch.generated);
+        self.generated = batch.generated;
         self.seen = 0;
         self.name();
     }
@@ -667,16 +701,20 @@ impl Meter {
         self.pushed
     }
 
-    /// The next present was held `seconds` for a ring slot: it could have
-    /// come that much sooner.
-    pub fn held(&mut self, seconds: f64) {
-        self.held = seconds.max(0.0);
+    /// A present was held for a ring slot from `from` until `until`: it,
+    /// and every frame behind it of the batches reported by then, could
+    /// have come that much sooner.
+    pub fn held(&mut self, from: f64, until: f64) {
+        let since = |ready: f64| (until - from.max(ready)).max(0.0);
+        self.held += since(self.ready);
+        for batch in &mut self.queued {
+            batch.held += since(batch.ready);
+        }
     }
 
     /// A present call at `now`: pass it through, or present it at a
     /// refresh of its own, after every frame scheduled before it.
     pub fn present(&mut self, now: f64) -> Decision {
-        let held = std::mem::take(&mut self.held);
         self.advance();
         self.seen += 1;
         let index = self.seen;
@@ -704,12 +742,12 @@ impl Meter {
         };
         // The earliest refresh whose copy-out has not begun.
         let earliest = self.slot(anchor, now + self.ahead);
-        // The need is from the present as it would have come unheld: a hold
-        // for a slot is the wait L itself makes (frames waiting in the ring
-        // for their delay), and counted in L it kept L, and the game a
-        // batch ahead, for good.
+        // The need is from the present as it would have come with none held
+        // since the batch was reported: a hold for a slot is the wait L
+        // itself makes (frames waiting in the ring for their delay), and
+        // counted in L it kept L, and the game a batch ahead, for good.
         let pace = self.pace();
-        let need = self.slot(anchor, now - held + self.ahead) - content;
+        let need = self.slot(anchor, now - self.held + self.ahead) - content;
         // An estimated time is no measure of the delay a frame needs. A
         // refilled batch's frames come a fifth of the gap apart, not a
         // quarter: its first is earlier in content than a batch's own and

@@ -217,19 +217,21 @@ impl Pacer {
         self.meter.start(number, frame);
     }
 
-    /// The batch named by `PRESENT_START` number `start` begins, with
-    /// `generated` frames before its real frame, as the generator makes
-    /// them (None: not known).
-    pub fn batch(&mut self, start: u64, generated: Option<u32>) {
-        if generated.is_none() {
-            // Frame generation stopped (Streamline stops evaluating while
-            // the window is not active): start over from Core Animation's
-            // own refresh.
-            self.drain.reset();
-        } else {
-            self.drain.batch();
-        }
-        self.meter.batch(start, generated);
+    /// The batch named by `PRESENT_START` number `start` was reported at
+    /// `ready`, its first encode, with `generated` frames before its real
+    /// frame, as the generator makes them.
+    pub fn batch(&mut self, start: u64, generated: u32, ready: f64) {
+        self.drain.batch();
+        self.meter.batch(start, generated, ready);
+    }
+
+    /// Frame generation stopped (Streamline stops evaluating while the
+    /// window is not active), or its batches were lost: nothing is paced
+    /// until the next batch, and the drain starts over from Core
+    /// Animation's own refresh.
+    pub fn ended(&mut self) {
+        self.drain.reset();
+        self.meter.ended();
     }
 
     /// What to set the generator's ask for its next batch to
@@ -550,10 +552,10 @@ impl Pacer {
         self.sleep.wake(now, span, self.meter.refresh())
     }
 
-    /// The next present was held `seconds` for a ring slot, 0 when it was
-    /// not: the meter's delay leaves the hold out.
-    pub fn held(&mut self, seconds: f64) {
-        self.meter.held(seconds);
+    /// A present was held for a ring slot from `from` until `until`: the
+    /// meter's delay leaves the hold out ([`Meter::held`]).
+    pub fn held(&mut self, from: f64, until: f64) {
+        self.meter.held(from, until);
     }
 
     /// Whether the game holds itself through Reflex's `Sleep`: one that

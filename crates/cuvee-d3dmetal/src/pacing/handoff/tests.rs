@@ -8,8 +8,13 @@ use std::time::{Duration, Instant};
 /// rather than spin for ever on a broken queue.
 const STALL: Duration = Duration::from_secs(2);
 
+/// Batch `start`, ready at a time of its own.
 fn begins(start: u64, generated: u32) -> Batch {
-    Batch::Begins { start, generated }
+    Batch::Begins {
+        start,
+        generated,
+        ready: 497_595.883_870_5 + start as f64,
+    }
 }
 
 #[test]
@@ -109,9 +114,15 @@ fn threads_pushing_at_once_lose_nothing_and_keep_their_own_order() {
     while seen < THREADS * EACH {
         assert!(since.elapsed() < STALL, "stalled after {seen}");
         match h.take() {
-            Some(Batch::Begins { start, generated }) => {
+            Some(
+                batch @ Batch::Begins {
+                    start, generated, ..
+                },
+            ) => {
                 let t = u64::from(generated);
                 assert_eq!(start, t * EACH + next[t as usize]);
+                // Its own time, not one of a batch pushed since.
+                assert_eq!(batch, begins(start, generated));
                 next[t as usize] += 1;
                 seen += 1;
                 since = Instant::now();

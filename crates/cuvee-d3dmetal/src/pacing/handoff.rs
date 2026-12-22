@@ -1,14 +1,15 @@
 //! The batches frame generation starts, handed to the presenter's thread.
 //!
 //! A batch's first interpolator encode, on D3DMetal's thread, knows the
-//! batch: the `PRESENT_START` that names its real frame and how many frames
-//! are generated before it, from NGX's evaluate call. The end of frame generation comes from the game's
-//! thread. The presenter, on D3DMetal's present thread, paces the presents
-//! that follow. No thread may wait for another, so the hand-off is a
-//! bounded queue of atomics
-//! (Vyukov's): a push or a take is a few atomic operations and never
-//! blocks. A push that finds the queue full is refused and counted, and
-//! the presenter treats the batches it missed as unknown.
+//! batch: the `PRESENT_START` that names its real frame, how many frames
+//! are generated before it, from NGX's evaluate call, and the time. The end
+//! of frame generation comes from the game's thread. The presenter, on
+//! D3DMetal's present thread, paces the presents that follow, and can take
+//! a batch much later than it was handed over: it may be holding a present.
+//! No thread may wait for another, so the hand-off is a bounded queue of
+//! atomics (Vyukov's): a push or a take is a few atomic operations and
+//! never blocks. A push that finds the queue full is refused and counted,
+//! and the presenter treats the batches it missed as unknown.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -43,11 +44,16 @@ const COUNT_MASK: u64 = 0xff;
 const COUNT_BITS: u32 = 8;
 
 /// What the presenter is told.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Batch {
-    /// The batch named by `PRESENT_START` number `start` (0 for none)
-    /// begins, with `generated` frames before its real frame.
-    Begins { start: u64, generated: u32 },
+    /// The batch named by `PRESENT_START` number `start` (0 for none) had
+    /// its first encode at `ready`, with `generated` frames before its real
+    /// frame.
+    Begins {
+        start: u64,
+        generated: u32,
+        ready: f64,
+    },
     /// The latest batch had another generated frame encoded: one more
     /// present before its real frame.
     Encoded,
@@ -65,12 +71,14 @@ pub enum Batch {
 }
 
 impl Batch {
-    /// The batch in one word: the start above [`COUNT_BITS`], the count
-    /// below. None for a count of [`REFILLED`] or more, or a start number
-    /// too large to fit.
+    /// The batch in one word, but for its time: the start above
+    /// [`COUNT_BITS`], the count below. None for a count of [`REFILLED`] or
+    /// more, or a start number too large to fit.
     fn pack(self) -> Option<u64> {
         match self {
-            Self::Begins { start, generated } => {
+            Self::Begins {
+                start, generated, ..
+            } => {
                 let generated = u64::from(generated);
                 (generated < REFILLED && start < 1 << (u64::BITS - COUNT_BITS))
                     .then_some((start << COUNT_BITS) + generated)
@@ -83,7 +91,15 @@ impl Batch {
         }
     }
 
-    fn unpack(word: u64) -> Self {
+    /// When it was ready, 0 for a batch that has no such time.
+    fn ready(self) -> f64 {
+        match self {
+            Self::Begins { ready, .. } => ready,
+            _ => 0.0,
+        }
+    }
+
+    fn unpack(word: u64, ready: f64) -> Self {
         match word & COUNT_MASK {
             ENDED => Self::Ended,
             ENCODED => Self::Encoded,
@@ -93,16 +109,19 @@ impl Batch {
             generated => Self::Begins {
                 start: word >> COUNT_BITS,
                 generated: generated as u32,
+                ready,
             },
         }
     }
 }
 
-/// One place in the queue: its turn and its batch.
+/// One place in the queue: its turn and its batch, packed, with its time as
+/// `f64` bits. The turn hands both over.
 #[derive(Debug)]
 struct Slot {
     turn: AtomicU64,
     word: AtomicU64,
+    ready: AtomicU64,
 }
 
 /// The queue: any thread may push; one thread takes.
@@ -126,6 +145,7 @@ impl Handoff {
             Slot {
                 turn: AtomicU64::new(0),
                 word: AtomicU64::new(0),
+                ready: AtomicU64::new(0),
             }
         }; SLOTS];
         let mut index = 0;
@@ -162,6 +182,7 @@ impl Handoff {
                     ) {
                         Ok(_) => {
                             slot.word.store(word, Ordering::Relaxed);
+                            slot.ready.store(batch.ready().to_bits(), Ordering::Relaxed);
                             slot.turn.store(position + 1, Ordering::Release);
                             return true;
                         }
@@ -192,9 +213,10 @@ impl Handoff {
             return None;
         }
         let word = slot.word.load(Ordering::Relaxed);
+        let ready = f64::from_bits(slot.ready.load(Ordering::Relaxed));
         self.taken.store(position + 1, Ordering::Relaxed);
         slot.turn.store(position + SLOTS as u64, Ordering::Release);
-        Some(Batch::unpack(word))
+        Some(Batch::unpack(word, ready))
     }
 
     /// Batches refused since the last call: the presenter's knowledge of

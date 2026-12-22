@@ -47,8 +47,6 @@ pub(super) struct Frame {
     /// real frame, as `f64` bits ([`NO_CONTENT`]: not real, or unknown):
     /// its delay to the display is measured from there.
     pub(super) content: AtomicU64,
-    /// How long the game was held for this slot, in seconds.
-    pub(super) held: f64,
     /// Whether its copy-out or discard is committed, so dropping it does
     /// nothing more. D3DMetal's thread, the presenter and Core Animation's
     /// all touch a frame, so these are atomic.
@@ -66,7 +64,6 @@ impl Frame {
         queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
         used: Use,
         shape: Shape,
-        held: f64,
     ) -> Self {
         let (texture, event) = (slot.texture.clone(), slot.event.clone());
         Self {
@@ -81,7 +78,6 @@ impl Frame {
             presented: AtomicBool::new(false),
             order: AtomicU64::new(0),
             content: AtomicU64::new(NO_CONTENT),
-            held,
             done: AtomicBool::new(false),
         }
     }

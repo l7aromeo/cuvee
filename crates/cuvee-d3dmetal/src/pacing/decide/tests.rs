@@ -4,17 +4,23 @@ use crate::pacing::meter::Lost;
 use crate::pacing::sim::Random;
 
 /// Reports real frame `frame`'s batch as the generator does: its first
-/// encode, then one for each later generated frame.
+/// encode, then one for each later generated frame; None ends
+/// frame generation.
 fn report(p: &mut Pacer, frame: u64, generated: Option<u32>) {
     // Start number `frame` presented frame `frame`: the batch names it.
     p.start(frame, frame);
-    p.batch(frame, generated);
+    match generated {
+        Some(generated) => p.batch(frame, generated, READY),
+        None => p.ended(),
+    }
     for _ in 1..generated.unwrap_or(0) {
         p.encoded();
     }
 }
 
 const REFRESH: f64 = 0.01;
+/// When a batch was reported, where no present is held: any time will do.
+const READY: f64 = 0.0;
 /// Copy-outs' lead in the queue's tests: half a refresh, as until measured.
 const AHEAD: f64 = REFRESH / 2.0;
 
@@ -996,7 +1002,7 @@ fn a_pacer_passes_a_presents_hold_to_the_meter() {
         p.present(1.0);
         p.content(2, 1.02);
         report(&mut p, 2, Some(3));
-        p.held(held);
+        p.held(1.026 - held, 1.026);
         p.present(1.026);
         p.meter().delay()
     };
@@ -1015,7 +1021,7 @@ fn unnamed_pacer() -> Pacer {
     report(&mut p, 1, Some(0));
     p.present(1.0);
     p.content(2, 1.02);
-    p.batch(2, Some(3));
+    p.batch(2, 3, READY);
     for _ in 1..3 {
         p.encoded();
     }
@@ -1033,7 +1039,7 @@ fn no_present_waits_for_its_batchs_name() {
 /// sends it: the slots of its four presents, None for one passed through.
 fn named_after_its_first(p: &mut Pacer, frame: u64, t: f64) -> Vec<Option<f64>> {
     p.content(frame, t);
-    p.batch(frame, Some(3));
+    p.batch(frame, 3, READY);
     for _ in 1..3 {
         p.encoded();
     }
@@ -1589,7 +1595,7 @@ fn generation_ending_ends_the_drain() {
     let mut p = behind(3);
     assert_eq!(p.drain_signal(), Some(Ask::Drain));
     p.asked(Ask::Drain);
-    p.batch(0, None);
+    p.ended();
     assert_ne!(p.drain_signal(), Some(Ask::Drain));
     assert!(!p.meter().drained());
 }
