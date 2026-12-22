@@ -292,11 +292,11 @@ impl Numbers {
     /// before any start.
     pub fn next(&mut self, seen: Seen) -> Option<u64> {
         let last = seen.last?;
-        let counted = self.last + 1;
-        // The first batch, or the first after a while without any; or
-        // counted too far until now.
-        let begins = self.last == 0 || last > counted + LATEST || last < counted;
-        self.last = seen.own.unwrap_or(if begins { last } else { counted });
+        let next = self.last + 1;
+        // The first batch, or the first after a while without any.
+        let begins = self.last == 0 || last > next + LATEST;
+        let counted = if begins { last } else { next.min(last) };
+        self.last = seen.own.unwrap_or(counted);
         Some(self.last)
     }
 }
