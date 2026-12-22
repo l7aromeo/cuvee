@@ -79,7 +79,9 @@ impl<T> Lock<T> {
         // SAFETY: an initialised mutex; taken (0), this thread holds it
         // for the guard's life and unlocks it once in the guard's drop.
         let taken = unsafe { pthread_mutex_trylock(self.raw.get()) } == 0;
-        taken.then_some(Guard { lock: self })
+        // Made only when taken: a guard dropped unlocks the mutex, whoever
+        // holds it.
+        taken.then(|| Guard { lock: self })
     }
 }
 

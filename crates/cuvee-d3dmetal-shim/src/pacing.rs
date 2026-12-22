@@ -1362,6 +1362,12 @@ pub(crate) mod testing {
         result
     }
 
+    /// Whether no thread holds the state, found by trying for it as
+    /// [`settle`](super::settle) does.
+    pub(crate) fn state_is_free() -> bool {
+        super::shared().locked.try_lock().is_some()
+    }
+
     /// Core Animation showed a frame of the layer keyed `key` at `at`,
     /// scheduled for the refresh at `slot`, as its presented handler tells.
     pub(crate) fn shown(key: usize, at: f64, slot: f64) {

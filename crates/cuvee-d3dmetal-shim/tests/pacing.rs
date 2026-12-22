@@ -1502,6 +1502,27 @@ fn a_frame_shown_while_the_state_is_held_does_not_wait_for_it() {
     assert!(said(late), "{:#?}", log::lines());
 }
 
+/// A try for the state that finds it held, as each presented handler makes,
+/// takes nothing from the thread that holds it: another let in as well
+/// would change it at the same time.
+#[test]
+fn a_try_for_the_state_leaves_it_with_the_thread_that_holds_it() {
+    let (holds, held) = std::sync::mpsc::channel();
+    let (done, go) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        pacing::testing::hold(|| {
+            holds.send(()).unwrap();
+            let _ = go.recv();
+        });
+    });
+    held.recv().unwrap();
+    let tries: Vec<bool> = (0..3).map(|_| pacing::testing::state_is_free()).collect();
+    done.send(()).unwrap();
+    holder.join().unwrap();
+    assert_eq!(tries, [false; 3], "free while another thread held it");
+    assert!(pacing::testing::state_is_free(), "still held");
+}
+
 /// Pixels a side of the textures the hand-over test copies.
 const COPIED: usize = 16;
 
