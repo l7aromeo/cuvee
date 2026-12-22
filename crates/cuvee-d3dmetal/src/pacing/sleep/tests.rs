@@ -543,7 +543,6 @@ fn a_hitch_shows_as_its_own_gap_and_pacing_goes_on() {
 }
 
 #[test]
-#[ignore = "known defect, fixed with the copy-out backlog: with Streamline's evaluation time, a refresh told 0.05% long lets the game fall behind until a batch misses its refresh, five times in 4 s"]
 fn a_refresh_known_to_a_twentieth_of_a_percent_costs_at_most_one_step() {
     // The span comes from the refresh pacing is told; the screen's own
     // may differ a little either way.
