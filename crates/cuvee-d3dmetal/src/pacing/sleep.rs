@@ -20,15 +20,12 @@ use super::late::LATELY;
 #[cfg(test)]
 mod tests;
 
-/// How much of the game's lead over the display one `Sleep` takes back:
-/// half, so a lead measured a batch late is not taken twice.
-pub const DRAIN: f64 = 0.5;
-/// The most one `Sleep` takes back, in refreshes: a quarter, so a batch's
-/// lead goes over a dozen frames or more, never a step on screen (taken
-/// half at a time, the first steps of a batch's lead showed as a repeat).
-pub const DRAIN_MOST: f64 = 0.25;
-/// The steps of [`DRAIN_MOST`] that make a refresh.
-const STEPS: i32 = (1.0 / DRAIN_MOST) as i32;
+/// How far a shift moves each frame, in refreshes: a quarter, so that none
+/// shows as a step on screen (moved half a batch at a time, the first showed
+/// as a repeat).
+pub const STEP: f64 = 0.25;
+/// The steps that make a refresh.
+const STEPS: i32 = (1.0 / STEP) as i32;
 
 /// When the game's frames may begin.
 #[derive(Clone, Copy, Debug, Default)]
@@ -38,12 +35,8 @@ pub struct Sleep {
     /// How long its batch lasts on screen, in seconds; 0 while the game is
     /// not held.
     span: f64,
-    /// The least any frame scheduled since the game last asked was pushed
-    /// past its refresh: when every one was, the game is at least this far
-    /// ahead of the display. None when none came.
-    least_pushed: Option<f64>,
-    /// Steps of [`DRAIN_MOST`] the game's clock is still to be moved by,
-    /// one at each frame: later above 0, earlier below.
+    /// Steps the game's clock is still to be moved by, one at each frame:
+    /// later above 0, earlier below.
     steps: i32,
     /// When the last frame that a stall held up began, None for none.
     stalled: Option<f64>,
@@ -56,30 +49,15 @@ impl Sleep {
     /// late does not make it up, so no burst follows a slow frame), and at
     /// once when not held.
     ///
-    /// A game that began held, or was held only at its presents, can be a
-    /// batch ahead of the display: every frame finds the refresh its delay
-    /// gives it taken and is pushed later, and reaches the screen that much
-    /// late (in a sample scene the real frame's delay stayed at 81 ms).
-    /// Each frame then begins [`DRAIN`] of the least push later, at most
-    /// [`DRAIN_MOST`] of a `refresh`, until frames are no longer pushed.
-    ///
-    /// A shift under way moves the frame by a step more, in place of a lead
-    /// taken back when both are later. A game no longer held keeps its own
-    /// time, and what is left of the shift is dropped.
+    /// A shift under way moves the frame by a step of a `refresh`. A game no
+    /// longer held keeps its own time, and what is left of the shift is
+    /// dropped.
     pub fn wake(&mut self, now: f64, span: Option<f64>, refresh: f64) -> f64 {
         self.span = span.unwrap_or(0.0);
-        let ahead = self.least_pushed.take().unwrap_or(0.0);
-        let most = DRAIN_MOST * refresh;
-        let back = (DRAIN * ahead).min(most);
         let wake = if let (Some(span), Some(woke)) = (span, self.woke) {
             let step = self.steps.signum();
             self.steps -= step;
-            let moved = if step > 0 {
-                most
-            } else {
-                back + f64::from(step) * most
-            };
-            now.max(woke + span + moved)
+            now.max(woke + span + f64::from(step) * STEP * refresh)
         } else {
             self.steps = 0;
             now
@@ -129,16 +107,6 @@ impl Sleep {
     /// Whether a shift is under way.
     pub fn shifting(&self) -> bool {
         self.steps != 0
-    }
-
-    /// A frame was scheduled `seconds` past the refresh its delay gave it
-    /// (0 when it got that refresh).
-    pub fn pushed(&mut self, seconds: f64) {
-        let seconds = seconds.max(0.0);
-        self.least_pushed = Some(
-            self.least_pushed
-                .map_or(seconds, |least| least.min(seconds)),
-        );
     }
 
     /// Whether the game ever asked: one that never does is held at its

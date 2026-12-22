@@ -37,8 +37,9 @@
 //!   a ring slot, after `waited` seconds: its frame is shown as presented,
 //!   outside pacing;
 //! - `U <t> <slot> <content slot>`: a frame placed at `slot`, whose content
-//!   time and delay gave it `content slot` (earlier when the schedule runs
-//!   behind): the drain counts lateness from the content slot;
+//!   time and delay, or when it was asked for, gave it `content slot`
+//!   (earlier when the schedule runs behind or the game ahead): the drain
+//!   counts lateness from the content slot;
 //! - `P <t> <floor> <rises> <falls> <probes> <probed> <wait> <ask> <owed>
 //!   <pending> <drains> <refills> <later> <earlier>`: the drain's state,
 //!   once a second while frames are shown: its floor in refreshes, how

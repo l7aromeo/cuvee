@@ -1787,6 +1787,59 @@ fn a_batch_reported_while_the_one_before_is_held_leaves_that_hold_out() {
     assert!((m.delay() - 0.026).abs() < 1e-9, "{}", m.delay());
 }
 
+/// Place 1 of [`on_100_hz`]'s 2x batch, its content time 1.01, asked for at
+/// `asked` and presented at `now`, with the refreshes up to 1.05 taken: how
+/// many refreshes past its own it goes.
+fn pushed_of_place_1(m: &mut Meter, asked: f64, now: f64) -> u32 {
+    m.queue_placed(1.05, 1.045);
+    m.held(asked, now);
+    assert_eq!(slot_of(m.present(now)), Some(1.06));
+    (m.pushed() / 0.01).round() as u32
+}
+
+#[test]
+fn a_hold_hides_none_of_the_games_lead() {
+    // Asked for at 1.026 it can make 1.04, and at 1.016, 1.03: held or not,
+    // and however long.
+    for (asked, now, pushed) in [
+        (1.026, 1.026, 2),
+        (1.016, 1.016, 3),
+        (1.016, 1.026, 3),
+        (1.016, 1.036, 3),
+    ] {
+        let mut m = on_100_hz(1, 1.02);
+        let read = pushed_of_place_1(&mut m, asked, now);
+        assert_eq!(read, pushed, "asked for at {asked}, presented at {now}");
+    }
+}
+
+#[test]
+fn a_frame_that_waits_for_its_delay_is_pushed_from_there_alone() {
+    // The frames before needed 30.5 ms: its own refresh is 1.05, held or
+    // not.
+    for asked in [1.026, 1.016] {
+        let mut m = on_100_hz(1, 1.02);
+        m.need(0.0305, 0);
+        m.need(0.0305, 1);
+        assert_eq!(pushed_of_place_1(&mut m, asked, 1.026), 1);
+    }
+}
+
+#[test]
+fn a_frames_push_leaves_the_holds_of_the_presents_before_out() {
+    // Place 1 was held for 9 ms: place 2, held for 2 ms of its own or not at
+    // all, as Cuvee's own extra frame, could have made 1.04.
+    for hold in [Some(1.032), None] {
+        let mut m = on_100_hz(1, 1.02);
+        pushed_of_place_1(&mut m, 1.015, 1.024);
+        if let Some(asked) = hold {
+            m.held(asked, 1.034);
+        }
+        assert_eq!(slot_of(m.present(1.034)), Some(1.07));
+        assert_eq!((m.pushed() / 0.01).round(), 3.0, "held from {hold:?}");
+    }
+}
+
 /// A batch's frames come together and go one a refresh: each counts from the
 /// one before it, and only the refreshes taken before the batch push it.
 #[test]
@@ -1808,6 +1861,22 @@ fn a_batchs_own_frames_push_none_of_each_other() {
             }
         }
     }
+}
+
+#[test]
+fn a_late_frame_is_not_pushed() {
+    let mut m = on_100_hz(1, 1.02);
+    assert_eq!(pushed_of_place_1(&mut m, 1.052, 1.052), 0);
+}
+
+#[test]
+fn a_frame_with_no_time_of_its_own_is_not_pushed() {
+    let mut m = on_100_hz(1, 1.02);
+    assert_eq!(pushed_of_place_1(&mut m, 1.026, 1.026), 2);
+    m.present(1.026);
+    // Past the batch's real frame: it goes behind the last, as it comes.
+    assert_eq!(slot_of(m.present(1.026)), Some(1.08));
+    assert_eq!(m.pushed(), 0.0);
 }
 
 /// On 100 Hz, batch 1 named and presented, then batch 2 (3 generated)

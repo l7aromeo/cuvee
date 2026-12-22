@@ -1368,6 +1368,8 @@ struct Queued {
     alone: usize,
     /// Counted frames' present to screen, in seconds.
     delay: Vec<f64>,
+    /// Counted real frames' start to screen, in seconds.
+    lag: Vec<f64>,
     /// Batches drained.
     drains: u64,
     /// Batches refilled.
@@ -1391,10 +1393,19 @@ struct Queued {
 impl Queued {
     /// The `q` quantile of present to screen, in seconds.
     fn delay_at(&self, q: f64) -> f64 {
-        let mut delay = self.delay.clone();
-        delay.sort_by(f64::total_cmp);
-        delay[((delay.len() - 1) as f64 * q) as usize]
+        quantile(&self.delay, q)
     }
+
+    /// The `q` quantile of a real frame's start to screen, in seconds.
+    fn lag_at(&self, q: f64) -> f64 {
+        quantile(&self.lag, q)
+    }
+}
+
+fn quantile(times: &[f64], q: f64) -> f64 {
+    let mut times = times.to_vec();
+    times.sort_by(f64::total_cmp);
+    times[((times.len() - 1) as f64 * q) as usize]
 }
 
 /// A game at 36 real frames a second, 4x on 144 Hz, its copy-outs shown
@@ -1423,8 +1434,9 @@ struct Game {
     /// 72 at 1.
     generated: u32,
     /// Its first frames made at once, as by a game held only at its
-    /// presents: it then runs that far ahead of the display, and the
-    /// schedule places its frames behind their content.
+    /// presents, or before it first sleeps: it then runs that far ahead of
+    /// the display, and the schedule places its frames behind their
+    /// content.
     ahead: u64,
     /// Real frames in the run.
     frames: u64,
@@ -1529,13 +1541,14 @@ fn queued_game(
     for frame in 0..game.frames {
         let misses = miss_every > 0 && frame % miss_every == miss_every - 1;
         let late = if misses { game.late * refresh } else { 0.0 };
-        if game.sleeps {
-            now = p.wake_at(now) + late;
-        } else {
+        if !game.sleeps {
             missed += late;
             now = now.max(1.0 + frame.saturating_sub(game.ahead) as f64 / game.rate + missed);
+        } else if frame >= game.ahead {
+            now = p.wake_at(now) + late;
         }
         now += random.uniform(0.0, 2.0 * game.jitter);
+        let began = now;
         if frame >= SETTLED {
             r.l.push(p.meter().delay());
         }
@@ -1628,6 +1641,9 @@ fn queued_game(
                 }
                 r.alone += usize::from(k == first);
                 r.delay.push(seen - now);
+                if place == presents - 1 {
+                    r.lag.push(seen - began);
+                }
                 let off = ((seen - slot) / refresh).round().max(0.0) as usize;
                 if r.late.len() <= off {
                     r.late.resize(off + 1, 0);
@@ -1834,6 +1850,35 @@ fn a_schedule_behind_its_content_is_drained_and_the_floor_stays() {
         drained.delay_at(0.5),
         plain.delay_at(0.5)
     );
+}
+
+/// Real frames made at once at the start: at 2x, three batches more than the
+/// display has shown by then, as many as wait in the ring and in Core
+/// Animation's queue.
+const FAR_AHEAD: u64 = 5;
+
+/// A game held in `Sleep` that starts ahead of the display keeps that lead:
+/// each frame begins a batch's span after the last. It is taken back, at 2x
+/// by the game's clock.
+#[test]
+fn a_game_that_starts_ahead_of_the_display_is_brought_back() {
+    for generated in [1, 2, 3] {
+        let lag = |ahead| {
+            let game = Game {
+                generated,
+                ahead,
+                sleeps: true,
+                ..KEEPS_PACE
+            };
+            queued_game(0, 0, 0, SPARE, 0, game).lag_at(0.5)
+        };
+        let (ahead, never) = (lag(FAR_AHEAD), lag(0));
+        assert!(
+            ahead < never + 1.0 / 144.0,
+            "{}x: {ahead} s, {never} s never ahead",
+            generated + 1
+        );
+    }
 }
 
 #[test]

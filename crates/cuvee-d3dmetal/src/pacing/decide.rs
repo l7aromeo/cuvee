@@ -427,13 +427,6 @@ impl Pacer {
         if let (What::PresentAt(at), Some(before)) = (decision.what, before) {
             self.placed_after(before, self.content_slot(at), decision);
         }
-        if matches!(decision.what, What::PresentAt(_)) {
-            // A frame's refresh rounds its time up, and the pace between
-            // frames can take the refresh after: one refresh of push is
-            // steady, not a lead.
-            self.sleep
-                .pushed(self.meter.pushed() - self.meter.refresh());
-        }
         if decision.what == What::Dropped {
             self.drain
                 .dropped(self.meter.last().map(|at| self.content_slot(at)));
@@ -590,6 +583,11 @@ impl Pacer {
         let span = self
             .holds()
             .then(|| f64::from(self.meter.own_generated() + 1) * self.meter.pace());
+        if !self.sleeps() {
+            // Held at its presents until now, the game made up for every
+            // frame dropped, and the drain took its lead for the floor.
+            self.drain.reset();
+        }
         if self.sleep.shifting() {
             self.drain.read_anew();
         }

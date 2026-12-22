@@ -1,5 +1,8 @@
 use super::*;
 use crate::pacing::decide::{Fate, Pacer};
+use crate::pacing::drain::Ask;
+use crate::pacing::handed::Handed;
+use crate::pacing::meter::drainable;
 use crate::pacing::next_refresh;
 use crate::pacing::sim::Random;
 
@@ -162,6 +165,51 @@ struct Run {
     unnamed: usize,
     /// Presents passed through unpaced.
     passed: usize,
+    /// Batches drained and refreshes the game's clock was moved later, over
+    /// the whole run.
+    drained: u64,
+}
+
+/// What a present of a batch shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shows {
+    /// The generated frame of this place, from 1.
+    Generated(u32),
+    /// A refilled batch's extra frame, after its last generated one.
+    Extra,
+    Real,
+}
+
+/// One present of the batch of real frame `of`.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    of: u64,
+    shows: Shows,
+    /// How far from the real frame before to its own its content is.
+    part: f64,
+}
+
+impl Place {
+    /// The presents of `of`'s batch of `generated` frames, asked `ask` of
+    /// the generator, last one first.
+    fn batch(of: u64, generated: u32, ask: Ask) -> Vec<Self> {
+        let ways = match ask {
+            Ask::Drain => generated,
+            Ask::Nothing => generated + 1,
+            Ask::Refill => generated + 2,
+        };
+        let place = |shows, k| Self {
+            of,
+            shows,
+            part: f64::from(k) / f64::from(ways),
+        };
+        let mut batch = vec![place(Shows::Real, ways)];
+        if ask == Ask::Refill {
+            batch.push(place(Shows::Extra, generated + 1));
+        }
+        batch.extend((1..=generated).rev().map(|k| place(Shows::Generated(k), k)));
+        batch
+    }
 }
 
 /// A game through Streamline at `generated` frames a batch on a display of
@@ -171,7 +219,8 @@ struct Run {
 /// frame when its present thread is free and the frame before was taken,
 /// holding the game's present until then; a generated frame not yet
 /// presented when the game's next frame comes is dropped, as Streamline
-/// drops it. Counted from half of `seconds` on.
+/// drops it. Core Animation queues what is copied out, and the drain keeps
+/// that queue short. Counted from half of `seconds` on.
 fn streamline(
     hz: f64,
     said: f64,
@@ -210,8 +259,13 @@ fn streamline_named(
     // (time on screen, content time), and real frames' (start, slot).
     let mut shown: Vec<(f64, f64)> = Vec::new();
     let mut reals: Vec<(f64, f64)> = Vec::new();
-    let mut waiting: Vec<f64> = Vec::new();
+    // When each frame to be shown will be, and the slot it was placed at.
+    let mut waiting: Vec<(f64, f64)> = Vec::new();
     let mut contents: Vec<f64> = Vec::new();
+    // What the pacer asks of the next batch, and what the latest reported
+    // was asked.
+    let mut ask = Ask::Nothing;
+    let mut taken = Ask::Nothing;
     // The game begins its next frame at `game`, or has one made at `game`
     // to hand over (`made`); the present thread is free at `presenter`.
     let (mut game, mut presenter) = (first, first);
@@ -220,7 +274,7 @@ fn streamline_named(
     let mut real_count = 0usize;
     // Streamline's queue of one: the frame handed over and when.
     let mut pending: Option<(u64, f64)> = None;
-    let mut batch: Vec<(u32, u64)> = Vec::new();
+    let mut batch: Vec<Place> = Vec::new();
     // The markers that name the frames handed over, and when they come.
     let mut markers: Vec<(u64, f64)> = Vec::new();
     let tell = |p: &mut Pacer, markers: &mut Vec<(u64, f64)>, now: f64| {
@@ -232,10 +286,13 @@ fn streamline_named(
             markers.remove(0);
         }
     };
-    let deliver = |p: &mut Pacer, waiting: &mut Vec<f64>, now: f64| {
-        waiting.sort_by(f64::total_cmp);
-        while waiting.first().is_some_and(|&s| s <= now) {
-            p.shown(waiting.remove(0), true);
+    let deliver = |p: &mut Pacer, waiting: &mut Vec<(f64, f64)>, ask: &mut Ask, now: f64| {
+        waiting.sort_by(|a, b| a.0.total_cmp(&b.0));
+        while waiting.first().is_some_and(|&(seen, _)| seen <= now) {
+            let (seen, slot) = waiting.remove(0);
+            p.shown(seen, true);
+            p.reached(slot, seen);
+            *ask = p.drain_signal().unwrap_or(*ask);
         }
     };
     loop {
@@ -264,6 +321,18 @@ fn streamline_named(
                     for _ in 1..generated {
                         p.encoded();
                     }
+                    // The generator retimes the batches past 2x alone.
+                    let asked = match drainable(generated) {
+                        true => std::mem::take(&mut ask),
+                        false => Ask::Nothing,
+                    };
+                    taken = match asked != Ask::Nothing && p.asked(asked) {
+                        true => asked,
+                        false => Ask::Nothing,
+                    };
+                    if taken == Ask::Refill {
+                        p.encoded();
+                    }
                     if let Some(lag) = lag(done.0) {
                         markers.push((done.0, game + lag));
                     }
@@ -289,73 +358,74 @@ fn streamline_named(
         if batch.is_empty() {
             // The present thread takes the frame; a game held by it goes
             // on.
-            let Some((taken, handed)) = pending.take() else {
+            let Some((of, handed)) = pending.take() else {
                 continue;
             };
             presenter = presenter.max(handed);
             game = game.max(presenter);
             presenter += EVALUATE;
-            batch = (1..=generated + 1).rev().map(|k| (k, taken)).collect();
+            batch = Place::batch(of, generated, taken);
             continue;
         }
-        let (place, of) = batch.pop().unwrap_or((0, 0));
-        let real = place == generated + 1;
-        if !real && pending.is_some() {
-            if presenter >= counted {
+        let Some(place) = batch.pop() else {
+            unreachable!("a batch with a place left");
+        };
+        // A refill's extra frame is Cuvee's own: presented right after the
+        // one before it, never held, and not told.
+        let own = place.shows != Shows::Extra;
+        if place.shows != Shows::Real && pending.is_some() {
+            if own && presenter >= counted {
                 run.dropped += 1;
             }
             continue;
         }
-        presenter += ENCODE;
-        let asked = presenter;
-        tell(&mut p, &mut markers, presenter);
-        let mut free = p.free_at(presenter);
-        while free > presenter {
-            presenter = free;
+        let began = presenter;
+        if own {
+            presenter += ENCODE;
+            let asked = presenter;
             tell(&mut p, &mut markers, presenter);
-            free = p.free_at(presenter);
+            let mut free = p.free_at(presenter);
+            while free > presenter {
+                presenter = free;
+                tell(&mut p, &mut markers, presenter);
+                free = p.free_at(presenter);
+            }
+            if asked >= counted && presenter > asked + 1e-4 {
+                run.held.0 += 1;
+                run.held.1 += presenter - asked;
+            }
+            p.held(asked, presenter);
         }
-        if asked >= counted && presenter > asked + 1e-4 {
-            run.held.0 += 1;
-            run.held.1 += presenter - asked;
+        deliver(&mut p, &mut waiting, &mut ask, presenter);
+        match place.shows {
+            Shows::Generated(k) => drop(p.handed(Handed::Generated(k))),
+            Shows::Real => drop(p.handed(Handed::Real)),
+            Shows::Extra => {}
         }
-        p.held(asked, presenter);
-        deliver(&mut p, &mut waiting, presenter);
         let (fate, decision) = p.present(presenter);
-        if asked >= counted {
+        ask = p.drain_signal().unwrap_or(ask);
+        if began >= counted {
             run.unnamed += usize::from(decision.index == 1 && decision.frame == 0);
             run.passed += usize::from(fate == Fate::CopyNow);
         }
-        let at = match fate {
-            Fate::CopyAt { copy_at, .. } => {
-                // Flipped on the display's first vblank after its copy-out,
-                // or on the one after the frame before it: Core Animation
-                // shows one frame a refresh, in the order they came. What
-                // the first frames, passed through, leave in its queue is
-                // left out: a drain takes that out, and there is none here.
-                let copied = copy_at.max(presenter) + COPY;
-                let at = next_refresh(first, refresh, copied).max(flipped + refresh);
-                flipped = at;
-                waiting.push(at);
-                at
-            }
-            Fate::Drop => unreachable!("no batch is drained"),
-            Fate::CopyNow => {
-                let at = next_refresh(first, refresh, presenter);
-                p.shown(at, false);
-                at
-            }
+        // Taken by the display on its first vblank after the copy-out, or on
+        // the one after the frame before: Core Animation shows one frame a
+        // refresh, in the order they came, each a refresh after that.
+        let copied = match fate {
+            Fate::CopyAt { copy_at, .. } => copy_at.max(presenter) + COPY,
+            Fate::CopyNow => presenter,
+            Fate::Drop => continue,
         };
-        let i = of as usize;
-        let content = match (real, i.checked_sub(1)) {
-            (true, _) | (false, None) => contents[i],
-            (false, Some(before)) => {
-                contents[before]
-                    + (contents[i] - contents[before]) * f64::from(place) / f64::from(generated + 1)
-            }
-        };
-        shown.push((at, content));
-        if real {
+        let at = next_refresh(first, refresh, copied).max(flipped + refresh);
+        flipped = at;
+        match fate {
+            Fate::CopyAt { slot, .. } => waiting.push((at + refresh, slot)),
+            Fate::CopyNow | Fate::Drop => p.shown(at, false),
+        }
+        let i = place.of as usize;
+        let before = contents[i.saturating_sub(1)];
+        shown.push((at, before + (contents[i] - before) * place.part));
+        if place.shows == Shows::Real {
             reals.push((contents[i], at));
             if contents[i] >= counted {
                 real_count += 1;
@@ -395,6 +465,7 @@ fn streamline_named(
     delays.sort_by(f64::total_cmp);
     run.delay_p50 = delays.get(delays.len() / 2).copied().unwrap_or(0.0);
     run.delay_worst = delays.last().copied().unwrap_or(0.0);
+    run.drained = p.drain().drains() + p.drain().later();
     run
 }
 
@@ -526,10 +597,11 @@ const LEFT: f64 = 0.75 / 144.0;
 #[test]
 fn a_game_a_batch_ahead_when_it_first_sleeps_is_brought_back() {
     // Held at its presents for its first second, the game is a batch
-    // ahead and every present waits; from then on Sleep takes it back. The
-    // count begins a second after it first slept: the frames made while it
-    // was ahead came late because presents before them were held, which
-    // leaves no delay behind for the WINDOW frames after them (1.8 s).
+    // ahead and every present waits; once it sleeps, the drain takes its
+    // lead back. The count begins a second after it first slept: the frames
+    // made while it was ahead came late because presents before them were
+    // held, which leaves no delay behind for the WINDOW frames after them
+    // (1.8 s).
     for (generated, rate) in [(1, 100.0), (2, 70.0), (3, 60.0)] {
         let run = |sleeps: &dyn Fn(f64) -> bool| {
             streamline(144.0, 1.0 / 144.0, generated, sleeps, 4.0, game_at(rate, 1))
@@ -550,58 +622,34 @@ fn a_game_a_batch_ahead_when_it_first_sleeps_is_brought_back() {
             "a present that waits waits less than a refresh: {what}"
         );
         assert!(late.delay_p50 < always.delay_p50 + LEFT, "{what}");
+        assert!(late.drained > always.drained, "{what}");
     }
-}
-
-#[test]
-fn a_lead_every_frame_shows_is_taken_back_by_half() {
-    let mut s = Sleep::default();
-    s.wake(1.0, Some(0.03), 1.0);
-    s.pushed(0.006);
-    s.pushed(0.004);
-    let next = s.wake(1.0, Some(0.03), 1.0);
-    assert!((next - (1.03 + DRAIN * 0.004)).abs() < 1e-12, "{next}");
-    let after = s.wake(1.0, Some(0.03), 1.0);
-    assert!((after - (next + 0.03)).abs() < 1e-12, "taken once: {after}");
-    s.pushed(0.004);
-    s.pushed(0.0);
-    let unpushed = s.wake(1.0, Some(0.03), 1.0);
-    assert!(
-        (unpushed - (after + 0.03)).abs() < 1e-12,
-        "one frame not pushed: {unpushed}"
-    );
 }
 
 #[test]
 fn bringing_a_game_back_shows_no_step() {
     // Sleep begins at 0.9 s with the game a batch ahead, and the counts at
-    // 1 s, past the frames the game made before it slept, and at 2 s, till
-    // 4 s: the lead is taken back half at a time, with no frame lost,
-    // repeated or skipped until it is.
-    for seconds in [2.0, 4.0] {
-        let r = streamline(
-            144.0,
-            1.0 / 144.0,
-            3,
-            |t| t >= 0.9,
-            seconds,
-            game_at(60.0, 1),
-        );
-        assert_eq!((r.dropped, r.repeats, r.skips), (0, 0, 0), "{r:?}");
+    // 1.1 s, when Streamline has presented what the game made before it
+    // slept, and at 2 s, till 4 s: the drain takes the lead back with no
+    // frame lost, repeated or skipped.
+    for (generated, rate) in [(1, 100.0), (2, 70.0), (3, 60.0)] {
+        for seconds in [2.2, 4.0] {
+            let r = streamline(
+                144.0,
+                1.0 / 144.0,
+                generated,
+                |t| t >= 0.9,
+                seconds,
+                game_at(rate, 1),
+            );
+            let what = format!("{}x: {r:?}", generated + 1);
+            assert_eq!((r.dropped, r.repeats, r.skips), (0, 0, 0), "{what}");
+        }
     }
 }
 
-#[test]
-fn one_sleep_takes_back_at_most_a_quarter_refresh() {
-    let mut s = Sleep::default();
-    s.wake(1.0, Some(0.03), 0.01);
-    s.pushed(0.02);
-    let next = s.wake(1.0, Some(0.03), 0.01);
-    assert!((next - (1.03 + DRAIN_MOST * 0.01)).abs() < 1e-12, "{next}");
-}
-
-/// A quarter of the 10 ms refresh in the tests below: a shift's step.
-const STEP: f64 = 0.0025;
+/// A shift's step on the display of the tests below, 100 Hz.
+const MOVED: f64 = 0.01 * STEP;
 
 /// The times between the next frames of a game that asks as soon as it can,
 /// each less its 30 ms span.
@@ -631,30 +679,12 @@ fn a_shift_moves_each_of_the_next_frames_a_quarter_refresh() {
     assert!(s.shifting());
     // `moved` asks once before the first time it measures: seven steps, and
     // the eighth after.
-    assert_near(&moved(&mut s, 6), &[STEP; 6]);
+    assert_near(&moved(&mut s, 6), &[MOVED; 6]);
     assert!(s.shifting());
     assert_near(&moved(&mut s, 2), &[0.0; 2]);
     assert!(!s.shifting());
     s.shift(-1);
-    assert_near(&moved(&mut s, 5), &[-STEP, -STEP, -STEP, 0.0, 0.0]);
-}
-
-#[test]
-fn a_lead_taken_back_is_part_of_a_shift_to_later() {
-    let mut s = Sleep::default();
-    let woke = s.wake(1.0, Some(0.03), 0.01);
-    s.shift(1);
-    s.pushed(0.02);
-    let next = s.wake(1.0, Some(0.03), 0.01);
-    assert!((next - (woke + 0.03 + STEP)).abs() < 1e-12, "{next}");
-    // Against one to earlier it counts in full.
-    s.shift(-1);
-    s.pushed(0.004);
-    let after = s.wake(1.0, Some(0.03), 0.01);
-    assert!(
-        (after - (next + 0.03 + DRAIN * 0.004 - STEP)).abs() < 1e-12,
-        "{after}"
-    );
+    assert_near(&moved(&mut s, 5), &[-MOVED, -MOVED, -MOVED, 0.0, 0.0]);
 }
 
 #[test]

@@ -836,8 +836,18 @@ impl Meter {
     /// How far past its own refresh the last scheduled frame went, as the
     /// refreshes before it were taken, in seconds: the game's lead over the
     /// display, when every frame shows one. Its own refresh is the one its
-    /// delay gives it, and comes after that of the batch's frame before it,
-    /// as a batch's frames come nearly together and go one a refresh.
+    /// delay gives it, or the first it could make when it was asked for,
+    /// where that is later; and it comes after that of the batch's frame
+    /// before it, as a batch's frames come nearly together and go one a
+    /// refresh.
+    ///
+    /// Asked for, not presented: a present is held for the very lead it
+    /// shows. At 2x two frames may wait in the ring, and one held until the
+    /// first of them is copied out finds a single refresh taken before it,
+    /// however far ahead the game is: in a sample scene frames came a
+    /// refresh or two late for seconds with nothing seen of it. The holds of
+    /// the presents before it are left out: how much sooner it would have
+    /// come without those is not known, as its batch is made meanwhile.
     pub fn pushed(&self) -> f64 {
         self.pushed
     }
@@ -950,9 +960,10 @@ impl Meter {
             }
         }
         let own = self.slot(anchor, due);
+        let unheld = self.slot(anchor, (content + self.delay).max(asked + self.ahead));
         // The batch's frames before it go first, one a refresh.
-        let could = self.could.map_or(own, |before| {
-            own.max(if extra { before } else { before + refresh })
+        let could = self.could.map_or(unheld, |before| {
+            unheld.max(if extra { before } else { before + refresh })
         });
         self.pushed = at - could;
         self.could = Some(could);
@@ -1035,6 +1046,7 @@ impl Meter {
         });
         self.most_in_ring = self.most_in_ring.max(self.copies.len());
         self.last = Some(at);
+        self.pushed = 0.0;
         self.copy_out_for(at);
         self.ideal = Some(at);
         self.pending += 1;

@@ -96,13 +96,17 @@
 //!
 //! Lateness counts from a frame's content slot, not the refresh it was
 //! placed at. It is the refresh its content time and the pacing delay give
-//! it, and after that of the batch's frame before it
+//! it, or the first it could make when it was asked for, where that is
+//! later, and after that of the batch's frame before it
 //! ([`Meter::pushed`](super::meter::Meter::pushed)). A schedule running
 //! behind places a drained batch's frames on the slots in a row, and the
 //! drop shortens that backlog instead of leaving an empty refresh. From the
 //! content slot both read the same way, and frames shown nearer their
-//! content. A frame placed past its content slot, behind another, is copied
-//! out for the refresh its delay gave it all the same
+//! content. A game ahead of the display is brought back by the same
+//! measure: its presents wait for the refreshes before them, and every
+//! frame is shown that long past the slot it could have made. A frame placed
+//! past its content slot, behind another, is copied out for the refresh it
+//! was let go for all the same
 //! ([`Meter::copy_at`](super::meter::Meter::copy_at)), so the spare counted
 //! is one Core Animation has to show.
 //! A drop that brings no frame nearer its content (the window server
