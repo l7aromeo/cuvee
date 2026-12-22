@@ -155,6 +155,15 @@ pub struct Lost {
     pub drop: bool,
 }
 
+/// The delay a frame needed.
+#[derive(Clone, Copy, Debug)]
+struct Need {
+    /// From its content time to the first refresh it could make, in seconds.
+    late: f64,
+    /// A hitch made it: it asks nothing of L.
+    hitch: bool,
+}
+
 /// The meter of one swap chain.
 #[derive(Clone, Debug)]
 pub struct Meter {
@@ -222,7 +231,7 @@ pub struct Meter {
     /// The frames of the last [`MOST_STARTS`] `PRESENT_START`s, by number.
     starts: BTreeMap<u64, u64>,
     /// The delays the last [`WINDOW`] frames needed, hitches included.
-    needs: VecDeque<f64>,
+    needs: VecDeque<Need>,
 }
 
 impl Default for Meter {
@@ -885,25 +894,40 @@ impl Meter {
     /// frame takes from its start to its present is the game's own, and
     /// tells no hitch: at 4x on a 36 base in a sample scene, a batch and a
     /// half.
+    ///
+    /// Left out once, a frame stays out. That least moves a refresh up and
+    /// down from frame to frame, and a hitch's frame near the limit, let
+    /// back in and left out again, would move L each time for as long as it
+    /// is remembered. Only where the least itself is one left out does the
+    /// game take that long for good, and the last [`RECENT`] are judged
+    /// anew.
     fn need(&mut self, late: f64) {
-        self.needs.push_back(late);
+        self.needs.push_back(Need { late, hitch: false });
         if self.needs.len() > WINDOW {
             self.needs.pop_front();
         }
+        let recent = self.needs.len().saturating_sub(RECENT)..;
         let least = self
             .needs
-            .iter()
-            .rev()
-            .take(RECENT)
+            .range(recent.clone())
             .copied()
-            .fold(f64::MAX, f64::min);
-        let most = least + f64::from(self.own_generated() + 1) * self.pace();
+            .reduce(|a, b| if b.late < a.late { b } else { a })
+            .unwrap_or(Need { late, hitch: false });
+        if least.hitch {
+            for need in self.needs.range_mut(recent) {
+                need.hitch = false;
+            }
+        }
+        let most = least.late + f64::from(self.own_generated() + 1) * self.pace();
+        for need in &mut self.needs {
+            need.hitch |= past(need.late, most);
+        }
         self.delay = self
             .needs
             .iter()
-            .copied()
-            .filter(|need| !past(*need, most))
-            .fold(f64::MIN, f64::max);
+            .filter(|need| !need.hitch)
+            .map(|need| need.late)
+            .fold(least.late, f64::max);
     }
 }
 

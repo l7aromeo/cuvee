@@ -929,6 +929,27 @@ fn a_game_whose_frames_take_longer_for_good_is_followed() {
     };
     assert_eq!(after(RECENT - 1), 0.02, "a long hitch so far");
     assert_eq!(after(RECENT), 0.08);
+    // To the delay its slowest frames need, though the newest needs less.
+    let mut needs = vec![0.02; 50];
+    needs.extend([0.1, 0.08].repeat(RECENT / 2));
+    assert_eq!(delay_after(&needs), 0.1);
+}
+
+/// The least delay needed moves a refresh, from 20 to 30 ms and back, and
+/// the limit with it, from 60 to 70 ms: a hitch's 65 ms is past the one and
+/// not the other.
+#[test]
+fn a_hitchs_frame_left_out_once_stays_out() {
+    let mut m = on_100_hz(3, 1.02);
+    for need in [0.03, 0.02, 0.065] {
+        m.need(need);
+    }
+    for least in [0.03, 0.02, 0.03, 0.02] {
+        for n in 0..RECENT {
+            m.need(least);
+            assert_eq!(m.delay(), 0.03, "frame {n} at {least}");
+        }
+    }
 }
 
 #[test]
