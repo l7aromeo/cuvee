@@ -136,6 +136,21 @@ fn a_copy_seen_twice_with_another_threads_between_hands_over_once() {
     assert_eq!(h.take(), (generated(2, 2), 0));
 }
 
+/// A game may ask for the same frame of a batch twice.
+#[test]
+fn a_frame_made_twice_is_told_as_itself_both_times() {
+    let mut h = begun();
+    for (index, times) in [(1, 1), (2, 2), (3, 1)] {
+        for _ in 0..times {
+            make(&mut h, 2, index);
+            hand(&mut h, output(2, index));
+            assert_eq!(h.take(), (generated(2, index), 0));
+        }
+    }
+    hand(&mut h, real(2));
+    assert_eq!(h.take(), (real_of(2), 0));
+}
+
 #[test]
 fn copies_that_differ_hand_over_each() {
     let mut h = begun();

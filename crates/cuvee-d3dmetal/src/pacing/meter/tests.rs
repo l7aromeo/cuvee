@@ -2869,6 +2869,46 @@ fn the_time_from_a_plain_frame_is_no_gap_between_batches() {
     assert!((gap(&m) - 4.0 * REFRESH).abs() < 1e-9);
 }
 
+/// Nor does the time from a plain frame after a batch that never came, however
+/// few frames that one has: the next batch does not follow it.
+#[test]
+fn the_time_after_a_batch_that_never_came_is_no_gap_between_batches() {
+    for generated in 1..=3 {
+        let mut m = begun(Some(generated));
+        let mut shows: Vec<_> = (1..=generated).map(Shows::Generated).collect();
+        shows.push(Shows::Real);
+        told(&mut m, 2, &shows);
+        m.content(3, 1.04);
+        report(&mut m, 3, Some(generated));
+        let gap = m.gap.unwrap();
+        told(&mut m, 3, &[Shows::Untold; MOST_PLAIN as usize + 1]);
+        m.content(4, 1.5);
+        m.start(4, 4);
+        m.content(5, 1.8);
+        report(&mut m, 5, Some(generated));
+        assert_eq!(m.gap, Some(gap), "{generated} generated");
+    }
+}
+
+/// The time between two real frames is a gap only where both are known and
+/// the second is after the first.
+#[test]
+fn the_time_from_an_estimate_or_to_no_later_frame_is_no_gap_between_batches() {
+    let mut m = begun(Some(3));
+    told(&mut m, 2, &WHOLE);
+    let gap = m.gap.unwrap();
+    // Batch 3's real frame comes without its time.
+    report(&mut m, 3, Some(3));
+    told(&mut m, 3, &WHOLE);
+    m.content(4, 1.2);
+    report(&mut m, 4, Some(3));
+    assert_eq!(m.gap, Some(gap), "from an estimate");
+    told(&mut m, 4, &WHOLE);
+    m.content(5, 1.2);
+    report(&mut m, 5, Some(3));
+    assert_eq!(m.gap, Some(gap), "to a frame no later");
+}
+
 #[test]
 fn a_batch_after_a_plain_frame_of_no_known_time_passes_through() {
     let mut m = after_a_pause(0.5, false);

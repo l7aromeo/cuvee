@@ -235,7 +235,7 @@ impl Handovers {
                 // whose frames are being handed over, or of the next once
                 // that one's was; with no such batch made, it is the game's
                 // own, of none.
-                let handed = match waited.filter(|&(_, batch, index)| (batch, index) > self.last) {
+                let handed = match waited.filter(|&(_, batch, index)| (batch, index) >= self.last) {
                     Some((_, batch, index)) => {
                         self.last = (batch, index);
                         Handed::Generated { batch, index }
