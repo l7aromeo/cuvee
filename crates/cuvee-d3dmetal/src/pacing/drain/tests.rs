@@ -1002,24 +1002,18 @@ fn a_drain_owes_what_the_least_late_frame_is_over() {
 
 #[test]
 fn a_refill_waits_until_every_one_of_the_last_frames_was_shown_without_the_spare() {
-    let mut drain = spare();
-    let mut k = 0;
-    // The first frames of all, then those after one shown with it.
-    for _ in 0..2 {
-        for _ in 0..NOT_BARE {
-            one(&mut drain, k, FLOOR);
-            assert_eq!(drain.wants(), Ask::Nothing, "frame {k}");
-            k += 1;
+    let one_too_few = [vec![FLOOR; NOT_BARE as usize], vec![FLOOR + SPARE]].concat();
+    // How late the frames before them were: none, one with the spare, and
+    // one too few without it, then one with it.
+    for before in [vec![], vec![FLOOR + SPARE], one_too_few] {
+        let mut drain = spare();
+        let last = std::iter::repeat_n(FLOOR, BARE);
+        for (k, late) in (0..).zip(before.iter().copied().chain(last)) {
+            assert_eq!(drain.wants(), Ask::Nothing, "frame {k} after {before:?}");
+            one(&mut drain, k, late);
         }
-        one(&mut drain, k, FLOOR + SPARE);
-        k += 1;
+        assert_eq!(drain.wants(), Ask::Refill, "after {before:?}");
     }
-    for _ in 0..BARE {
-        assert_eq!(drain.wants(), Ask::Nothing, "frame {k}");
-        one(&mut drain, k, FLOOR);
-        k += 1;
-    }
-    assert_eq!(drain.wants(), Ask::Refill);
 }
 
 #[test]
