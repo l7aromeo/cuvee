@@ -835,6 +835,48 @@ fn longest_wait(went: &[Went]) -> f64 {
 /// starts, half a refresh before that one's refresh, in refreshes.
 const ONE_BEHIND: f64 = 1.5;
 
+/// A game as fast as its vsync's queue lets it be.
+const VSYNCED: Stretch = Stretch {
+    frames: 60,
+    generated: 0,
+    interval: 1,
+    rate: 300.0,
+};
+
+#[test]
+fn frames_generated_behind_a_vsynced_games_queue_never_go_before_it() {
+    // Frame generation comes on with the game's last frames still queued,
+    // its vsync left on or turned off with it.
+    for (generated, interval) in [(1, 0), (1, 1), (3, 0), (3, 1)] {
+        let on = Stretch {
+            frames: 40,
+            generated,
+            interval,
+            rate: 60.0,
+        };
+        let went = went_through(&[VSYNCED, on], 6);
+        let wrong = overtaking(&went);
+        assert!(wrong.is_none(), "{generated} {interval}: {wrong:?}");
+        // And they are paced soon after.
+        let mut settled = went[1].iter().skip(3 * (generated as usize + 1));
+        assert!(settled.all(|w| w.slot.is_some()), "{went:?}");
+    }
+}
+
+#[test]
+fn a_game_that_turns_vsync_off_has_no_frame_overtake_the_queue() {
+    let off = Stretch {
+        interval: 0,
+        ..VSYNCED
+    };
+    let went = went_through(&[VSYNCED, off], 6);
+    let wrong = overtaking(&went);
+    assert!(wrong.is_none(), "{wrong:?}");
+    // Nor is it left behind by it: only its first frame waits for the queue.
+    let longest = longest_wait(&went[1][1..]);
+    assert!(longest <= ONE_BEHIND + 1e-6, "{longest:.2}");
+}
+
 #[test]
 fn a_batch_that_passes_through_is_not_held_for_the_frames_before_it() {
     // Frame 4 began before frame 3 by its marker, so its batch has no time

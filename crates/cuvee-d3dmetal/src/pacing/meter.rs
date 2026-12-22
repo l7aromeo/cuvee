@@ -192,6 +192,11 @@ pub struct Meter {
     /// When its frame's copy-out starts ([`Meter::copy_at`]); 0 before the
     /// first.
     copy_at: f64,
+    /// The last frame the vsync queue placed, until one of the meter's goes
+    /// after it: its refresh and its copy-out's start. Both are later than
+    /// the meter's last: a frame due no later than that one, the meter places
+    /// itself.
+    queue: Option<(f64, f64)>,
     /// The latest frame's time before it was rounded to its refresh, so a
     /// pace between refreshes never drifts.
     ideal: Option<f64>,
@@ -262,6 +267,7 @@ impl Default for Meter {
             anchor: None,
             last: None,
             copy_at: 0.0,
+            queue: None,
             ideal: None,
             target: None,
             delay: 0.0,
@@ -548,6 +554,22 @@ impl Meter {
         self.last
     }
 
+    /// The vsync queue ([`fifo`](super::fifo)) placed a frame at the refresh
+    /// at `slot`, copied out at `copy_at`.
+    pub fn queue_placed(&mut self, slot: f64, copy_at: f64) {
+        self.queue = Some((slot, copy_at));
+    }
+
+    /// The meter's next frame goes after the vsync queue's, on screen and in
+    /// its copy-out: every paced one, and one passed through once the game
+    /// has turned vsync off. With vsync on, the queue places that one.
+    pub fn follow_queue(&mut self) {
+        if let Some((slot, copy_at)) = self.queue.take() {
+            self.last = Some(slot);
+            self.copy_at = copy_at;
+        }
+    }
+
     /// When the last scheduled frame's copy-out starts: its lead before its
     /// slot, or before the refresh its delay gave it where the frame before
     /// it takes the refresh right before its slot. It then waits behind that
@@ -820,6 +842,7 @@ impl Meter {
         let Some((content, named)) = self.content_of(index, real) else {
             return decision(self.after_scheduled(anchor, now));
         };
+        self.follow_queue();
         // The earliest refresh whose copy-out has not begun.
         let earliest = self.slot(anchor, now + self.ahead);
         // The need is from the present as it would have come with none held

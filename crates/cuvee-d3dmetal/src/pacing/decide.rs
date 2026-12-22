@@ -391,6 +391,9 @@ impl Pacer {
     /// D3DMetal presented a frame of the ring at `now`.
     pub fn present(&mut self, now: f64) -> (Fate, Decision) {
         self.silent = self.silent.saturating_add(1);
+        if self.interval == 0 {
+            self.meter.follow_queue();
+        }
         if self.passes() {
             let mut decision = self.meter.pass();
             if decision.what == What::Dropped {
@@ -436,6 +439,9 @@ impl Pacer {
         self.note_extra(decision);
         let (copy_at, ahead) = (self.meter.copy_at(), self.ahead());
         let fate = settle(decision, copy_at, &mut self.fifo, self.interval, now, ahead);
+        if let (What::PassThrough, Fate::CopyAt { copy_at, slot }) = (decision.what, fate) {
+            self.meter.queue_placed(slot, copy_at);
+        }
         (fate, decision)
     }
 
@@ -550,11 +556,11 @@ impl Pacer {
     /// never outrun the display; with vsync, also once the queue holds
     /// fewer than the latency; at once otherwise.
     ///
-    /// Without both, a frame still goes behind the last of frame
-    /// generation's. The one after it waits until its copy-out starts. A
-    /// game faster than the display, let on, would put each frame behind the
-    /// one before and stay the whole ring behind for as long as it was that
-    /// fast.
+    /// Without both, a frame still goes behind those scheduled before it,
+    /// the last of frame generation's or of a vsync turned off. The one
+    /// after it waits until its copy-out starts. A game faster than the
+    /// display, let on, would put each frame behind the one before and stay
+    /// the whole ring behind for as long as it was that fast.
     pub fn free_at(&mut self, now: f64) -> f64 {
         if self.passes() {
             return now;
