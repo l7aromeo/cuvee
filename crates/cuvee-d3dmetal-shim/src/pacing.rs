@@ -50,7 +50,8 @@ mod thread;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use cuvee_d3dmetal::pacing::decide::{Mode, PACING_ENV, Said};
+use cuvee_cpu::settings::OWN_FRAMES;
+use cuvee_d3dmetal::pacing::decide::{Mode, Said};
 use cuvee_d3dmetal::pacing::drain::{Ask, DRAIN_ENV, Depth, SPACING_ENV, Spacing};
 use cuvee_d3dmetal::pacing::handoff::{Batch, Handoff};
 use cuvee_d3dmetal::pacing::layers::{Drawn, Turn};
@@ -765,17 +766,18 @@ pub(crate) fn function(id: u32) -> Option<*mut std::ffi::c_void> {
     reflex::function(id)
 }
 
-/// Turns pacing on with the frame generator, in the mode the environment
-/// names. Called once, as the library loads, after the generator's start.
-pub(crate) fn start() {
+/// Turns pacing on with the frame generator, in the mode the game's
+/// environment names, or `settings`, the library's own, where it names none.
+/// Called once, as the library loads, after the generator's start.
+pub(crate) fn start(settings: Mode) {
     if !crate::interpolator::on() {
         return;
     }
-    let setting = std::env::var_os(PACING_ENV);
+    let setting = std::env::var_os(OWN_FRAMES);
     let text = setting.as_ref().map(|s| s.to_string_lossy());
-    let mode = Mode::from_setting(text.as_deref()).unwrap_or_else(|| {
+    let mode = Mode::from_setting(text.as_deref(), settings).unwrap_or_else(|| {
         log::say(format_args!(
-            "pacing: {PACING_ENV}={} names no mode (paced or uncapped); paced",
+            "pacing: {OWN_FRAMES}={} names no mode (paced or uncapped); paced",
             text.as_deref().unwrap_or_default()
         ));
         Mode::Paced

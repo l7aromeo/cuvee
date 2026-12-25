@@ -1,5 +1,5 @@
 //! Apple's D3DMetal behind the library: its lookup function and the two
-//! calls the library changes and passes on.
+//! calls the ray tracing part changes and passes on.
 
 use std::ffi::{CStr, c_void};
 use std::mem::{MaybeUninit, transmute};
@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use cuvee_d3dmetal::nvapi::{self, BuildParams, Call, PrebuildParams, Status};
 
-use crate::log;
+use crate::{conf, log};
 
 windows! {
     /// `nvapi_QueryInterface`.
@@ -34,7 +34,7 @@ pub(crate) struct Calls {
 /// What was found of D3DMetal as the library loaded.
 struct Apple {
     lookup: Lookup,
-    /// `None` when the library must not change anything.
+    /// `None` when the ray tracing part is off or must not change anything.
     calls: Option<Calls>,
 }
 
@@ -59,7 +59,7 @@ extern "C" fn constructor() {
     std::panic::set_hook(Box::new(|_| {}));
     log::start();
     crate::interpolator::start();
-    crate::pacing::start();
+    crate::pacing::start(conf::mode());
     let Some(apple) = find() else {
         log::say(format_args!("D3DMetal's NVAPI was not found, so it is off"));
         return;
@@ -68,20 +68,23 @@ extern "C" fn constructor() {
     if APPLE.set(apple).is_ok() {
         log::say(if active {
             format_args!("in front of D3DMetal, without opacity micromaps")
-        } else {
+        } else if conf::settings().ray_tracing {
             format_args!("in front of D3DMetal, which needs no changes: all passes through")
+        } else {
+            format_args!("in front of D3DMetal, whose ray tracing is as it was")
         });
     }
 }
 
-/// Finds D3DMetal's lookup function, and its geometry calls where the
-/// library is needed.
+/// Finds D3DMetal's lookup function, and its geometry calls where the ray
+/// tracing part is on and needed.
 fn find() -> Option<Apple> {
     let lookup = lookup_function()?;
     // SAFETY: D3DMetal's own function, which takes any id and has run its
     // constructors.
     let ask = |call: Call| unsafe { lookup(call.id()) };
-    let calls = nvapi::needed(|call| !ask(call).is_null()).then(|| {
+    let on = conf::settings().ray_tracing;
+    let calls = (on && nvapi::needed(|call| !ask(call).is_null())).then(|| {
         // SAFETY: D3DMetal gives the functions NVAPI defines for these ids,
         // which take these arguments; neither is null, as `needed` found.
         unsafe {
@@ -111,24 +114,34 @@ pub(crate) fn symbol(name: &CStr) -> *mut c_void {
     /// stays loaded with this library.
     static IMAGE: OnceLock<usize> = OnceLock::new();
     let image = *IMAGE.get_or_init(|| {
-        let mut info = MaybeUninit::<libc::Dl_info>::uninit();
-        let inside = D3D12CreateDevice as *const c_void;
-        // SAFETY: dladdr writes `info` when it answers other than 0, for an
-        // address in a loaded image, and the name is that image's. dlopen
-        // only finds it again, as RTLD_NOLOAD says.
-        unsafe {
-            if libc::dladdr(inside, info.as_mut_ptr()) == 0 {
-                return 0;
-            }
-            let file = info.assume_init().dli_fname;
-            libc::dlopen(file, libc::RTLD_NOW | libc::RTLD_NOLOAD) as usize
-        }
+        let Some(file) = file_of(D3D12CreateDevice as *const c_void) else {
+            return 0;
+        };
+        // SAFETY: a C string; dlopen only finds the loaded image again, as
+        // RTLD_NOLOAD says.
+        unsafe { libc::dlopen(file.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD) as usize }
     });
     if image == 0 {
         return std::ptr::null_mut();
     }
     // SAFETY: a handle dlopen gave, never closed, and a C string.
     unsafe { libc::dlsym(image as *mut c_void, name.as_ptr()) }
+}
+
+/// The file the function at `inside` was loaded from: this library's own or
+/// D3DMetal's, which stay loaded, so their names do too.
+pub(crate) fn file_of(inside: *const c_void) -> Option<&'static CStr> {
+    let mut info = MaybeUninit::<libc::Dl_info>::uninit();
+    // SAFETY: dladdr writes `info` when it answers other than 0, for an
+    // address in a loaded image; the name is that image's, a NUL-terminated
+    // string that stays with it.
+    unsafe {
+        if libc::dladdr(inside, info.as_mut_ptr()) == 0 {
+            return None;
+        }
+        let name = info.assume_init().dli_fname;
+        (!name.is_null()).then(|| CStr::from_ptr(name))
+    }
 }
 
 /// D3DMetal's geometry calls; `None` when nothing is to be changed.

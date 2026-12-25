@@ -18,6 +18,7 @@ mod dxmt;
 mod engine;
 mod error;
 mod frame_generation;
+mod front;
 mod fsx;
 mod games_see;
 mod github;
@@ -34,7 +35,6 @@ mod patch;
 mod paths;
 mod pattern;
 mod pe;
-mod ray_tracing;
 mod reach;
 #[cfg(test)]
 mod real;
@@ -79,6 +79,7 @@ pub use dxmt::{DxmtArmView, DxmtError, DxmtSource, DxmtView, NVAPI_AS_SHIPPED, N
 pub use engine::{Engine, RunnerRunning};
 pub use error::{Blocker, Error, Result};
 pub use frame_generation::FrameGenerationView;
+pub use front::{Cover as FrontCover, LeftOut as FrontLeftOut, View as FrontView};
 pub use games_see::{
     GamesSee, Layer, LayerReport, NamedGame, Remedy, Unsupported, Verdict, shown_driver,
 };
@@ -95,7 +96,6 @@ pub use jobs::{
     JobSink, RunnerResult, TargetOutcome,
 };
 pub use paths::{Paths, sample_disk};
-pub use ray_tracing::{Cover as RayTracingCover, LeftOut as RayTracingLeftOut, RayTracingView};
 pub use reach::{GraphicsLayer, Reach, Reaches};
 pub use report::{FileReport, FileState, Outcome, Report, Summary};
 pub use runner::{Arch, CrossArchitectureView, GptkView, Runner, RunnerKind};

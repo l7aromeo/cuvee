@@ -18,6 +18,7 @@ use crate::downloads;
 use crate::dxmt::{NvapiIdentity, nvapi};
 use crate::error::{Blocker, Error, Result};
 use crate::frame_generation::{self, FrameGenerationView};
+use crate::front::{self, Feature};
 use crate::games_see::{self, GamesSee};
 use crate::github::{DxmtBuilds, GithubClient, GithubError};
 use crate::gptk::mirror::{self, Copier};
@@ -28,7 +29,6 @@ use crate::launcher_env;
 use crate::library::{self, Folder};
 use crate::patch::{self, Codesign, Signer, Target};
 use crate::paths::Paths;
-use crate::ray_tracing;
 use crate::reach::Reaches;
 use crate::report::{FileReport, Outcome, Report, Summary};
 use crate::rosetta_cpu;
@@ -212,13 +212,13 @@ pub struct Engine {
     /// A sample disk's made-up processes, which `processes` lists; None
     /// on a real Mac.
     sample_processes: Option<Arc<SampleProcesses>>,
-    /// The app's own libraries, which the CPU, shader and ray tracing
-    /// switches install beside Wine's ntdll.so: the Intel one, then the Arm
-    /// one; None where the app holds none.
+    /// The app's own libraries, which the switches that need one install
+    /// beside Wine's ntdll.so: the Intel one, then the Arm one; None where
+    /// the app holds none.
     libraries: [Option<PathBuf>; 2],
-    /// The app's own file D3DMetal is opened through, which the ray tracing
-    /// switch installs for both kinds of bottle; None where the app holds
-    /// none.
+    /// The app's own file D3DMetal is opened through, which the switches with
+    /// a part in it install for both kinds of bottle; None where the app
+    /// holds none.
     d3dmetal_library: Option<PathBuf>,
     /// What tells whether Metal's shader limit can be raised.
     shader_probe: Box<dyn Probe>,
@@ -340,7 +340,7 @@ impl Engine {
     }
 
     /// Installs `library`, the app's own file D3DMetal is opened through,
-    /// when the ray tracing switch turns on; without it that cannot.
+    /// when a switch with a part in it turns on; without it none can.
     pub fn with_d3dmetal_library(mut self, library: PathBuf) -> Engine {
         self.d3dmetal_library = Some(library);
         self
@@ -613,24 +613,20 @@ impl Engine {
         Ok(finished(sink, &install, report))
     }
 
-    /// What CrossOver's launcher in `install` holds of the line that turns
-    /// on multi frame generation, and which kinds of bottle can use it.
+    /// What the switch that has Cuvee's library in front of D3DMetal make 3x
+    /// and 4x frame generation holds in `install`, and whom it covers.
     pub fn frame_generation_status(&self, install: &CrossOverInstall) -> FrameGenerationView {
-        let ray_tracing = ray_tracing::view(&self.ray_tracing_files(install), self.signer.as_ref());
         frame_generation::view(
-            &install.launcher_env_files(&self.paths).script,
-            &ray_tracing,
+            &self.front_files(install),
             self.dlss_unavailable(),
+            self.signer.as_ref(),
         )
     }
 
-    /// Has Cuvee's D3DMetal library make 3x and 4x frame generation in
-    /// every D3DMetal bottle of the CrossOver at `runner`, or stop. Refused
-    /// on the conditions any patch of the install is, for Yaagl, and, when
-    /// turning on, where no kind of bottle can use it as the disk reads
-    /// now: a ray tracing switch turned on earlier in the same run counts.
-    /// Turning on puts this Cuvee's library in place of an earlier one's
-    /// first.
+    /// Has Cuvee's library in front of D3DMetal make 3x and 4x frame
+    /// generation in every kind of bottle of the CrossOver at `runner` it
+    /// can, or stop. Refused on the conditions any patch of the install is,
+    /// for Yaagl, and, when turning on, where this Mac keeps DLSS off.
     pub fn set_frame_generation(
         &self,
         runner: &Path,
@@ -639,41 +635,24 @@ impl Engine {
     ) -> Result<JobReport> {
         let install =
             self.crossover_only(runner, "multi frame generation is for CrossOver only")?;
-        let files = install.launcher_env_files(&self.paths);
-        let libraries = self.ray_tracing_files(&install);
-        let view = self.frame_generation_status(&install);
-        let updates = on && view.earlier_library;
-        let (mut existing, mut created) = files.paths();
-        if updates {
-            let (beside, kept) = libraries.wine.paths();
-            existing.extend(beside);
-            created.extend(kept);
-        }
+        let files = self.front_files(&install);
+        let (existing, created) = files.wine.paths();
         self.may_write(&install, &existing, &created)?;
-        let updated = updates.then(|| {
-            sink.step("Updating the library that makes the frames");
-            ray_tracing::update(&libraries, self.signer.as_ref())
-        });
         sink.step(if on {
             "Turning on multi frame generation"
         } else {
             "Turning off multi frame generation"
         });
-        let checker = self.checker.as_ref();
-        let report = match updated {
-            Some(update) => {
-                frame_generation::turn_on_updated(&files.script, &view, update, checker)
-            }
-            None => frame_generation::set(&files.script, &view, on, checker),
-        };
+        let report =
+            frame_generation::set(&files, on, self.dlss_unavailable(), self.signer.as_ref());
         Ok(finished(sink, &install, report))
     }
 
-    /// Paces multi frame generation's frames to the display in every
-    /// D3DMetal bottle of the CrossOver at `runner`, the default, or shows
-    /// them as made. Refused on the conditions any patch of the install is,
-    /// for Yaagl, and, when stopping, while multi frame generation is off as
-    /// the disk reads now: turned on earlier in the same run counts.
+    /// Paces multi frame generation's frames to the display in every kind of
+    /// bottle of the CrossOver at `runner` it is on for, the default, or
+    /// shows them as made. Refused on the conditions any patch of the install
+    /// is, for Yaagl, and, when stopping, while multi frame generation is off
+    /// as the disk reads now: turned on earlier in the same run counts.
     pub fn set_frame_pacing(
         &self,
         runner: &Path,
@@ -681,17 +660,15 @@ impl Engine {
         sink: &dyn JobSink,
     ) -> Result<JobReport> {
         let install = self.crossover_only(runner, "frame pacing is for CrossOver only")?;
-        let files = install.launcher_env_files(&self.paths);
-        let (existing, created) = files.paths();
+        let files = self.front_files(&install);
+        let (existing, created) = files.wine.paths();
         self.may_write(&install, &existing, &created)?;
         sink.step(if paced {
             "Pacing frames to the display"
         } else {
             "Showing frames as made"
         });
-        let view = self.frame_generation_status(&install);
-        let report =
-            frame_generation::set_pacing(&files.script, &view, paced, self.checker.as_ref());
+        let report = frame_generation::set_pacing(&files, paced, self.signer.as_ref());
         Ok(finished(sink, &install, report))
     }
 
@@ -789,8 +766,10 @@ impl Engine {
         }
     }
 
-    fn ray_tracing_files(&self, install: &CrossOverInstall) -> ray_tracing::Files {
-        ray_tracing::Files {
+    /// The files the switches with a part in the library in front of
+    /// D3DMetal read and write in `install`.
+    fn front_files(&self, install: &CrossOverInstall) -> front::Files {
+        front::Files {
             wine: self.library_files(install),
             gptk: gptk::install::current_dir(install),
             d3dmetal_in_arm: install.d3dmetal_in_arm(),
@@ -809,7 +788,7 @@ impl Engine {
     ) -> Result<JobReport> {
         let install =
             self.crossover_only(runner, "fixing ray tracing crashes is for CrossOver only")?;
-        let files = self.ray_tracing_files(&install);
+        let files = self.front_files(&install);
         let (existing, created) = files.wine.paths();
         self.may_write(&install, &existing, &created)?;
         sink.step(if on {
@@ -817,7 +796,7 @@ impl Engine {
         } else {
             "Leaving ray tracing as D3DMetal has it"
         });
-        let report = ray_tracing::set(&files, on, self.signer.as_ref());
+        let report = front::set(&files, Feature::RayTracing, on, self.signer.as_ref());
         Ok(finished(sink, &install, report))
     }
 
@@ -1099,21 +1078,19 @@ impl Engine {
             self.shader_probe.free_bytes(),
             signer,
         );
-        let ray_tracing = ray_tracing::view(&self.ray_tracing_files(install), signer);
+        let front_files = self.front_files(install);
+        let ray_tracing = front::view(&front_files, Feature::RayTracing, signer);
         let (video_decoder, video_reach) =
             video_decoder::view(&self.video_decoder_files(install), signer);
-        let frame_generation = frame_generation::view(
-            &launcher_env_files.script,
-            &ray_tracing,
-            self.dlss_unavailable(),
-        );
+        let frame_generation =
+            frame_generation::view(&front_files, self.dlss_unavailable(), signer);
         let reach = Reaches {
             frame_generation: frame_generation::reach(&frame_generation),
             wineloader: wineloader::reach(&wineloader_files, &wineloader),
             launcher_env: launcher_env::reach(&launcher_env_files, &launcher_env),
             cpu_features: rosetta_cpu::reach(&cpu_folder, &cpu_features),
             shader_cache: shader_cache::reach(&shader_cache),
-            ray_tracing: ray_tracing::reach(&ray_tracing),
+            ray_tracing: front::reach(&ray_tracing),
             video_decoder: video_reach,
         };
         Runner {

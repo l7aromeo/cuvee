@@ -70,7 +70,7 @@ extension AppModel {
     /// nothing to change, which its own line says.
     public func switchLeftAsShipped(_ section: PatchSection, of runner: Runner) -> [String] {
         if section == .shaderCache { return runner.shaderCache?.leftOutLines ?? [] }
-        if section == .rayTracing { return runner.rayTracing?.leftOutLines ?? [] }
+        if let front = frontSwitch(section, of: runner) { return front.leftOutLines }
         guard section == .videoDecoder else { return [] }
         switch runner.videoDecoder {
         case .unsupported?, .anotherVersion?, .missing?, nil: return []

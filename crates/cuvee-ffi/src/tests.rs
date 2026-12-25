@@ -254,7 +254,7 @@ fn runners_are_listed_with_what_the_engine_read() {
     assert_eq!(ray_tracing.report.summary, PatchSummary::Missing);
     assert_eq!(
         (&ray_tracing.intel, &ray_tracing.arm),
-        (&RayTracingCover::Absent, &RayTracingCover::Absent)
+        (&FrontCover::Absent, &FrontCover::Absent)
     );
     let nothing = Reach {
         intel: false,
@@ -2936,66 +2936,60 @@ fn fixing_ray_tracing_in_yaagl_is_refused_before_the_listener_hears_anything() {
 
 #[test]
 fn whom_the_ray_tracing_switch_covers_crosses_as_it_is() {
-    use ::cuvee_core::RayTracingLeftOut as Why;
+    use ::cuvee_core::FrontLeftOut as Why;
     let file = || "D3DMetal".to_owned();
     let reason = || "why".to_owned();
-    let left_out = |why| RayTracingCover::LeftOut { why };
+    let left_out = |why| FrontCover::LeftOut { why };
     let cases = [
-        (core::RayTracingCover::Covered, RayTracingCover::Covered),
-        (core::RayTracingCover::Absent, RayTracingCover::Absent),
+        (core::FrontCover::Covered, FrontCover::Covered),
+        (core::FrontCover::Absent, FrontCover::Absent),
         (
-            core::RayTracingCover::LeftOut(Why::NoRoom),
-            left_out(RayTracingLeftOut::NoRoom),
+            core::FrontCover::LeftOut(Why::NoRoom),
+            left_out(FrontLeftOut::NoRoom),
         ),
         (
-            core::RayTracingCover::LeftOut(Why::UnknownFile {
+            core::FrontCover::LeftOut(Why::UnknownFile {
                 file: file(),
                 reason: reason(),
             }),
-            left_out(RayTracingLeftOut::UnknownFile {
+            left_out(FrontLeftOut::UnknownFile {
                 file: file(),
                 reason: reason(),
             }),
         ),
         (
-            core::RayTracingCover::LeftOut(Why::NoD3dMetal),
-            left_out(RayTracingLeftOut::NoD3dMetal),
+            core::FrontCover::LeftOut(Why::NoD3dMetal),
+            left_out(FrontLeftOut::NoD3dMetal),
         ),
         (
-            core::RayTracingCover::LeftOut(Why::TooOld),
-            left_out(RayTracingLeftOut::TooOld),
+            core::FrontCover::LeftOut(Why::TooOld),
+            left_out(FrontLeftOut::TooOld),
         ),
         (
-            core::RayTracingCover::LeftOut(Why::UnknownD3dMetal {
+            core::FrontCover::LeftOut(Why::UnknownD3dMetal {
                 file: file(),
                 reason: reason(),
             }),
-            left_out(RayTracingLeftOut::UnknownD3dMetal {
+            left_out(FrontLeftOut::UnknownD3dMetal {
                 file: file(),
                 reason: reason(),
             }),
         ),
     ];
     for (cover, crossed) in cases {
-        let view = |intel, arm| core::RayTracingView {
+        let view = |intel, arm| core::FrontView {
             report: core::Report {
                 files: vec![],
                 summary: core::Summary::Patched,
             },
             intel,
             arm,
-            intel_on: true,
-            arm_on: false,
-            earlier: vec![],
         };
-        let absent = || core::RayTracingCover::Absent;
+        let absent = || core::FrontCover::Absent;
         let fix = RayTracing::from(view(cover.clone(), absent()));
-        assert_eq!(
-            (fix.intel, fix.arm),
-            (crossed.clone(), RayTracingCover::Absent)
-        );
+        assert_eq!((fix.intel, fix.arm), (crossed.clone(), FrontCover::Absent));
         let fix = RayTracing::from(view(absent(), cover));
-        assert_eq!((fix.intel, fix.arm), (RayTracingCover::Absent, crossed));
+        assert_eq!((fix.intel, fix.arm), (FrontCover::Absent, crossed));
         assert_eq!(fix.report.summary, PatchSummary::Patched);
     }
 }
@@ -3194,55 +3188,39 @@ fn a_reach_keeps_each_kind_and_its_layer() {
     }
 }
 
-/// Each kind's reason crosses as it is, with why it cannot be turned on
-/// and whether it waits on the ray tracing switch, both worked out from
-/// them.
+/// Each kind's cover, how the frames go out and why this Mac keeps it from
+/// working cross as they are.
 #[test]
-fn the_frame_generation_switch_crosses_with_each_kind_s_reason() {
-    let report = || core::Report {
+fn the_frame_generation_switch_crosses_with_its_covers_and_pacing() {
+    let report = |summary| core::Report {
         files: vec![],
-        summary: core::Summary::Original,
+        summary,
     };
-    // Apart from the first line's, so a mix-up of the two shows.
-    let unpaced = || core::Report {
-        files: vec![],
-        summary: core::Summary::Patched,
-    };
-    let waiting = "Turn on Fix ray tracing crashes too: its library makes the frames.";
-    let both = "Intel bottles: made-up intel reason Arm bottles: made-up arm reason";
-    let cases = [
-        (None, Some("made-up arm reason"), None, false),
-        (
-            Some(waiting),
-            Some("made-up arm reason"),
-            Some(waiting),
-            true,
-        ),
-        (
-            Some("made-up intel reason"),
-            Some("made-up arm reason"),
-            Some(both),
-            false,
-        ),
-    ];
-    for (intel, arm, refusal, waits) in cases {
+    // Each told apart from the others, so a mix-up shows.
+    let (on, unpaced) = (
+        report(core::Summary::PatchedUnsigned),
+        report(core::Summary::Patched),
+    );
+    for dlss_off in [None, Some("made-up reason".to_owned())] {
         let crossed = FrameGeneration::from(core::FrameGenerationView {
-            report: report(),
-            unpaced: unpaced(),
-            intel: intel.map(str::to_owned),
-            arm: arm.map(str::to_owned),
-            earlier_library: !waits,
+            front: core::FrontView {
+                report: on.clone(),
+                intel: core::FrontCover::LeftOut(core::FrontLeftOut::TooOld),
+                arm: core::FrontCover::Absent,
+            },
+            unpaced: unpaced.clone(),
+            dlss_off: dlss_off.clone(),
         });
         assert_eq!(
             crossed,
             FrameGeneration {
-                report: report().into(),
-                unpaced: unpaced().into(),
-                intel: intel.map(str::to_owned),
-                arm: arm.map(str::to_owned),
-                refusal: refusal.map(str::to_owned),
-                waits_on_ray_tracing: waits,
-                earlier_library: !waits,
+                report: on.clone().into(),
+                unpaced: unpaced.clone().into(),
+                intel: FrontCover::LeftOut {
+                    why: FrontLeftOut::TooOld
+                },
+                arm: FrontCover::Absent,
+                dlss_off,
             }
         );
     }

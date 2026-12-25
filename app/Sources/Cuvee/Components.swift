@@ -687,14 +687,22 @@ struct RunnerSwitch: View {
             ForEach(model.switchWarnings(section, for: runner), id: \.self) { warning in
                 Note(text: warning, symbol: "exclamationmark.triangle", tint: .orange).padding(.leading, -22)
                     .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier(
-                        section == .rayTracing ? AccessibilityID.rayTracingWarning : AccessibilityID.shaderCacheWarning)
+                    .accessibilityIdentifier(warningIdentifier)
             }
             ForEach(model.switchLeftAsShipped(section, of: runner), id: \.self) { left in
                 Note(text: left, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(AccessibilityID.switchLeftAsShipped)
             }
+        }
+    }
+
+    /// The identifier of the switch's warnings; only these switches have any.
+    private var warningIdentifier: String {
+        switch section {
+        case .rayTracing: AccessibilityID.rayTracingWarning
+        case .frameGeneration: AccessibilityID.frameGenerationWarning
+        default: AccessibilityID.shaderCacheWarning
         }
     }
 

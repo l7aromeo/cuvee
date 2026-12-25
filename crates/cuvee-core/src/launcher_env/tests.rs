@@ -4,7 +4,6 @@
 
 use super::*;
 use crate::fsx::fs;
-use crate::report::{FileReport, FileState, Outcome};
 use crate::script::PerlCheck;
 use crate::testing::tempdir;
 use std::path::{Path, PathBuf};

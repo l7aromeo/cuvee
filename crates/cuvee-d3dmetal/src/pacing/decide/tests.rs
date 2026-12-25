@@ -617,14 +617,14 @@ fn uncapped_frame_generation_is_never_held_and_shown_as_made() {
 
 #[test]
 fn the_pacing_mode_comes_from_its_setting() {
-    assert_eq!(
-        Mode::from_setting(None),
-        Some(Mode::Paced),
-        "paced by default"
-    );
-    assert_eq!(Mode::from_setting(Some("paced")), Some(Mode::Paced));
-    assert_eq!(Mode::from_setting(Some("uncapped")), Some(Mode::Uncapped));
-    assert_eq!(Mode::from_setting(Some("vsync")), None, "unknown: refused");
+    use Mode::{Paced, Uncapped};
+    for settings in [Paced, Uncapped] {
+        let mode = |value| Mode::from_setting(value, settings);
+        assert_eq!(mode(None), Some(settings), "what the settings pick");
+        assert_eq!(mode(Some("paced")), Some(Paced));
+        assert_eq!(mode(Some("uncapped")), Some(Uncapped));
+        assert_eq!(mode(Some("vsync")), None, "unknown: refused");
+    }
     assert_eq!(Pacer::default().mode(), Mode::Paced);
 }
 

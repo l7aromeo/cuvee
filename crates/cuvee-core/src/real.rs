@@ -60,9 +60,9 @@ use tempfile::TempDir;
 use crate::testing::tempdir;
 
 use crate::crossover::{CrossOverInstall, ProcessProbe};
+use crate::front::d3dmetal::{D3dMetal, look};
 use crate::macho;
 use crate::patch::{Inspection, Site};
-use crate::ray_tracing::d3dmetal::{D3dMetal, look};
 use crate::{Engine, FileState, GpuIdentity, Outcome, Paths, Summary, sites};
 
 mod shipped;
@@ -2220,74 +2220,6 @@ fn the_decoder_line_goes_in_and_out_on_copies_of_each_real_launcher() {
     }
 }
 
-/// On a copy of each CrossOver's launcher, as shipped, the multi frame
-/// generation line goes in once, right before the bottle's variables are
-/// set, the pacing line stacks before it, `perl -c` accepts each result,
-/// pacing again takes its line only, and turning frame generation off
-/// takes both out, giving the shipped bytes back.
-#[test]
-fn the_frame_generation_line_goes_in_and_out_on_copies_of_each_real_launcher() {
-    use crate::script::{self, PerlCheck};
-    for app in [real_app(), crossover_26_app()] {
-        if !have(
-            "frame generation line on a real CrossOver",
-            std::slice::from_ref(&app),
-        ) {
-            continue;
-        }
-        let install = crate::crossover::inspect(&app).unwrap();
-        let dir = tempdir();
-        let paths = Paths::under_home(&dir.path().join("home"));
-        let real = install.launcher_env_files(&paths).script;
-        let copy = launcher_copy(&real, &app, dir.path());
-        shipped_launcher(&copy);
-        let before = fs::read(&copy.installed).unwrap();
-        let on = script::turn(&copy, script::FRAME_GENERATION_EDIT_INDEX, true, &PerlCheck);
-        assert_eq!(on.outcome, Outcome::Patched, "{}: {on:#?}", app.display());
-        let text = fs::read_to_string(&copy.installed).unwrap();
-        let edit = &crate::frame_generation::LAUNCHER_EDIT;
-        let placed = format!("{}\n{}\n", edit.lines[0], edit.anchor);
-        assert_eq!(text.matches(&placed).count(), 1, "{}", app.display());
-        let only_frame_generation = fs::read(&copy.installed).unwrap();
-        let unpaced = script::turn(&copy, script::FRAME_PACING_EDIT_INDEX, true, &PerlCheck);
-        assert_eq!(
-            unpaced.outcome,
-            Outcome::Patched,
-            "{}: {unpaced:#?}",
-            app.display()
-        );
-        let text = fs::read_to_string(&copy.installed).unwrap();
-        let pacing = &crate::frame_generation::PACING_EDIT;
-        let stacked = format!("{}\n{}\n{}\n", pacing.lines[0], edit.lines[0], edit.anchor);
-        assert_eq!(text.matches(&stacked).count(), 1, "{}", app.display());
-        let paced = script::turn(&copy, script::FRAME_PACING_EDIT_INDEX, false, &PerlCheck);
-        assert_eq!(paced.outcome, Outcome::Removed, "{paced:#?}");
-        assert!(
-            fs::read(&copy.installed).unwrap() == only_frame_generation,
-            "{}: pacing again did not give back the launcher with frame generation's line only",
-            app.display()
-        );
-        script::turn(&copy, script::FRAME_PACING_EDIT_INDEX, true, &PerlCheck);
-        let view = crate::frame_generation::FrameGenerationView {
-            report: crate::frame_generation::status(&copy),
-            unpaced: crate::frame_generation::pacing_status(&copy),
-            intel: None,
-            arm: None,
-            earlier_library: false,
-        };
-        let both = crate::frame_generation::set(&copy, &view, false, &PerlCheck);
-        assert!(
-            both.files.iter().all(|f| f.outcome == Outcome::Removed),
-            "{both:#?}"
-        );
-        assert!(
-            fs::read(&copy.installed).unwrap() == before,
-            "{}: taking the lines out did not give back the shipped launcher",
-            app.display()
-        );
-    }
-}
-
 /// Each CrossOver named has the line the launcher variables go after,
 /// read in place; on a copy of its launcher, the block goes in right after
 /// it, beside the WINELOADER line too, `perl -c` accepts the result, and
@@ -2590,15 +2522,17 @@ fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
         let limits = Limits::new(&mac);
         let shader = |size| shader_cache::set(&files, size, &limits, &Codesign);
         let cpu = |on| rosetta_cpu::set(&files.intel, on, &Codesign);
-        // A D3DMetal that takes the fix, whatever this CrossOver has.
+        // A D3DMetal that can be opened through the library, whatever this
+        // CrossOver has.
         let gptk = dir.path().join("apple_gptk");
-        crate::ray_tracing::d3dmetal::testing::opening(&gptk);
-        let ray_tracing_files = crate::ray_tracing::Files {
+        crate::front::d3dmetal::testing::opening(&gptk);
+        let front_files = crate::front::Files {
             wine: files.clone(),
             gptk: Some(gptk),
             d3dmetal_in_arm: true,
         };
-        let ray_tracing = |on| crate::ray_tracing::set(&ray_tracing_files, on, &Codesign);
+        let front = |feature, on| crate::front::set(&front_files, feature, on, &Codesign);
+        use crate::front::Feature::{FrameGeneration, RayTracing};
 
         let shown = shader_cache::view(&files, &limits, None, &Codesign);
         assert_eq!(shown.intel, Cover::Covered, "{}", app.display());
@@ -2606,25 +2540,31 @@ fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
         assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
         let on = cpu(true);
         assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
-        let on = ray_tracing(true);
-        assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
+        for feature in [RayTracing, FrameGeneration] {
+            let on = front(feature, true);
+            assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
+        }
         for folder in &there {
             assert!(verifies(&folder.ntdll.installed));
             assert!(verifies(&folder.library));
             assert!(verifies(&folder.d3dmetal));
             let held = fs::read(&folder.d3dmetal).unwrap();
             assert_ne!(held, unsigned_d3dmetal(), "signing left it as it was");
-            let line = format!("ray_tracing={}\n", crate::digest::sha256_hex(&held));
-            assert!(
-                fs::read_to_string(&folder.settings)
-                    .unwrap()
-                    .ends_with(&line)
+            let lines = format!(
+                "d3dmetal={}\nray_tracing=on\nframe_generation=paced\n",
+                crate::digest::sha256_hex(&held)
             );
+            let settings = fs::read_to_string(&folder.settings).unwrap();
+            assert!(settings.ends_with(&lines), "{settings}");
             let name = [crate::ntdll::library_name(folder.arch()).as_bytes(), b"\0"].concat();
             assert_eq!(count(&read(folder), &name), 1);
         }
         assert_eq!(shader(None).summary, Summary::Original);
-        assert_eq!(ray_tracing(false).summary, Summary::Original);
+        // The one left keeps the library it shares.
+        assert_eq!(front(RayTracing, false).summary, Summary::Original);
+        let left = crate::front::view(&front_files, FrameGeneration, &Codesign);
+        assert_eq!(left.report.summary, Summary::Patched, "{left:#?}");
+        assert_eq!(front(FrameGeneration, false).summary, Summary::Original);
         assert_eq!(
             rosetta_cpu::status(&files.intel, &Codesign).summary,
             Summary::Patched

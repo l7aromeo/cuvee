@@ -18,6 +18,7 @@ doctest = false
 
 # The library does something only on macOS; elsewhere it builds empty.
 [target.'cfg(target_os = "macos")'.dependencies]
+cuvee-cpu = { path = "../cuvee-cpu" }
 cuvee-d3dmetal = { path = "../cuvee-d3dmetal" }
 block2 = "0.6"
 dispatch2 = { version = "0.3", default-features = false, features = ["std", "block2", "objc2"] }

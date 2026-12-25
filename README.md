@@ -270,8 +270,8 @@ nothing, and a switch Cuvee does not support there shows no chips.
     one kind of bottle can have it, a line names the other.
 - *Multi frame generation.* Games that offer DLSS Frame Generation in a
   D3DMetal bottle offer only 2x. The switch lets them offer 3x and 4x too,
-  with every frame between two real ones made by the library *Fix ray
-  tracing crashes* puts beside D3DMetal.
+  with every frame between two real ones made by Cuvee's library for
+  D3DMetal.
   - It reaches each D3DMetal bottle of that CrossOver with DLSS turned on in
     CrossOver's settings for it: D3DMetal makes frames between real ones only
     with DLSS on. Bottles that use DXMT or Wine's own Direct3D cannot use it.
@@ -286,25 +286,23 @@ nothing, and a switch Cuvee does not support there shows no chips.
     than its rate, as a MacBook's 120 Hz screen can in Low Power Mode.
     Off, each frame is shown as soon as it is made, as V-Sync off would:
     a little less lag, but motion looks uneven, and since D3DMetal waits
-    for the display, games make fewer real frames. Off adds a second line
-    to `bin/wine` that sets `CUVEE_MFG_PACING` to `uncapped` before the
-    bottle's own variables, so a bottle that sets `CUVEE_MFG_PACING` itself
-    keeps its own value either way. Where that goes the other way than the
-    switch, a line under it names the bottle.
-  - It reaches the kinds of bottle, Intel or Arm, that *Fix ray tracing
-    crashes* reaches, and needs macOS 26. Where that switch is off, turning
-    both on queues them together: one Apply turns on ray tracing's fix
-    first, then this. If the fix does not finish, this switch waits and
-    says so.
+    for the display, games make fewer real frames. A bottle that sets
+    `CUVEE_MFG_PACING` to `paced` or `uncapped` itself in its
+    `cxbottle.conf` keeps its own choice. Where that goes the other way than
+    the switch, a line under it names the bottle.
+  - It needs macOS 26 and the D3DMetal of the newest Game Porting Toolkit 4,
+    in Intel and Arm bottles alike. As with *Fix ray tracing crashes*, a
+    Game Porting Toolkit install queued in the same Apply lets it turn on.
   - After an update of Cuvee brings a new library, it reads *Earlier
     version*: games still use the old one. *Update* puts the new one in
     place.
-  - The switch adds one line to `bin/wine` that sets `CUVEE_MFG=1` before
-    the bottle's own variables. A bottle that sets `CUVEE_MFG` itself in its
-    `cxbottle.conf` keeps its own choice: `1` has it on there, and `0` keeps
-    D3DMetal's own 2x. Where that goes the other way than the switch, a line
-    under it names the bottle. Nothing in a bottle changes, and turning the
-    switch off takes out that line, and the pacing line with it.
+  - The switch puts the same libraries in place as *Fix ray tracing
+    crashes*, but neither needs the other: each has a setting of its own
+    beside them, and the libraries stay while any switch uses them.
+  - A bottle that sets `CUVEE_MFG` itself in its `cxbottle.conf` keeps its
+    own choice: `1` has it on there, and `0` keeps D3DMetal's own 2x. Where
+    that goes the other way than the switch, a line under it names the
+    bottle. Nothing in a bottle changes.
 
 ## What it changes on your Mac
 
@@ -318,20 +316,20 @@ Cuvee changes files inside software you installed. Read this before using it.
 - **CrossOver's `ntdll.so`** gets a load command for Cuvee's own library,
   which goes beside it with its settings file, `cuvee.conf`, so every Wine
   program of the bottle runs it. The Intel one is `cuvee.dylib`; the Arm one,
-  for compiled shaders and ray tracing only, is `cv`.
-- **Ray tracing.** A second library, `cuvee-d3dmetal.dylib`, goes beside
-  those. A game on D3DMetal then runs it between the game and Apple's
-  D3DMetal, whose own files stay as they are.
+  for compiled shaders and D3DMetal only, is `cv`.
+- **D3DMetal.** While *Fix ray tracing crashes* or *Multi frame generation*
+  is on, a second library, `cuvee-d3dmetal.dylib`, goes beside those. A game
+  on D3DMetal then runs it between the game and Apple's D3DMetal, whose own
+  files stay as they are.
 - **The shader cache.** In a running game the library raises how much Metal
   keeps on disk. The cache itself stays Metal's own file.
 - **Metal's cache folder.** While Keep more compiled shaders is on, the
   launcher block renames Metal's cache folder of a launcher app it starts
   again, in your cache folder, and the library puts it back. The cache
   itself stays Metal's own file.
-- **CrossOver's launcher** (`bin/wine`) gets one line to hide WINELOADER, one
-  that sets `CUVEE_MFG`, and a block that starts launcher apps again, through
-  `/usr/bin/open`, with the bottle's variables. The block reads which
-  variables the app started with.
+- **CrossOver's launcher** (`bin/wine`) gets one line to hide WINELOADER and
+  a block that starts launcher apps again, through `/usr/bin/open`, with the
+  bottle's variables. The block reads which variables the app started with.
 - **Bottles.** It changes `cxbottle.conf` (the card, `D3DM_ENABLE_METALFX`,
   `DXMT_ENABLE_NVEXT`), adds Cuvee's root certificate to `user.reg`, and puts
   DLLs into `system32`. Restore Original takes out only what Cuvee added.

@@ -1,6 +1,6 @@
 use super::super::tests::{built, ray_tracing, reach, reaching, runner};
 use super::*;
-use crate::{RayTracingCover as Cover, RayTracingLeftOut as LeftOut, Summary};
+use crate::{FrontCover as Cover, FrontLeftOut as LeftOut, Summary};
 
 #[test]
 fn needs_gptk_is_off_for_want_of_a_d3dmetal_and_of_a_newer_one() {
@@ -70,7 +70,7 @@ fn frame_generation_earlier_reads_as_an_earlier_version_s_and_turns_on_to_update
         let preview = runner(&runners, CROSSOVER_PREVIEW);
         let line = preview.frame_generation.clone().unwrap();
         (
-            line.report.summary,
+            line.front.report.summary,
             ray_tracing(preview).report.summary.clone(),
         )
     };

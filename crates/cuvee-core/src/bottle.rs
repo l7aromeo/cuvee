@@ -12,8 +12,9 @@
 use crate::fsx::fs;
 use std::path::{Path, PathBuf};
 
+use cuvee_cpu::settings::{Frames, OWN_FRAME_GENERATION, OWN_FRAMES};
+
 use crate::error::{Error, Result};
-use crate::frame_generation::{GENERATOR_ON, UNPACED};
 use crate::fsx;
 use crate::gptk::mirror::{Copier, MirroredDll};
 use crate::identity::{Card, GpuIdentity};
@@ -319,13 +320,15 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
         .value(BACKEND_KEY)
         .map_or(Backend::Unset, Backend::from_name);
     let nvidia_extension = env.value(DXMT_NVIDIA_SWITCH.0) == Some(DXMT_NVIDIA_SWITCH.1);
-    // Whether the bottle's own value of a variable is the one named.
-    let own = |(key, value): (&str, &str)| match backend {
-        Backend::D3DMetal => env.value(key).map(|own| own == value),
+    let own = |key: &str| match backend {
+        Backend::D3DMetal => env.value(key),
         Backend::Dxmt | Backend::Other(_) | Backend::Unset => None,
     };
-    let own_frame_generation = own(GENERATOR_ON);
-    let own_frame_pacing = own(UNPACED).map(|unpaced| !unpaced);
+    let (generator, on) = OWN_FRAME_GENERATION;
+    let own_frame_generation = own(generator).map(|value| value == on);
+    // The library paces frames for a value that names nothing.
+    let own_frame_pacing =
+        own(OWN_FRAMES).map(|value| Frames::named(value) != Some(Frames::Uncapped));
     let judged = |identity: &GpuIdentity| match wanted_for(&backend, nvidia_extension, identity) {
         Err(reason) => BottleIdentity::NotApplicable { reason },
         Ok(wanted) => compare(&wanted, &env.present(&wanted)),

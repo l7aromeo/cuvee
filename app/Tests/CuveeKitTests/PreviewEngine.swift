@@ -813,15 +813,10 @@ public actor PreviewEngine: PatchEngine {
                 runners[index].shaderCache = ShaderCache(state: size == nil ? .original : .patched, size: size)
             case .setRayTracing(_, let on):
                 runners[index].rayTracing = RayTracing(state: on ? .patched : .original)
-                // The library is in, so each kind can use frame generation.
-                if on, runners[index].frameGeneration != nil {
-                    runners[index].frameGeneration?.refusal = nil
-                    runners[index].frameGeneration?.waitsOnRayTracing = false
-                }
             case .setFrameGeneration(_, let on):
                 var line = runners[index].frameGeneration ?? FrameGeneration(state: .original)
                 line.state = on ? .patched : .original
-                // As the engine does, turning it off takes the pacing line out too.
+                // As the engine does, turning it off takes the choice of pacing too.
                 if !on { line.unpaced = .original }
                 runners[index].frameGeneration = line
             case .setFramePacing(_, let paced):

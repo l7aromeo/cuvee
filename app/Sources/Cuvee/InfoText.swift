@@ -202,8 +202,8 @@ enum InfoText {
         run inside the game, which anti-cheat may object to.
 
         Until a change is queued, the switch shows what the files hold now. \(switchPutRight) \
-        Turning it off removes the library for D3DMetal. The other goes too, unless another switch \
-        still uses it.
+        Turning it off takes its setting out. Each library goes too, unless another switch still \
+        uses it, as Multi frame generation does.
         """
 
     static let framePacing = """
@@ -214,10 +214,10 @@ enum InfoText {
         Off, frames go out as soon as they are made, as with V-Sync off. That saves a little lag, but \
         motion looks uneven, and since D3DMetal waits for the display, games make fewer real frames.
 
-        Cuvee adds a line to CrossOver's launcher, bin/wine, that sets CUVEE_MFG_PACING to uncapped \
-        before each bottle's own settings. A bottle that sets CUVEE_MFG_PACING itself, in its \
-        cxbottle.conf, keeps its own value, and a line under the switch names it where that goes the \
-        other way. Turning Multi frame generation off takes this line out too.
+        Cuvee writes the choice to the settings beside its library, for every D3DMetal bottle of this \
+        CrossOver. A bottle that sets CUVEE_MFG_PACING to paced or uncapped itself, in its \
+        cxbottle.conf, keeps its own choice, and a line under the switch names it where that goes the \
+        other way. Turning Multi frame generation off takes the choice out too.
         """
 
     static let frameGeneration = """
@@ -232,17 +232,19 @@ enum InfoText {
         choice: 1 has it on there, and 0 keeps D3DMetal's own 2x. A line under the switch names the \
         bottles where that goes the other way.
 
-        It runs in the library Fix ray tracing crashes puts beside D3DMetal, so it reaches the kinds \
-        of bottle, Intel or Arm, that switch reaches. Where that switch is off, turning both on \
-        queues them together, and one Apply turns on both.
+        It needs macOS 26 and the D3DMetal of the newest Game Porting Toolkit 4. Where this \
+        CrossOver's D3DMetal is missing or too old, a Game Porting Toolkit install queued in its \
+        GPTK row lets the switch turn on in the same Apply.
 
-        Earlier version means the library beside D3DMetal is one an earlier Cuvee put there. It still \
-        makes the frames, so the switch reads on. The Update button beside it puts this version's in \
-        its place.
+        Cuvee adds a load command for its own library to CrossOver's ntdll.so, signed again, and \
+        puts a second library for D3DMetal beside it. No file of D3DMetal changes, and nothing in a \
+        bottle does. Fix ray tracing crashes uses the same libraries, but neither switch needs the \
+        other: each has a setting of its own. Both libraries run inside the game, which anti-cheat \
+        may object to.
 
-        Cuvee adds a line to CrossOver's launcher, bin/wine, that sets CUVEE_MFG=1 before each \
-        bottle's own settings, and signs it again. Nothing in a bottle changes. Turning it off takes \
-        out that line only.
+        Until a change is queued, the switch shows what the files hold now. \(switchPutRight) \
+        Turning it off takes its setting out. Each library goes too, unless another switch still \
+        uses it.
         """
 
     static let videoDecoder = """

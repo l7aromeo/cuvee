@@ -43,9 +43,6 @@ const LEAST_WAIT: f64 = 0.0005;
 /// Placed frames remembered with their content slots until shown: as many
 /// as can be in flight, a full ring at 8x and Core Animation's queue.
 const MOST_PLACED: usize = 2 * MOST_SLOTS;
-/// The environment variable that picks the [`Mode`] until the app's
-/// setting comes: `paced` or `uncapped`, paced when absent.
-pub const PACING_ENV: &str = "CUVEE_MFG_PACING";
 
 /// How frames are shown while frame generation is on: the player's choice,
 /// as V-Sync is in NVIDIA's settings on Windows.
@@ -62,11 +59,13 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// The mode a [`PACING_ENV`] value names: paced when there is none,
-    /// None for a value that names no mode.
-    pub fn from_setting(value: Option<&str>) -> Option<Self> {
+    /// The mode `CUVEE_MFG_PACING` in a game's environment names by its
+    /// `value`, None for one that names no mode. Where there is no value it
+    /// is `settings`, what the library's settings pick.
+    pub fn from_setting(value: Option<&str>, settings: Self) -> Option<Self> {
         match value {
-            None | Some("paced") => Some(Self::Paced),
+            None => Some(settings),
+            Some("paced") => Some(Self::Paced),
             Some("uncapped") => Some(Self::Uncapped),
             Some(_) => None,
         }

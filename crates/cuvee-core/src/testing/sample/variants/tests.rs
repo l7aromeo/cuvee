@@ -133,10 +133,18 @@ fn two_crossovers_has_one_with_cuvee_s_gptk_and_one_with_cuvee_s_identity() {
     assert_eq!(video_decoder(crossover), Summary::Original);
     let frame_generation = |runner: &crate::Runner| {
         let view = runner.frame_generation.as_ref().unwrap();
-        view.report.summary.clone()
+        view.front.report.summary.clone()
     };
     assert_eq!(frame_generation(preview), Summary::Patched);
-    assert_eq!(frame_generation(crossover), Summary::Original);
+    // CrossOver's own D3DMetal is an older one than either switch in front of
+    // it needs.
+    let too_old = "this CrossOver's D3DMetal is too old";
+    assert_eq!(
+        frame_generation(crossover),
+        Summary::Unsupported {
+            reason: too_old.into()
+        }
+    );
     for (runner, size) in [
         (crossover, ShaderCacheSize::Gb5),
         (preview, ShaderCacheSize::Gb20),

@@ -91,6 +91,8 @@ public enum AccessibilityID {
     public static let frameGenerationBadge = "runner-page.frame-generation-badge"
     /// The line under that switch.
     public static let frameGenerationLine = "runner-page.frame-generation-line"
+    /// The warning under that switch: no effect any more, or none on this Mac.
+    public static let frameGenerationWarning = "runner-page.frame-generation-warning"
     /// A note under that switch: the card and DLSS games need for 3x and 4x.
     public static let frameGenerationNote = "runner-page.frame-generation-note"
     /// The button beside a Fixes and features switch's badge where its patch

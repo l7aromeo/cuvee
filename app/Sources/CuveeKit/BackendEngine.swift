@@ -1147,24 +1147,29 @@ extension BackendEngine {
         return SwitchReach(intel: found.intel, arm: found.arm, layer: layer)
     }
 
-    /// The ray tracing fix. Where no bottle can get it, its state reads as
-    /// the one line that says why; where all it needs is another D3DMetal,
-    /// CrossOver's files are still its own.
     static func frameGeneration(_ found: CuveeBackend.FrameGeneration) -> FrameGeneration {
-        FrameGeneration(
-            state: state(found.report.summary), unpaced: state(found.unpaced.summary), refusal: found.refusal,
-            waitsOnRayTracing: found.waitsOnRayTracing, earlierLibrary: found.earlierLibrary)
+        var found = FrameGeneration(
+            state: state(found.report.summary), unpaced: state(found.unpaced.summary), intel: cover(found.intel),
+            arm: cover(found.arm), dlssOff: found.dlssOff)
+        found.state = frontState(of: found)
+        return found
     }
 
     static func rayTracing(_ found: CuveeBackend.RayTracing) -> RayTracing {
         var fix = RayTracing(state: state(found.report.summary), intel: cover(found.intel), arm: cover(found.arm))
-        if case .unsupported = fix.state, let why = fix.unavailable {
-            fix.state = fix.onlyNeedsD3DMetal ? .original : .unsupported(reason: why)
-        }
+        fix.state = frontState(of: fix)
         return fix
     }
 
-    private static func cover(_ cover: RayTracingCover) -> RayTracing.Cover {
+    /// The state of a switch in front of D3DMetal. Where no bottle can get
+    /// it, it reads as the one line that says why; where all it needs is
+    /// another D3DMetal, CrossOver's files are still its own.
+    private static func frontState(of found: some FrontSwitch) -> PatchState {
+        guard case .unsupported = found.state, let why = found.unavailable else { return found.state }
+        return found.onlyNeedsD3DMetal ? .original : .unsupported(reason: why)
+    }
+
+    private static func cover(_ cover: CuveeBackend.FrontCover) -> BottleCover<CuveeKit.FrontLeftOut> {
         switch cover {
         case .covered: .covered
         case .absent: .absent

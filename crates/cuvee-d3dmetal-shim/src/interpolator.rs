@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use cuvee_cpu::settings::OWN_FRAME_GENERATION;
 use cuvee_d3dmetal::mfg::layer::{self, Answer, Backend, Call, Layer};
 use cuvee_d3dmetal::mfg::layer::{Route, route};
 use cuvee_d3dmetal::mfg::trace::{self, Described, Event, Trace};
@@ -41,15 +42,11 @@ use objc2_metal_fx::{MTL4FXFrameInterpolator, MTLFXFrameInterpolatorBase};
 
 use crate::generator::{self, Frame, Generator, Kernels, Object, compute_encoder};
 use crate::marker::Marker;
-use crate::{log, ngx, pacing};
+use crate::{conf, log, ngx, pacing};
 
-/// Whether the frame generator is on: `CUVEE_MFG=1` in the environment and
-/// both methods replaced. Off, the library changes nothing of NGX's or
-/// MetalFX's.
+/// Whether the frame generator is on: turned on ([`turned_on`]) and both
+/// methods replaced. Off, the library changes nothing of NGX's or MetalFX's.
 static ON: AtomicBool = AtomicBool::new(false);
-
-/// The variable that turns the frame generator on.
-const SWITCH: &str = "CUVEE_MFG";
 
 /// The original implementations of the two methods.
 static NEW: OnceLock<Imp> = OnceLock::new();
@@ -123,11 +120,21 @@ pub(crate) fn able() -> bool {
     })
 }
 
-/// Turns the frame generator on when the environment asks for it: replaces
-/// the descriptor's method that makes Metal 4 interpolators. Called once,
-/// as the library loads.
+/// Whether the frame generator is turned on: by the game's environment, or,
+/// where that does not say, by the settings.
+fn turned_on() -> bool {
+    let (variable, on) = OWN_FRAME_GENERATION;
+    std::env::var_os(variable).map_or_else(
+        || conf::settings().frame_generation.is_some(),
+        |value| value == on,
+    )
+}
+
+/// Starts the frame generator where it is turned on: replaces the
+/// descriptor's method that makes Metal 4 interpolators. Called once, as the
+/// library loads.
 pub(crate) fn start() {
-    if std::env::var_os(SWITCH).is_none_or(|value| value != "1") {
+    if !turned_on() {
         return;
     }
     const DESCRIPTOR: &CStr = c"MTLFXFrameInterpolatorDescriptor";

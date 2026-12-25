@@ -97,7 +97,8 @@ mod apple {
     }
 }
 
-use cuvee_d3dmetal::pacing::decide::PACING_ENV;
+use cuvee_cpu::settings::OWN_FRAMES;
+use cuvee_d3dmetal::pacing::decide::Mode;
 use cuvee_d3dmetal::pacing::drain::{Ask, STEADY};
 use cuvee_d3dmetal::pacing::meter::MOST_PLAIN;
 use cuvee_d3dmetal::pacing::reflex::{SET_ASYNC_FRAME_MARKER, SET_LATENCY_MARKER, Seen};
@@ -169,11 +170,11 @@ fn start(mode: Option<&str>) {
     // the variable before any thread of pacing's is started.
     unsafe {
         match mode {
-            Some(mode) => std::env::set_var(PACING_ENV, mode),
-            None => std::env::remove_var(PACING_ENV),
+            Some(mode) => std::env::set_var(OWN_FRAMES, mode),
+            None => std::env::remove_var(OWN_FRAMES),
         }
     }
-    pacing::start();
+    pacing::start(Mode::Paced);
 }
 
 /// The class name of `object`.

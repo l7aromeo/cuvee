@@ -28,14 +28,14 @@ pub use types::{
     BottleResult, Card, Copier, CrossArchitectureFolder, DllSignature, DxmtArmView,
     DxmtBottleResult, DxmtBottles, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport,
     DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView,
-    FileOutcome, FileReport, FileState, FrameGeneration, GamesSee, GptkBottleResult, GptkBottles,
-    GptkFolder, GptkInstallResult, GptkJobReport, GptkKind, GptkLicence, GptkRelease, GptkResult,
-    GptkSource, GraphicsLayer, IntelOnlyBuild, JobReport, Layer, LayerReport, LeftHandler,
-    ListingDate, MirroredDll, NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places,
-    QuitOutcome, QuitResult, RayTracing, RayTracingCover, RayTracingLeftOut, Reach, Reaches,
-    Remedy, Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache,
-    ShaderCacheCover, ShaderCacheLeftOut, SignatureState, TargetOutcome, Unsupported, Verdict,
-    WineProcess, WithheldBuild, WithheldRelease,
+    FileOutcome, FileReport, FileState, FrameGeneration, FrontCover, FrontLeftOut, GamesSee,
+    GptkBottleResult, GptkBottles, GptkFolder, GptkInstallResult, GptkJobReport, GptkKind,
+    GptkLicence, GptkRelease, GptkResult, GptkSource, GraphicsLayer, IntelOnlyBuild, JobReport,
+    Layer, LayerReport, LeftHandler, ListingDate, MirroredDll, NamedGame, NvapiIdentity,
+    PatchReport, PatchSummary, Places, QuitOutcome, QuitResult, RayTracing, Reach, Reaches, Remedy,
+    Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover,
+    ShaderCacheLeftOut, SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess,
+    WithheldBuild, WithheldRelease,
 };
 
 pub use words::{

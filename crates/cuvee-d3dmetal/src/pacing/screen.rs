@@ -123,7 +123,7 @@ impl Told {
         if self.fastest > 0.0 {
             Some(self.fastest)
         } else {
-            (self.most > 0).then(|| 1.0 / self.most as f64)
+            (self.most > 0).then_some(1.0 / self.most as f64)
         }
     }
 

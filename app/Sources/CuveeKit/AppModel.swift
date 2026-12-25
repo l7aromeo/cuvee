@@ -2326,32 +2326,22 @@ public final class AppModel {
         }
     }
 
-    /// The runner whose ray tracing fix `job` turns on but which waited on
-    /// a GPTK install that `jobs`, this run, holds none of or that did not
-    /// finish; nil for any other job, which runs.
+    /// The runner whose switch in front of D3DMetal `job` turns on but which
+    /// waited on a GPTK install that `jobs`, this run, holds none of or that
+    /// did not finish; nil for any other job, which runs.
     private func waitedOnGPTK(_ job: Job, in jobs: [Job]) -> URL? {
-        guard case .setRayTracing(let path, true) = job,
-            let runner = runners.first(where: { $0.path == path }), rayTracingWaitsOnGPTK(runner)
+        let path: URL
+        switch job {
+        case .setRayTracing(let runner, true), .setFrameGeneration(let runner, true): path = runner
+        default: return nil
+        }
+        guard let runner = runners.first(where: { $0.path == path }), waitsOnGPTK(Self.section(of: job), runner)
         else { return nil }
         let installs = jobs.contains {
             if case .installGPTK(_?, _, let runners, _, _, _) = $0 { runners.contains(path) } else { false }
         }
         guard installs else { return path }
         switch results[ResultKey(.gptk, path)] {
-        case .done?, .unchanged?, .partlyDone?: return nil
-        case .refused?, .failed?, .cancelled?, nil: return path
-        }
-    }
-
-    /// The runner whose frame generation `job` turns on but which waited on
-    /// a ray tracing change that `jobs`, this run, holds none of or that did
-    /// not finish; nil for any other job, which runs.
-    private func waitedOnRayTracing(_ job: Job, in jobs: [Job]) -> URL? {
-        guard case .setFrameGeneration(let path, true) = job,
-            let runner = runners.first(where: { $0.path == path }), frameGenerationWaitsOnRayTracing(runner)
-        else { return nil }
-        guard jobs.contains(.setRayTracing(runner: path, on: true)) else { return path }
-        switch results[ResultKey(.rayTracing, path)] {
         case .done?, .unchanged?, .partlyDone?: return nil
         case .refused?, .failed?, .cancelled?, nil: return path
         }
@@ -2538,13 +2528,11 @@ public final class AppModel {
                 }
                 continue
             }
-            if let (waited, why) = waitedOnGPTK(job, in: jobs).map({ ($0, Self.rayTracingWaitedOnGPTK) })
-                ?? waitedOnRayTracing(job, in: jobs).map({ ($0, Self.frameGenerationWaitedOnRayTracing) })
-            {
-                // The switch needed what an earlier job would bring;
+            if let waited = waitedOnGPTK(job, in: jobs) {
+                // The switch needed the D3DMetal an earlier job would bring;
                 // without it the engine is not asked.
-                appendLog("\(name(of: waited)): \(why)")
-                results[rowKey(section, waited, of: job, restoredOn: page)] = .refused(why)
+                appendLog("\(name(of: waited)): \(Self.waitedOnGPTK)")
+                results[rowKey(section, waited, of: job, restoredOn: page)] = .refused(Self.waitedOnGPTK)
                 reportedRows.append(rowKey(section, waited, of: job, restoredOn: page))
                 continue
             }

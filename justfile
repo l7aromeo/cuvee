@@ -64,7 +64,7 @@ _periphery: ffi
     cd app && periphery scan
 
 # Everything a pull request must pass; CI runs exactly this.
-check: check-workflow-tools lint test app-test check-changelog check-cpu-dylib check-d3dmetal-load
+check: check-workflow-tools lint test app-test check-changelog check-cpu-dylib check-d3dmetal-parts check-d3dmetal-load
 
 # The action that installs the tools `just check` needs beyond the runner
 # image, which CI's Check job and the release job both use.
@@ -349,9 +349,10 @@ cpu-dylib:
 # without a library, or the Mac cannot run x86_64 code, what that leaves
 # unchecked is said.
 #
-# The ray tracing part is checked with stand-ins that have the names of
-# Apple's two files and ask getenv (crates/cuvee-cpu-shim/check): what each is
-# told, and that the program and its environment never see it.
+# The part that has D3DMetal opened through cuvee-d3dmetal.dylib is checked
+# with stand-ins that have the names of Apple's two files and ask getenv
+# (crates/cuvee-cpu-shim/check): what each is told, and that the program and
+# its environment never see it.
 #
 # A launcher app's cache folder is checked in a made-up cache folder: with
 # Metal's folder set aside and its place held by an empty file or nothing,
@@ -395,11 +396,11 @@ check-cpu-dylib: cpu-dylib
             "$folder/ask" "${paths[@]}" 2> "$folder/err")" || told="exit $?"
         told="${told//"$folder"/.}"
         if [ "$told" != "$wanted" ]; then
-            echo "$processor, ray tracing, $case: $told, not $wanted" >&2
+            echo "$processor, D3DMetal, $case: $told, not $wanted" >&2
             cat "$folder/err" >&2
             problems=1
         else
-            echo "$processor, ray tracing, $case: $told"
+            echo "$processor, D3DMetal, $case: $told"
         fi
     }
     # Runs the check program as processor $1 beside a cuvee.conf that says
@@ -475,7 +476,7 @@ check-cpu-dylib: cpu-dylib
         cp {{d3dmetal_dylib}} "$front"
         rm "$folder/cuvee.conf"
         asked "$processor" "no cuvee.conf" "shared d3dmetal other" "$nobody"
-        echo "ray_tracing=$digest" > "$folder/cuvee.conf"
+        echo "d3dmetal=$digest" > "$folder/cuvee.conf"
         asked "$processor" on "shared d3dmetal other" \
             "shared:./cuvee-d3dmetal.dylib,- d3dmetal:-,0 other:-,- program:-,- environ:0"
         asked "$processor" "D3DMetal opened by something else" "d3dmetal shared" \
@@ -497,6 +498,80 @@ check-cpu-dylib: cpu-dylib
         held "$processor" "$on" none,stand-in held "empty none"
         held "$processor" "$on" none,folder held "folder(functions.data ) none" \
             "cuvee: Metal's cache folder left: no folder was kept beside it"
+    done
+    exit "$problems"
+
+# Checks that each part of cuvee-d3dmetal.dylib is on by its own line of the
+# cuvee.conf beside it, whatever the other's says, and that a game's
+# environment goes over the file for frame generation. The library is loaded
+# in front of a stand-in for D3DMetal (crates/cuvee-d3dmetal-shim/check), on
+# each processor, and must say under CUVEE_TRACE how frames go out. Where this
+# Mac's MetalFX has no Metal 4 frame interpolator, frame generation is not
+# checked, which is said.
+[doc("Checks that each part of cuvee-d3dmetal.dylib runs only when asked to.")]
+check-d3dmetal-parts: cpu-dylib
+    #!/usr/bin/env bash
+    set -euo pipefail
+    folder="$(cd "$(mktemp -d)" && pwd -P)"
+    trap 'rm -rf "$folder"' EXIT
+    both=(-arch x86_64 -arch arm64 -Wall -Werror)
+    mkdir "$folder/D3DMetal.framework"
+    clang "${both[@]}" -dynamiclib crates/cuvee-d3dmetal-shim/check/d3dmetal.c \
+        -install_name @rpath/D3DMetal.framework/D3DMetal -o "$folder/D3DMetal.framework/D3DMetal"
+    clang "${both[@]}" -fobjc-arc crates/cuvee-d3dmetal-shim/check/parts.m \
+        -framework Foundation -framework Metal -framework MetalFX -rpath "$folder" -o "$folder/parts"
+    cp {{d3dmetal_dylib}} "$folder/library.dylib"
+    problems=0
+    # Loads the library as processor $1 beside a cuvee.conf that says $2, or
+    # none when it is "none", with the further arguments as variables: the
+    # ray tracing part must be $3, and frame generation $4: "off", or on with
+    # its frames "paced" or "uncapped".
+    expect() {
+        processor=$1; conf=$2; ray_tracing=$3; frames=$4; shift 4
+        rm -f "$folder/cuvee.conf"
+        if [ "$conf" != none ]; then printf "$conf" > "$folder/cuvee.conf"; fi
+        told="$(/usr/bin/arch "-$processor" /usr/bin/env "$@" CUVEE_TRACE=1 "$folder/parts" "$folder/library.dylib" \
+            2> "$folder/err")" || told="exit $?"
+        generation=on
+        if [ "$frames" = off ]; then generation=off; fi
+        case "$told" in
+            *"no interpolator") generation=none ;;
+            *"frame generation on")
+                case "$(grep '^cuvee: pacing is on: ' "$folder/err")" in
+                    *uncapped*) how=uncapped ;;
+                    *) how=paced ;;
+                esac
+                told="$told, $how"
+                ;;
+        esac
+        case "$generation" in
+            none) wanted="ray tracing $ray_tracing, no interpolator" ;;
+            off) wanted="ray tracing $ray_tracing, frame generation off" ;;
+            on) wanted="ray tracing $ray_tracing, frame generation on, $frames" ;;
+        esac
+        if [ "$told" != "$wanted" ]; then
+            echo "$processor, cuvee.conf $conf, $*: $told, not $wanted" >&2
+            cat "$folder/err" >&2
+            problems=1
+        else
+            echo "$processor, cuvee.conf $conf, ${*:-no variables}: $told"
+        fi
+    }
+    for processor in x86_64 arm64; do
+        if ! /usr/bin/arch "-$processor" /usr/bin/true 2> /dev/null; then
+            echo "$processor: skipped, this Mac cannot run it"
+            continue
+        fi
+        expect "$processor" none off off
+        expect "$processor" 'd3dmetal=0\n' off off
+        expect "$processor" 'ray_tracing=on\n' on off
+        expect "$processor" 'frame_generation=paced\n' off paced
+        expect "$processor" 'frame_generation=uncapped\n' off uncapped
+        expect "$processor" 'ray_tracing=on\nframe_generation=uncapped\n' on uncapped
+        expect "$processor" 'ray_tracing=on\nframe_generation=paced\n' on off CUVEE_MFG=0
+        expect "$processor" 'ray_tracing=on\n' on paced CUVEE_MFG=1
+        expect "$processor" 'frame_generation=paced\n' off uncapped CUVEE_MFG_PACING=uncapped
+        expect "$processor" 'frame_generation=uncapped\n' off paced CUVEE_MFG_PACING=paced
     done
     exit "$problems"
 

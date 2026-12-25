@@ -47,17 +47,12 @@ final class FixesAndFeaturesTests: UITestCase {
         name: "Fix ray tracing crashes", toggle: AccessibilityID.rayTracingSwitch,
         badge: AccessibilityID.rayTracingBadge, line: AccessibilityID.rayTracingLine,
         queued: "Queued to run games without NVIDIA's opacity micromaps.")
-    /// Queued as it is where it waits on the ray tracing fix queued before it.
     static let frameGeneration = Switch(
         name: "Multi frame generation", toggle: AccessibilityID.frameGenerationSwitch,
         badge: AccessibilityID.frameGenerationBadge, line: AccessibilityID.frameGenerationLine,
-        queued:
-            "Queued to make 3x and 4x frames in D3DMetal bottles with DLSS on, once ray tracing crashes are fixed.")
+        queued: "Queued to make 3x and 4x frames in D3DMetal bottles with DLSS on.")
     /// Every switch, in the row's order.
     static let all = [wineloader, launcherEnv, cpuFeatures, videoDecoder, shaderCache, rayTracing, frameGeneration]
-    /// Why the frame generation switch is held where the ray tracing fix is
-    /// off, as the engine says it.
-    static let waitsOnRayTracing = "Turn on Fix ray tracing crashes too: its library makes the frames."
 
     static let crossOver = "CrossOver"
     /// The titles of the rows around Fixes and features.
@@ -83,15 +78,8 @@ final class FixesAndFeaturesTests: UITestCase {
         let row = try openRow(of: Self.preview, in: app)
         for item in Self.all {
             let toggle = try expect(item, in: row, of: Self.preview, on: false, badge: "Not patched")
-            // Frame generation waits on the ray tracing fix, off here too.
-            let turns = item.toggle != Self.frameGeneration.toggle
-            XCTAssertEqual(
-                toggle.isEnabled, turns, "\(item.name) turns or is held otherwise where CrossOver ships its files")
+            XCTAssertTrue(toggle.isEnabled, "\(item.name) cannot be turned on where CrossOver ships its files")
         }
-        let held = row.descendants(matching: .any).identified(Self.frameGeneration.line)
-        XCTAssertTrue(
-            held.staticTexts.showing(Self.waitsOnRayTracing).waitForExistence(timeout: Self.timeout),
-            "the frame generation switch does not say it waits on ray tracing")
         // The switches sit one under another, in the row's order.
         let tops = Self.all.map { row.descendants(matching: .any).identified($0.toggle).frame.minY }
         XCTAssertEqual(tops, tops.sorted(), "the switches are not in the row's order")
@@ -425,36 +413,27 @@ final class FixesAndFeaturesTests: UITestCase {
         try applyOnly(Self.rayTracing)
     }
 
-    /// Turned on after the ray tracing fix, the frame generation switch
-    /// queues with it, and one Apply turns on both: Done under each, both
-    /// badges Patched, and the line about DLSS under it.
-    func testFrameGenerationTurnsOnWithRayTracingInOneApply() throws {
-        let app = try launchListed()
-        let row = try openRow(of: Self.preview, in: app)
-        let toggle = row.descendants(matching: .any).identified(Self.frameGeneration.toggle)
-        XCTAssertTrue(toggle.waitForExistence(timeout: Self.timeout), "no frame generation switch")
-        XCTAssertFalse(toggle.isEnabled, "frame generation turns without the ray tracing fix")
-        clickInView(row.descendants(matching: .any).identified(Self.rayTracing.toggle), in: app)
-        XCTAssertTrue(wait { toggle.isEnabled }, "the queued ray tracing fix does not let frame generation turn")
-        clickInView(toggle, in: app)
-        let line = row.descendants(matching: .any).identified(Self.frameGeneration.line)
-        XCTAssertTrue(
-            line.staticTexts.showing(Self.frameGeneration.queued).waitForExistence(timeout: Self.timeout),
-            "frame generation's queued line")
-        app.buttons.labeled("Apply").click()
-        for item in [Self.rayTracing, Self.frameGeneration] {
-            let note = row.descendants(matching: .any).identified(item.line)
-            XCTAssertTrue(
-                note.staticTexts.showing(Self.done).waitForExistence(timeout: Self.timeout),
-                "no Done under \(item.name)")
-            let badge = row.descendants(matching: .any).identified(item.badge)
-            XCTAssertTrue(wait { badge.value as? String == item.patched }, "\(item.name)'s badge")
-        }
+    /// The frame generation switch's Apply brings its library itself, with
+    /// the ray tracing fix off, and the line about DLSS shows under it.
+    func testFrameGenerationTurnsOnAloneAndSaysWhatItNeeds() throws {
+        let row = try applyOnly(Self.frameGeneration)
         let dlss = row.descendants(matching: .any).identified(AccessibilityID.frameGenerationNote)
             .staticTexts.showing(
                 "Each bottle needs DLSS turned on in CrossOver's settings for it. A bottle that sets CUVEE_MFG=0 "
                     + "keeps D3DMetal's own 2x.")
         XCTAssertTrue(dlss.waitForExistence(timeout: Self.timeout), "no line about DLSS under the switch")
+    }
+
+    /// With both on, turning the ray tracing fix off leaves frame generation
+    /// on, with the library they share.
+    func testTurningRayTracingOffLeavesFrameGenerationOn() throws {
+        let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
+        let row = try openRow(of: Self.preview, in: app)
+        clickInView(row.descendants(matching: .any).identified(Self.rayTracing.toggle), in: app)
+        app.buttons.labeled("Apply").click()
+        let badge = row.descendants(matching: .any).identified(Self.rayTracing.badge)
+        XCTAssertTrue(wait { badge.value as? String == "Not patched" }, "the ray tracing fix is still there")
+        try expect(Self.frameGeneration, in: row, of: Self.preview, on: true, badge: "Patched")
     }
 
     /// frameGenerationEarlier has both switches on over an earlier Cuvee's
@@ -528,8 +507,9 @@ final class FixesAndFeaturesTests: UITestCase {
 
     /// Turns `item` alone on CrossOver Preview as it ships and applies:
     /// Done under it and its badge reads Patched; the others keep no line
-    /// and read Not patched.
-    private func applyOnly(_ item: Switch, line: UInt = #line) throws {
+    /// and read Not patched. Returns the row.
+    @discardableResult
+    private func applyOnly(_ item: Switch, line: UInt = #line) throws -> XCUIElement {
         let app = try launchListed()
         let row = try openRow(of: Self.preview, in: app)
         clickInView(row.descendants(matching: .any).identified(item.toggle), in: app)
@@ -543,15 +523,14 @@ final class FixesAndFeaturesTests: UITestCase {
             wait { badge.value as? String == item.patched }, "\(item.name)'s badge does not read the disk again",
             line: line)
         for other in Self.all where other.toggle != item.toggle {
-            // Frame generation's line says what it waits on, if it does.
             XCTAssertFalse(
-                other.toggle != Self.frameGeneration.toggle
-                    && row.descendants(matching: .any).identified(other.line).exists,
+                row.descendants(matching: .any).identified(other.line).exists,
                 "\(other.name), which did not change, has a line", line: line)
             XCTAssertEqual(
                 row.descendants(matching: .any).identified(other.badge).value as? String, "Not patched",
                 "\(other.name)'s badge", line: line)
         }
+        return row
     }
 
     // MARK: - Keep more compiled shaders

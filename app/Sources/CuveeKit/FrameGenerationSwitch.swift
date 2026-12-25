@@ -1,74 +1,49 @@
 import Foundation
 
-/// What the engine found of a CrossOver's multi frame generation switch: the
-/// state of its line in the launcher, whether some kind of bottle can use
-/// it, and whether an earlier Cuvee's library makes its frames.
-public struct FrameGeneration: Sendable, Hashable {
-    /// The line's state in CrossOver's launcher, bin/wine; an earlier
-    /// version's where the line is on over an earlier Cuvee's library.
+/// What the engine found of a CrossOver's multi frame generation switch.
+public struct FrameGeneration: Sendable, Hashable, FrontSwitch {
+    /// Whether one kind of bottle can get it.
+    public typealias Cover = BottleCover<FrontLeftOut>
+
     public var state: PatchState
-    /// The state of the line that leaves its frames unpaced: original while
-    /// they are paced to the display, the default.
+    /// The state of the setting that leaves its frames unpaced: original
+    /// while they are paced to the display, the default.
     public var unpaced: PatchState
-    /// Why it cannot be turned on, in the engine's words: no kind of bottle
-    /// can use it. Nil where one can.
-    public var refusal: String?
-    /// No kind can use it yet, and some kind waits only on Fix ray tracing
-    /// crashes: turned on first in the same Apply, this switch can turn on.
-    public var waitsOnRayTracing: Bool
-    /// An earlier Cuvee's library makes the frames, line or no line: turning
-    /// the switch on puts this one's in place first.
-    public var earlierLibrary: Bool
+    public var intel: Cover
+    public var arm: Cover
+    /// Why this Mac keeps it from working, in the engine's words: DLSS is
+    /// off. Nil where it can work.
+    public var dlssOff: String?
 
     public init(
-        state: PatchState, unpaced: PatchState = .original, refusal: String? = nil, waitsOnRayTracing: Bool = false,
-        earlierLibrary: Bool = false
+        state: PatchState, unpaced: PatchState = .original, intel: Cover = .covered, arm: Cover = .covered,
+        dlssOff: String? = nil
     ) {
         self.state = state
         self.unpaced = unpaced
-        self.refusal = refusal
-        self.waitsOnRayTracing = waitsOnRayTracing
-        self.earlierLibrary = earlierLibrary
+        self.intel = intel
+        self.arm = arm
+        self.dlssOff = dlssOff
     }
+
+    static let what = "multi frame generation"
+    static let needsD3DMetal = "which frame generation needs"
 }
 
-/// The switch that has Cuvee's D3DMetal library make 3x and 4x frame
-/// generation in a CrossOver's D3DMetal bottles. It queues as the other
-/// switches do (RunnerSwitches.swift); where only Fix ray tracing crashes is
-/// off, turning that on in the same Apply lets it turn on, as ray tracing
-/// waits on a GPTK install.
+/// The switch that has Cuvee's library in front of D3DMetal make 3x and 4x
+/// frame generation in a CrossOver's D3DMetal bottles. It queues as the other
+/// switches do (RunnerSwitches.swift).
 extension AppModel {
     /// What changing `runner`'s switch to `choice` does; unavailable, with
-    /// why, where it cannot. Turning it off always can.
+    /// why, where it cannot.
     func frameGenerationEligibility(of runner: Runner, to choice: SwitchChoice) -> Eligibility {
-        guard let switchState = runner.frameGeneration else {
+        guard let found = runner.frameGeneration else {
             return .unavailable(Self.frameGenerationCrossOverOnly)
         }
-        switch switchState.state {
-        case .missing: return .unavailable(Self.launcherEnvNotFound)
-        case .unsupported(let reason), .anotherVersion(let reason): return .unavailable(reason)
-        case .original, .patched, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity: break
-        }
-        guard choice != .off else { return .change(Self.frameGenerationTurnOff) }
-        guard let refusal = switchState.refusal else {
-            let updates = switchState.state == .patchedEarlierIdentity
-            return .change(updates ? Self.frameGenerationUpdate : Self.frameGenerationTurnOn)
-        }
-        if switchState.waitsOnRayTracing, rayTracingQueuedOn(runner) {
-            return .change(Self.frameGenerationTurnOnAfterRayTracing)
-        }
-        return .unavailable(refusal)
-    }
-
-    /// Whether the switch on `runner` waits on the ray tracing switch in
-    /// the same run: no kind of bottle can use it before.
-    func frameGenerationWaitsOnRayTracing(_ runner: Runner) -> Bool {
-        runner.frameGeneration?.waitsOnRayTracing ?? false
-    }
-
-    /// Whether Apply turns on Fix ray tracing crashes in `runner`.
-    private func rayTracingQueuedOn(_ runner: Runner) -> Bool {
-        isSelected(runner.path, in: .rayTracing) && switchTarget(.rayTracing, of: runner) != .off
+        let updates = found.state == .patchedEarlierIdentity
+        return frontEligibility(
+            found, of: runner, to: choice, turnOn: updates ? Self.frameGenerationUpdate : Self.frameGenerationTurnOn,
+            turnOff: Self.frameGenerationTurnOff, held: found.dlssOff)
     }
 
     /// The lines under the switch. While it is shown on: games offer 3x and
@@ -77,7 +52,8 @@ extension AppModel {
     public func frameGenerationNotes(for runner: Runner) -> [String] {
         guard runner.frameGeneration != nil else { return [] }
         guard switchShown(.frameGeneration, for: runner) else {
-            // Without the ray tracing fix no library is there to make frames.
+            // The library that would make the frames stays only for the other
+            // switch it has a part of.
             guard switchShown(.rayTracing, for: runner) else { return [] }
             let on = names(on: runner, whose: \.ownFrameGeneration, is: true)
             return on.map { [Self.frameGenerationStaysOn(in: $0)] } ?? []
@@ -100,32 +76,22 @@ extension AppModel {
     /// What the queued change does to `runner`, for Review.
     func frameGenerationReviewItem(_ key: ResultKey, of runner: Runner) -> ReviewItem {
         let on = switchTarget(.frameGeneration, of: runner) != .off
-        // Over an earlier library the line is there already.
-        let updatesOnly = on && runner.frameGeneration?.state == .patchedEarlierIdentity
-        let adds = on && !updatesOnly
-        let updates = on && runner.frameGeneration?.earlierLibrary == true
-        let changes = [
-            on ? nil : Self.frameGenerationTakesOut, adds ? Self.frameGenerationAdds : nil,
-            updates ? Self.frameGenerationReplacesLibrary : nil,
-        ]
+        let updates = on && runner.frameGeneration?.state == .patchedEarlierIdentity
         return ReviewItem(
             key: key, title: PatchSection.frameGeneration.title, target: runner.name,
-            does: updatesOnly
+            does: updates
                 ? Self.frameGenerationUpdates : on ? Self.frameGenerationTurnsOn : Self.frameGenerationTurnsOff,
-            downloads: nil, replaces: changes.compactMap { $0 }.joined(separator: " "),
-            keeps: adds ? Self.switchKeeps : nil, cannotKeep: nil)
+            downloads: nil,
+            replaces: updates
+                ? Self.frameGenerationReplacesLibrary : on ? Self.rayTracingChanges : Self.rayTracingPutsBack,
+            keeps: on ? Self.switchKeeps : nil, cannotKeep: nil)
     }
 
     static let frameGenerationTurnOn = "make 3x and 4x frames in D3DMetal bottles with DLSS on"
-    static let frameGenerationTurnOnAfterRayTracing = "\(frameGenerationTurnOn), once ray tracing crashes are fixed"
     static let frameGenerationUpdate = "make 3x and 4x frames with this version of Cuvee's library"
     static let frameGenerationTurnOff = "leave games D3DMetal's own 2x frame generation"
     nonisolated public static let frameGenerationCrossOverOnly =
         "Only CrossOver's bottles can load Cuvee's D3DMetal library."
-    /// The row's line where the switch waited on a ray tracing change in
-    /// the same run that did not finish: nothing was asked of the engine.
-    static let frameGenerationWaitedOnRayTracing =
-        "Not changed: it waited on Fix ray tracing crashes, which did not finish."
     nonisolated public static func frameGenerationNeedsRTX50(_ card: Card) -> String {
         "Games offer 3x and 4x only on an RTX 50 card, and this CrossOver tells games it is an \(card.title). "
             + "Pick the RTX 5090 in GPU identity."
@@ -148,22 +114,18 @@ extension AppModel {
     nonisolated static let frameGenerationUpdates =
         "Has this version of Cuvee's D3DMetal library make the frames between real ones, in place of an earlier one."
     nonisolated static let frameGenerationReplacesLibrary =
-        "Puts this version's cuvee-d3dmetal.dylib in place of the one an earlier Cuvee put beside Wine."
+        "Puts this version's libraries in place of the ones an earlier Cuvee put beside Wine."
     nonisolated static let frameGenerationTurnsOff = "Games get D3DMetal's own 2x frame generation again."
-    nonisolated static let frameGenerationAdds =
-        "Adds a line to CrossOver's launcher, bin/wine, that sets CUVEE_MFG=1 before each bottle's own settings."
-    nonisolated static let frameGenerationTakesOut = "Takes that line out of bin/wine again."
 }
 
 /// The switch under multi frame generation that paces its frames to the
-/// display, on by default. Off writes a line that sets
-/// CUVEE_MFG_PACING=uncapped beside multi frame generation's own, so frames
-/// are shown as made, as with V-Sync off. It shows only while multi frame
-/// generation does, can only be turned off while that is on or queued on,
-/// and turning that off takes both lines out.
+/// display, on by default. Off, the setting that turns multi frame generation
+/// on says so, and frames are shown as made, as with V-Sync off. It shows
+/// only while multi frame generation does, can only be turned off while that
+/// is on or queued on, and turning that off takes the choice with it.
 extension AppModel {
-    /// Off while the line that leaves frames unpaced is in place, as another
-    /// switch reads on while its patch is.
+    /// Off while the setting that leaves frames unpaced is in place, as
+    /// another switch reads on while its patch is.
     func framePacingOnDisk(_ runner: Runner) -> SwitchChoice {
         switchInPlace(.framePacing, runner) ? .off : .on
     }
@@ -187,22 +149,15 @@ extension AppModel {
     /// What changing `runner`'s switch to `choice` does; unavailable, with
     /// why, where it cannot. Pacing again always can.
     func framePacingEligibility(of runner: Runner, to choice: SwitchChoice) -> Eligibility {
-        guard let frameGeneration = runner.frameGeneration else {
-            return .unavailable(Self.frameGenerationCrossOverOnly)
-        }
-        switch frameGeneration.unpaced {
-        case .missing: return .unavailable(Self.launcherEnvNotFound)
-        case .unsupported(let reason), .anotherVersion(let reason): return .unavailable(reason)
-        case .original, .patched, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity: break
-        }
+        guard runner.frameGeneration != nil else { return .unavailable(Self.frameGenerationCrossOverOnly) }
         guard choice == .off else { return .change(Self.framePacingTurnOn) }
         return switchShown(.frameGeneration, for: runner)
             ? .change(Self.framePacingTurnOff) : .unavailable(Self.framePacingNeedsFrameGeneration)
     }
 
     /// Drops a queued change to the pacing switch of `runner` while multi
-    /// frame generation is shown off: turning that off takes the pacing
-    /// line out with its own.
+    /// frame generation is shown off: turning that off takes the choice of
+    /// pacing with it.
     func dropFramePacingWithoutFrameGeneration(of runner: Runner) {
         guard !switchShown(.frameGeneration, for: runner) else { return }
         setSelected(false, runner.path, in: .framePacing)
@@ -214,13 +169,12 @@ extension AppModel {
         return ReviewItem(
             key: key, title: PatchSection.framePacing.title, target: runner.name,
             does: paced ? Self.framePacingTurnsOn : Self.framePacingTurnsOff, downloads: nil,
-            replaces: paced ? Self.framePacingTakesOut : Self.framePacingAdds, keeps: paced ? nil : Self.switchKeeps,
-            cannotKeep: nil)
+            replaces: Self.framePacingChanges, keeps: nil, cannotKeep: nil)
     }
 
     static let framePacingTurnOn = "pace frames to the display again"
-    /// The pacing switch's badge while bin/wine holds no pacing line: paced
-    /// frames are the default, so nothing is patched.
+    /// The pacing switch's badge while no setting leaves frames unpaced:
+    /// paced frames are the default, so nothing is patched.
     nonisolated public static let framePacingDefaultBadge = "Default"
     static let framePacingTurnOff = "show frames as they are made, without pacing"
     nonisolated public static let framePacingNeedsFrameGeneration =
@@ -242,8 +196,5 @@ extension AppModel {
         "Paces the frames multi frame generation makes to the display again, evenly spaced."
     nonisolated static let framePacingTurnsOff =
         "Shows frames as they are made, as with V-Sync off: a little less lag, uneven motion."
-    nonisolated static let framePacingAdds =
-        "Adds a line to CrossOver's launcher, bin/wine, that sets CUVEE_MFG_PACING=uncapped before each bottle's own "
-        + "settings."
-    nonisolated static let framePacingTakesOut = "Takes that line out of bin/wine again."
+    nonisolated static let framePacingChanges = "Writes the choice to the settings beside Cuvee's library."
 }

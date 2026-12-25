@@ -1,5 +1,5 @@
-//! The scenarios of the switch that fixes ray tracing crashes and of multi
-//! frame generation, which its library makes, each with a CrossOver Preview.
+//! The scenarios of the switches in front of D3DMetal, the one that fixes ray
+//! tracing crashes and multi frame generation, each with a CrossOver Preview.
 
 use super::arm_bottles::d3dmetal_in_arm;
 use super::*;

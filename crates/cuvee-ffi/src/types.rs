@@ -573,80 +573,71 @@ pub struct RayTracing {
     /// unrecognised, and the summary leaves them out unless no kind is
     /// covered or on: only then is it unsupported for being left out.
     pub report: PatchReport,
-    pub intel: RayTracingCover,
-    pub arm: RayTracingCover,
+    pub intel: FrontCover,
+    pub arm: FrontCover,
 }
 
-/// The switch that has Cuvee's D3DMetal library make 3x and 4x frame
-/// generation in every D3DMetal bottle of one CrossOver.
+/// The switch that has Cuvee's library in front of D3DMetal make 3x and 4x
+/// frame generation, on one CrossOver.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FrameGeneration {
-    /// State of its line in the launcher, "bin/wine (Multi frame
-    /// generation)", and while that is on, of each "cuvee-d3dmetal.dylib"
-    /// making its frames that an earlier Cuvee wrote.
+    /// State of the files, the same ones as [`RayTracing::report`]'s.
     pub report: PatchReport,
-    /// State of the line that leaves its frames unpaced, "bin/wine (Pace
-    /// frames to the display)": original while they are paced, the default.
+    /// How its frames go out, by the settings of each kind of bottle it is
+    /// on for, "cuvee.conf" and "cuvee.conf (arm64)": patched where they are
+    /// left unpaced, original while they are paced, the default.
     pub unpaced: PatchReport,
-    /// Why Intel bottles cannot use it; absent where they can.
-    pub intel: Option<String>,
-    /// Why Arm bottles cannot use it; absent where they can.
-    pub arm: Option<String>,
-    /// Why it cannot be turned on: no kind can use it. Absent where one can.
-    pub refusal: Option<String>,
-    /// No kind can use it yet, and some kind waits only on Fix ray tracing
-    /// crashes: turned on first in the same run, this switch can turn on.
-    pub waits_on_ray_tracing: bool,
-    /// The library that makes the frames is one an earlier Cuvee wrote:
-    /// turning this switch on puts this Cuvee's in place first.
-    pub earlier_library: bool,
+    pub intel: FrontCover,
+    pub arm: FrontCover,
+    /// Why this Mac keeps it from working, as a sentence: DLSS is off.
+    /// Absent where it can work.
+    pub dlss_off: Option<String>,
 }
 
 impl From<core::FrameGenerationView> for FrameGeneration {
     fn from(view: core::FrameGenerationView) -> Self {
         FrameGeneration {
-            waits_on_ray_tracing: view.waits_on_ray_tracing(),
-            refusal: view.refusal(),
-            report: view.report.into(),
+            report: view.front.report.into(),
             unpaced: view.unpaced.into(),
-            intel: view.intel,
-            arm: view.arm,
-            earlier_library: view.earlier_library,
+            intel: view.front.intel.into(),
+            arm: view.front.arm.into(),
+            dlss_off: view.dlss_off,
         }
     }
 }
 
-/// Whether one kind of bottle can get the fix, whether or not the switch is
-/// on.
+/// Whether one kind of bottle can have D3DMetal opened through Cuvee's
+/// library in front of it, which some switches are parts of, whether or not
+/// one is on.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum RayTracingCover {
+pub enum FrontCover {
     Covered,
     /// The runner runs no such bottles, or loads no D3DMetal in them.
     Absent,
     LeftOut {
-        why: RayTracingLeftOut,
+        why: FrontLeftOut,
     },
 }
 
-/// Why one kind of bottle cannot get the fix. Each reason is a clause.
-/// Where the switch is on already and D3DMetal is why, it has no effect.
+/// Why one kind of bottle cannot. Each reason is a clause. Where a switch is
+/// on already and D3DMetal is why, it has no effect.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum RayTracingLeftOut {
+pub enum FrontLeftOut {
     /// Its ntdll.so has no room to load Cuvee's library.
     NoRoom,
     /// The switch would write `file`, which is not one Cuvee knows.
     UnknownFile { file: String, reason: String },
     /// The runner has no D3DMetal.
     NoD3dMetal,
-    /// Its D3DMetal is too old for the fix, as those before GPTK 4.0 beta 4
-    /// are.
+    /// Its D3DMetal is too old for the library, as those before GPTK 4.0
+    /// beta 4 are.
     TooOld,
     /// `file` of its D3DMetal is not built as Cuvee knows it.
     UnknownD3dMetal { file: String, reason: String },
 }
 
-impl From<core::RayTracingView> for RayTracing {
-    fn from(view: core::RayTracingView) -> Self {
+impl From<core::FrontView> for RayTracing {
+    fn from(view: core::FrontView) -> Self {
         RayTracing {
             report: view.report.into(),
             intel: view.intel.into(),
@@ -655,27 +646,25 @@ impl From<core::RayTracingView> for RayTracing {
     }
 }
 
-impl From<core::RayTracingCover> for RayTracingCover {
-    fn from(cover: core::RayTracingCover) -> Self {
+impl From<core::FrontCover> for FrontCover {
+    fn from(cover: core::FrontCover) -> Self {
         match cover {
-            core::RayTracingCover::Covered => RayTracingCover::Covered,
-            core::RayTracingCover::Absent => RayTracingCover::Absent,
-            core::RayTracingCover::LeftOut(why) => RayTracingCover::LeftOut { why: why.into() },
+            core::FrontCover::Covered => FrontCover::Covered,
+            core::FrontCover::Absent => FrontCover::Absent,
+            core::FrontCover::LeftOut(why) => FrontCover::LeftOut { why: why.into() },
         }
     }
 }
 
-impl From<core::RayTracingLeftOut> for RayTracingLeftOut {
-    fn from(why: core::RayTracingLeftOut) -> Self {
-        use core::RayTracingLeftOut as Why;
+impl From<core::FrontLeftOut> for FrontLeftOut {
+    fn from(why: core::FrontLeftOut) -> Self {
+        use core::FrontLeftOut as Why;
         match why {
-            Why::NoRoom => RayTracingLeftOut::NoRoom,
-            Why::UnknownFile { file, reason } => RayTracingLeftOut::UnknownFile { file, reason },
-            Why::NoD3dMetal => RayTracingLeftOut::NoD3dMetal,
-            Why::TooOld => RayTracingLeftOut::TooOld,
-            Why::UnknownD3dMetal { file, reason } => {
-                RayTracingLeftOut::UnknownD3dMetal { file, reason }
-            }
+            Why::NoRoom => FrontLeftOut::NoRoom,
+            Why::UnknownFile { file, reason } => FrontLeftOut::UnknownFile { file, reason },
+            Why::NoD3dMetal => FrontLeftOut::NoD3dMetal,
+            Why::TooOld => FrontLeftOut::TooOld,
+            Why::UnknownD3dMetal { file, reason } => FrontLeftOut::UnknownD3dMetal { file, reason },
         }
     }
 }
