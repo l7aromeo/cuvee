@@ -114,3 +114,48 @@ func theWordsNameWhatTheDiskHolds(_ runner: Runner, _ section: PatchSection, _ w
     let after = try runner(model)
     #expect(!model.sections(of: after).contains { model.hasRestore(runner: after, in: $0) })
 }
+
+/// Says every job is done and leaves the disk as it is, with one bottle's
+/// GPTK still to be put back.
+private struct Untouched: PatchEngine {
+    let inner = PreviewEngine(scenario: .typical, stepDelay: .zero)
+    let bottle: URL
+
+    func listRunners() async throws -> [Runner] { try await inner.listRunners() }
+    func inspectRunner(at url: URL) async throws -> Runner { try await inner.inspectRunner(at: url) }
+    func listBottles() async throws -> [Bottle] { try await inner.listBottles().map(kept) }
+    func inspectBottle(at url: URL) async throws -> Bottle { kept(try await inner.inspectBottle(at: url)) }
+    func listDXMTBuilds() async throws -> DXMTListing { try await inner.listDXMTBuilds() }
+    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
+        await inner.listGPTKVersions(session: session)
+    }
+    func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
+        AsyncThrowingStream { continuation in
+            for target in job.targets { continuation.yield(.finished(target: target, .done)) }
+            continuation.finish()
+        }
+    }
+
+    private func kept(_ found: Bottle) -> Bottle {
+        guard found.path == bottle else { return found }
+        var bottle = found
+        bottle.restorable = [.gptk]
+        return bottle
+    }
+}
+
+/// The line goes by the disk, not by the outcome: a row that still holds
+/// something of Cuvee's is not said to be back.
+@Test @MainActor func aRowThatIsNotBackIsNotSaidToBe() async throws {
+    let probe = PreviewEngine(scenario: .typical, stepDelay: .zero)
+    let games = try #require(try await probe.listBottles().first { $0.runner == .crossover && $0.unreadable == nil })
+    let model = AppModel(engine: Untouched(bottle: games.path), sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    await model.restore(games.path, in: .gptk, on: preview)
+    let bottleRow = model.resultKey(of: games.path, in: .gptk, on: preview)
+    #expect(model.results[bottleRow] == .done)
+    #expect(model.restoredLine(at: bottleRow) == nil)
+    await model.restore(preview, in: .wine)
+    #expect(model.results[ResultKey(.wine, preview)] == .done)
+    #expect(model.restoredLine(at: ResultKey(.wine, preview)) == nil)
+}
