@@ -17,7 +17,8 @@
 //! 3. CodeWeavers' own trees are kept once each, under the keep root, before
 //!    they are first replaced, GPTK's with its true original D3DMetal even
 //!    when D3DMetal carries the identity now. A kept tree is never
-//!    overwritten.
+//!    overwritten: where another tree of theirs is in place under the same
+//!    version number, the install is refused.
 //! 4. The new trees are built beside the old ones: copied from the image,
 //!    DLSS under its own name, every unsigned DLL signed with Cuvee's chain,
 //!    the frameworks checked for Apple's signature again, and D3DMetal given
@@ -379,8 +380,14 @@ enum Cross {
 }
 
 /// What installing `payload` does to `cross`, logging why when it leaves
-/// a folder it might have changed.
-fn cross_plan(work: &Work, payload: &Payload, cross: &Path, root: &Certificate) -> Cross {
+/// a folder it might have changed. Refused where CrossOver's own is another
+/// than the one kept for its version.
+fn cross_plan(
+    work: &Work,
+    payload: &Payload,
+    cross: &Path,
+    root: &Certificate,
+) -> Result<Cross, Stop> {
     let kept = cross_kept(work.paths, work.install);
     if payload.arm {
         if !cross.is_dir() {
@@ -388,18 +395,29 @@ fn cross_plan(work: &Work, payload: &Payload, cross: &Path, root: &Certificate) 
                 "CrossArchitecture: not installed, since {} has no lib/{CROSS_DIR} to read it from",
                 work.install.name
             ));
-            return Cross::Leave;
+            return Ok(Cross::Leave);
         }
         let source = cross_source(work.paths, work.install, cross, Some(root));
+        let kept_dir = kept_cross_dir(work.paths, work.install);
+        let record = kept_cross_manifest(work.paths, work.install);
+        if kept
+            && source == GptkSource::CodeWeavers
+            && !tree::is_kept(cross, &kept_dir, &record, &[]).map_err(Stop::Failed)?
+        {
+            return Err(Stop::Refused(tree::another_is_kept(
+                &format!("{}'s own CrossArchitecture", work.install.name),
+                &kept_dir,
+            )));
+        }
         if let GptkSource::Unrecognised { reason } = &source {
             (work.log)(&format!(
                 "{}: replaced without being kept, since it is not CrossOver's own: {reason}",
                 cross.display()
             ));
         }
-        return Cross::Payload {
+        return Ok(Cross::Payload {
             keep: source == GptkSource::CodeWeavers && !kept,
-        };
+        });
     }
     if !cross.is_dir()
         || !matches!(
@@ -407,16 +425,16 @@ fn cross_plan(work: &Work, payload: &Payload, cross: &Path, root: &Certificate) 
             GptkSource::Cuvee { .. }
         )
     {
-        return Cross::Leave;
+        return Ok(Cross::Leave);
     }
     if kept {
-        return Cross::Kept;
+        return Ok(Cross::Kept);
     }
     (work.log)(&format!(
         "{}: Cuvee's CrossArchitecture stays, since CrossOver's own was never kept",
         cross.display()
     ));
-    Cross::Leave
+    Ok(Cross::Leave)
 }
 
 /// Installs `payload`, Apple's release `version`, into the `apple_gptk` of
@@ -436,12 +454,25 @@ pub(crate) fn install(
     let dir = work.dir()?;
     work.repair(&dir)?;
     let cross = cross_dir(&dir);
-    let cross_plan = cross_plan(work, payload, &cross, chain.root());
+    let cross_plan = cross_plan(work, payload, &cross, chain.root())?;
     let before = dlls(&dir, Some(chain.root()));
     let source = source(work.paths, work.install, &dir, &before);
     let target = work.d3dmetal(&dir)?;
     let kept = kept_dir(work.paths, work.install);
-    let keep = source == GptkSource::CodeWeavers && !kept.exists();
+    let own = source == GptkSource::CodeWeavers;
+    let keep = own && !kept.exists();
+    // D3DMetal and its signature may carry the identity, so they say
+    // nothing of the build here.
+    let record = kept_manifest(work.paths, work.install);
+    if own
+        && !keep
+        && !tree::is_kept(&dir, &kept, &record, &IDENTITY_FILES).map_err(Stop::Failed)?
+    {
+        return Err(Stop::Refused(tree::another_is_kept(
+            &format!("{}'s own GPTK", work.install.name),
+            &kept,
+        )));
+    }
     let current = current_original(&target, &dir);
     let original = if keep {
         current.clone().map_err(|reason| {
