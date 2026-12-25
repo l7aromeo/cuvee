@@ -427,3 +427,31 @@ fn a_file_that_is_not_a_manifest_is_refused_naming_it() {
             .contains("could not be read")
     );
 }
+
+#[test]
+fn a_tree_is_the_kept_one_by_its_record_or_without_one_by_the_kept_tree_itself() {
+    let tmp = tempdir();
+    let [now, kept, record] = ["now", "kept", "kept.json"].map(|name| tmp.path().join(name));
+    tree(&now, "vendor's");
+    tree(&kept, "vendor's");
+    assert_eq!(is_kept(&now, &kept, &record, &[]), Ok(true));
+    Manifest::of_tree(&kept, None)
+        .unwrap()
+        .write(&record)
+        .unwrap();
+    assert_eq!(is_kept(&now, &kept, &record, &[]), Ok(true));
+
+    // One file differs: another tree, unless that file is left out.
+    fs::write(now.join("top.txt"), "changed").unwrap();
+    assert_eq!(is_kept(&now, &kept, &record, &[]), Ok(false));
+    assert_eq!(is_kept(&now, &kept, &record, &["top.txt"]), Ok(true));
+    // A file only one of them has counts as well, left out or not.
+    fs::remove_file(now.join("top.txt")).unwrap();
+    assert_eq!(is_kept(&now, &kept, &record, &[]), Ok(false));
+    assert_eq!(is_kept(&now, &kept, &record, &["top.txt"]), Ok(true));
+    fs::write(now.join("more.txt"), "new").unwrap();
+    assert_eq!(is_kept(&now, &kept, &record, &["top.txt"]), Ok(false));
+
+    fs::write(&record, "not a manifest").unwrap();
+    assert!(is_kept(&now, &kept, &record, &[]).is_err());
+}

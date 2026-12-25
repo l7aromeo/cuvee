@@ -666,6 +666,57 @@ fn a_record_of_a_kept_tree_that_is_gone_is_no_kept_tree() {
     assert!(reason.contains("was never kept"), "{reason}");
 }
 
+/// Another tree of CrossOver's under a version number whose tree is kept
+/// already: Restore would put the kept one, of another build, back over it.
+#[test]
+fn another_tree_of_crossover_s_under_the_kept_version_is_refused_and_left_as_it_is() {
+    let f = fixture();
+    f.existing(&Gptk::crossover(ORIGINAL_SITE, 1));
+    let payload = f.payload(&Gptk::image(ORIGINAL_SITE, 2));
+    assert_eq!(f.install(&payload, RELEASE).0, Ok(Done::Changed));
+    fs::remove_dir_all(f.dir()).unwrap();
+    f.existing(&Gptk::crossover(ORIGINAL_SITE, 1));
+    fs::write(f.dir().join(WINE).join("of-the-new-build"), "made up").unwrap();
+    assert_eq!(f.source(), GptkSource::CodeWeavers);
+    let before = f.snapshot();
+    let Err(Stop::Refused(reason)) = f.install(&payload, RELEASE).0 else {
+        panic!("installed over a tree Restore would lose");
+    };
+    assert_eq!(
+        reason,
+        format!(
+            "CrossOver's own GPTK is not the one Cuvee kept for the same version number, so nothing was changed: \
+             Restore would put that other one back. Move {} elsewhere to have this one kept.",
+            f.kept_tree().display()
+        )
+    );
+    assert_eq!(f.snapshot(), before);
+
+    // Out of the way, it leaves room for the new one, which Restore finds.
+    let newer = Manifest::of_tree(&f.dir(), None).unwrap();
+    fs::remove_dir_all(f.kept_tree()).unwrap();
+    assert_eq!(f.install(&payload, RELEASE).0, Ok(Done::Changed));
+    assert_eq!(f.restore().0, Ok(Done::Changed));
+    assert!(newer.matches(&f.dir()).unwrap());
+}
+
+/// The identity in D3DMetal makes a kept tree no other.
+#[test]
+fn the_kept_tree_with_the_identity_in_it_goes_out_again() {
+    let f = fixture();
+    f.existing(&Gptk::crossover(ORIGINAL_SITE, 1));
+    let payload = f.payload(&Gptk::image(ORIGINAL_SITE, 2));
+    assert_eq!(f.install(&payload, RELEASE).0, Ok(Done::Changed));
+    assert_eq!(f.restore().0, Ok(Done::Changed));
+    let report = patch::apply(&f.target(&f.dir()), &Codesigner(true));
+    assert_eq!(report.outcome, Outcome::Patched, "{report:?}");
+    assert_eq!(f.source(), GptkSource::CodeWeavers);
+    let (done, log) = f.install(&payload, RELEASE);
+    assert_eq!(done, Ok(Done::Changed), "{log:?}");
+    assert_eq!(f.restore().0, Ok(Done::Changed));
+    assert_eq!(f.installed_d3dmetal(), d3dmetal(ORIGINAL_SITE, 1));
+}
+
 /// CrossOver's own tree put back over the one Cuvee installed, with the
 /// identity original of Cuvee's build still kept, as after CrossOver is
 /// put back as it shipped while Cuvee's originals stay.
@@ -811,6 +862,27 @@ impl Fixture {
         names.sort();
         assert_eq!(names, [CROSS_DIR, CURRENT_DIR, "wine"]);
     }
+}
+
+/// As for GPTK's tree, and neither folder is touched.
+#[test]
+fn another_crossarchitecture_under_the_kept_version_is_refused_and_left_as_it_is() {
+    let f = fixture();
+    f.existing_arm();
+    let payload = f.arm_payload();
+    assert_eq!(f.install(&payload, RELEASE).0, Ok(Done::Changed));
+    assert_eq!(f.restore().0, Ok(Done::Changed));
+    fs::write(f.cross().join("of-the-new-build"), "made up").unwrap();
+    assert_eq!(f.cross_source(), GptkSource::CodeWeavers);
+    let before = f.snapshot();
+    let Err(Stop::Refused(reason)) = f.install(&payload, RELEASE).0 else {
+        panic!("installed over a CrossArchitecture Restore would lose");
+    };
+    assert!(
+        reason.starts_with("CrossOver's own CrossArchitecture is not the one Cuvee kept"),
+        "{reason}"
+    );
+    assert_eq!(f.snapshot(), before);
 }
 
 #[test]

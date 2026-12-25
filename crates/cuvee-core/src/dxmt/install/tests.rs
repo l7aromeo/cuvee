@@ -618,6 +618,42 @@ fn a_vendor_folder_put_back_goes_out_again_with_its_kept_copy_left_alone() {
     assert_eq!(kept, 1);
 }
 
+/// Another folder of the vendor's under a version number whose folder is
+/// kept already: Restore would put the kept one, of another build, back.
+#[test]
+fn another_vendor_folder_under_the_kept_version_is_refused_and_left_as_it_is() {
+    let fixture = Fixture::new();
+    let place = fixture.crossover();
+    vendor_crossover(&place.dir);
+    let kept = files(&place.dir);
+    fixture
+        .install(&place, &fixture.payload(BUILD, false), false)
+        .unwrap();
+    fixture.restore(&place).unwrap();
+    fs::write(place.dir.join("of-the-new-build"), "made up").unwrap();
+    assert_eq!(fixture.view(&place).source, DxmtSource::Vendor);
+    let newer = files(&place.dir);
+
+    let payload = fixture.payload("v0.81", false);
+    let reason = refused(fixture.install(&place, &payload, false));
+    assert_eq!(
+        reason,
+        format!(
+            "CrossOver's own DXMT is not the one Cuvee kept for the same version number, so nothing was changed: \
+             Restore would put that other one back. Move {} elsewhere to have this one kept.",
+            place.kept.display()
+        )
+    );
+    assert_eq!(files(&place.dir), newer);
+    assert_eq!(files(&place.kept), kept);
+
+    // Out of the way, it leaves room for the new one, which Restore finds.
+    fs::remove_dir_all(&place.kept).unwrap();
+    assert_eq!(fixture.install(&place, &payload, false), Ok(Done::Changed));
+    fixture.restore(&place).unwrap();
+    assert_eq!(files(&place.dir), newer);
+}
+
 #[test]
 fn a_record_of_a_kept_folder_that_is_gone_puts_nothing_back() {
     let fixture = Fixture::new();

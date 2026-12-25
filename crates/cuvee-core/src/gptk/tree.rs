@@ -256,6 +256,32 @@ pub(crate) fn repair_all(dirs: &[&Path]) -> Result<Vec<String>, String> {
     Ok(done)
 }
 
+/// Whether the vendor's own tree at `now` is the one kept at `kept`, whose
+/// record is `record`, leaving the files `but` out of both. A version number
+/// may stay the same while the tree changes, and Restore would then put the
+/// kept one, of another build, back over it.
+pub(crate) fn is_kept(
+    now: &Path,
+    kept: &Path,
+    record: &Path,
+    but: &[&str],
+) -> Result<bool, String> {
+    match Manifest::read(record)? {
+        Some(manifest) => manifest.matches_but(now, but),
+        None => Manifest::of_tree(kept, None)?.matches_but(now, but),
+    }
+}
+
+/// Why nothing was done over the vendor's own `what` where [`is_kept`] says
+/// that the one at `kept` is another.
+pub(crate) fn another_is_kept(what: &str, kept: &Path) -> String {
+    format!(
+        "{what} is not the one Cuvee kept for the same version number, so nothing was changed: \
+         Restore would put that other one back. Move {} elsewhere to have this one kept.",
+        kept.display()
+    )
+}
+
 /// What a tree holds: per path relative to its root, a file's SHA-256 or a
 /// link's target, and the release it came from when Cuvee installed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,7 +300,20 @@ impl Manifest {
 
     /// Whether the tree at `root` holds exactly what this manifest says.
     pub(crate) fn matches(&self, root: &Path) -> Result<bool, String> {
-        Ok(Manifest::of_tree(root, None)?.files == self.files)
+        self.matches_but(root, &[])
+    }
+
+    /// Whether the tree at `root` holds what this manifest says, leaving
+    /// the files `but` out of both.
+    pub(crate) fn matches_but(&self, root: &Path, but: &[&str]) -> Result<bool, String> {
+        let compared = |files: &BTreeMap<String, String>| -> BTreeMap<String, String> {
+            files
+                .iter()
+                .filter(|(path, _)| !but.contains(&path.as_str()))
+                .map(|(path, entry)| (path.clone(), entry.clone()))
+                .collect()
+        };
+        Ok(compared(&Manifest::of_tree(root, None)?.files) == compared(&self.files))
     }
 
     /// The manifest at `path`; `None` when there is none, `Err` when it
