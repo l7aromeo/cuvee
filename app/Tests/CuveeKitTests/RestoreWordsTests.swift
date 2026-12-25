@@ -51,7 +51,7 @@ func theWordsNameWhatTheDiskHolds(_ runner: Runner, _ section: PatchSection, _ w
 @Test func theHelpSaysItGoesBackToWhatTheVendorShips() {
     #expect(
         AppModel.restoreDoes(holding(.yaagl))
-            == "Puts back what Yaagl ships here, at once, whatever was applied since.")
+            == "Puts back what Yaagl ships here, at once, whatever was applied since. The other rows stay as they are.")
 }
 
 @Test @MainActor func afterRestoreTheRowSaysWhatIsBack() async throws {

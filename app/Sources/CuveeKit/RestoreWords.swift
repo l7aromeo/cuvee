@@ -6,12 +6,13 @@ import Foundation
 extension AppModel {
     /// What Restore Original does to a row of `runner`, as its button's help.
     nonisolated public static func restoreDoes(_ runner: Runner) -> String {
-        "Puts back what \(runner.kind.title) ships here, at once, whatever was applied since."
+        "Puts back what \(runner.kind.title) ships here, at once, whatever was applied since. The other rows stay as "
+            + "they are."
     }
 
     /// The same for a bottle's row.
     nonisolated public static let restoreDoesInBottle =
-        "Puts back this bottle's own files, at once, whatever was applied since."
+        "Puts back this bottle's own files, at once, whatever was applied since. The other rows stay as they are."
 
     /// What the line under the row at `key` says of its last run beside the
     /// outcome: what a Restore put back, then what the engine noted.
