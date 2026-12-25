@@ -151,7 +151,7 @@ extension AppModel {
     public func switchUpdate(_ section: PatchSection, for runner: Runner) -> SwitchUpdate? {
         guard switchIsBehind(section, runner), switchShown(section, for: runner) else { return nil }
         if isSelected(runner.path, in: section) {
-            return SwitchUpdate(title: Self.switchUpdateUndo, hint: run.isRunning ? busyNote : nil)
+            return SwitchUpdate(title: Self.switchUpdateUndo, hint: busyNote)
         }
         let title =
             switch switchState(section, of: runner) {
@@ -159,7 +159,7 @@ extension AppModel {
             case .patchedUnsigned?: Self.switchUpdateUnsigned
             default: Self.switchUpdatePartly
             }
-        if run.isRunning { return SwitchUpdate(title: title, hint: busyNote) }
+        if let busyNote { return SwitchUpdate(title: title, hint: busyNote) }
         let choice = switchChoice(on: true, section, for: runner)
         guard case .unavailable(let reason) = eligibility(of: runner, in: section, to: choice) else {
             return SwitchUpdate(title: title, hint: nil)

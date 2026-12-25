@@ -525,6 +525,28 @@ private let behind: [(PatchState, String)] = [
     #expect(model.plannedJobs().isEmpty)
 }
 
+/// While a run is under way every button waits, one that would take a
+/// queued update back too.
+@Test(waitLimit) @MainActor func aRunHoldsTheButtons() async throws {
+    let engine = Hiding(
+        inner: PreviewEngine(scenario: .typical, stepDelay: .milliseconds(60)), state: .patchedEarlierIdentity,
+        launcherEnv: .patchedEarlierIdentity, cpuFeatures: .original, videoDecoder: .original, videoDecoderParts: [],
+        shaderCache: ShaderCache(state: .original), rayTracing: RayTracing(state: .original), blockers: [])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    model.toggleSwitchUpdate(.wineloader, for: try runner(model))
+    let run = Task { await model.apply() }
+    try await until { model.run.isRunning }
+    let busy = try #require(model.busyNote)
+    #expect(model.switchUpdate(.wineloader, for: try runner(model)) == SwitchUpdate(title: "Undo", hint: busy))
+    #expect(model.switchUpdate(.launcherEnv, for: try runner(model)) == SwitchUpdate(title: "Update", hint: busy))
+    #expect(model.switchUpdateHeld(.launcherEnv, for: try runner(model)) == nil)
+    model.toggleSwitchUpdate(.launcherEnv, for: try runner(model))
+    #expect(!model.isSelected(preview, in: .launcherEnv))
+    model.cancelRun()
+    await run.value
+}
+
 // MARK: - Fill in CPU features Rosetta lacks
 
 /// How the CPU switch's line reads when ntdll.so has no room, as the
