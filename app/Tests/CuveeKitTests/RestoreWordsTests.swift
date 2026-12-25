@@ -116,13 +116,14 @@ func theWordsNameWhatTheDiskHolds(_ runner: Runner, _ section: PatchSection, _ w
 }
 
 /// Says every job is done and leaves the disk as it is, with one bottle's
-/// GPTK still to be put back.
+/// GPTK still to be put back and CrossOver Preview's Wine as `wine` has it.
 private struct Untouched: PatchEngine {
     let inner = PreviewEngine(scenario: .typical, stepDelay: .zero)
     let bottle: URL
+    let wine: PatchState
 
-    func listRunners() async throws -> [Runner] { try await inner.listRunners() }
-    func inspectRunner(at url: URL) async throws -> Runner { try await inner.inspectRunner(at: url) }
+    func listRunners() async throws -> [Runner] { try await inner.listRunners().map(held) }
+    func inspectRunner(at url: URL) async throws -> Runner { held(try await inner.inspectRunner(at: url)) }
     func listBottles() async throws -> [Bottle] { try await inner.listBottles().map(kept) }
     func inspectBottle(at url: URL) async throws -> Bottle { kept(try await inner.inspectBottle(at: url)) }
     func listDXMTBuilds() async throws -> DXMTListing { try await inner.listDXMTBuilds() }
@@ -136,6 +137,13 @@ private struct Untouched: PatchEngine {
         }
     }
 
+    private func held(_ found: Runner) -> Runner {
+        guard found.path == preview else { return found }
+        var runner = found
+        runner.wine = wine
+        return runner
+    }
+
     private func kept(_ found: Bottle) -> Bottle {
         guard found.path == bottle else { return found }
         var bottle = found
@@ -144,13 +152,20 @@ private struct Untouched: PatchEngine {
     }
 }
 
+@MainActor
+private func untouched(wine: PatchState) async throws -> (AppModel, Bottle) {
+    let probe = PreviewEngine(scenario: .typical, stepDelay: .zero)
+    let games = try #require(try await probe.listBottles().first { $0.runner == .crossover && $0.unreadable == nil })
+    let model = AppModel(
+        engine: Untouched(bottle: games.path, wine: wine), sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    return (model, games)
+}
+
 /// The line goes by the disk, not by the outcome: a row that still holds
 /// something of Cuvee's is not said to be back.
 @Test @MainActor func aRowThatIsNotBackIsNotSaidToBe() async throws {
-    let probe = PreviewEngine(scenario: .typical, stepDelay: .zero)
-    let games = try #require(try await probe.listBottles().first { $0.runner == .crossover && $0.unreadable == nil })
-    let model = AppModel(engine: Untouched(bottle: games.path), sessionStore: MemorySessionStore(), isSampleData: true)
-    await model.refresh()
+    let (model, games) = try await untouched(wine: .patched)
     await model.restore(games.path, in: .gptk, on: preview)
     let bottleRow = model.resultKey(of: games.path, in: .gptk, on: preview)
     #expect(model.results[bottleRow] == .done)
@@ -158,4 +173,17 @@ private struct Untouched: PatchEngine {
     await model.restore(preview, in: .wine)
     #expect(model.results[ResultKey(.wine, preview)] == .done)
     #expect(model.restoredLine(at: ResultKey(.wine, preview)) == nil)
+}
+
+/// Nor by the disk alone: an Apply that ends with the original in place is
+/// no Restore, also right after one.
+@Test @MainActor func anApplyAfterARestoreIsNotSaidToBeOne() async throws {
+    let (model, _) = try await untouched(wine: .original)
+    let row = ResultKey(.wine, preview)
+    await model.restore(preview, in: .wine)
+    #expect(model.restoredLine(at: row) == "CrossOver's own Wine files are back.")
+    model.setSelected(true, preview, in: .wine)
+    await model.apply()
+    #expect(model.results[row] == .done)
+    #expect(model.restoredLine(at: row) == nil)
 }
