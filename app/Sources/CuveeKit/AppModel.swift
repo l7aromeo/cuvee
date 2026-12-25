@@ -1080,6 +1080,12 @@ public final class AppModel {
     }
 
     public func eligibility(of runner: Runner, in section: PatchSection) -> Eligibility {
+        eligibility(of: runner, in: section, to: switchTarget(section, of: runner))
+    }
+
+    /// Whether `runner`'s row in `section` can be changed, a switch to
+    /// `choice`.
+    func eligibility(of runner: Runner, in section: PatchSection, to choice: SwitchChoice) -> Eligibility {
         if let reason = unavailableReason(section) { return .unavailable(reason) }
         if let blocker = runner.blockers.first { return .unavailable(blocker.message) }
         switch section {
@@ -1104,7 +1110,7 @@ public final class AppModel {
             if case .redo = build, let change = nvapiCardChange(of: runner) { return .change(change) }
             return build
         case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
-            return switchEligibility(section, of: runner)
+            return switchEligibility(section, of: runner, to: choice)
         }
     }
 
@@ -1259,7 +1265,7 @@ public final class AppModel {
         case .gptk: return Self.isCuveeInstall(runner.gptk) && runner.gptkOriginalKept != false
         case .dxmt: return Self.isCuveeInstall(runner.dxmt)
         case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
-            return switchRestorable(section, runner)
+            return switchInPlace(section, runner)
         }
     }
 

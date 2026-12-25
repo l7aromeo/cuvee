@@ -11,15 +11,26 @@ enum SwitchChoice: Sendable, Hashable {
     }
 }
 
+/// The button beside the badge of a switch whose patch is in place but not
+/// whole or not this version's.
+public struct SwitchUpdate: Sendable, Hashable {
+    /// What it says: what it queues, or that it takes that back.
+    public let title: String
+    /// Why it cannot be pressed now; nil when it can.
+    public let hint: String?
+}
+
 /// The switches of a CrossOver's Game compatibility row, each a patch of
 /// CrossOver's own files: hiding WINELOADER from games, starting launcher
 /// apps with the bottle's variables, filling in the CPU features Rosetta
 /// lacks, fixing in-game videos, keeping more compiled shaders, whose
 /// size is in ShaderCacheSwitch.swift, and fixing ray tracing crashes. A
-/// switch reads on only when its patch is whole (its badge reads Patched);
-/// turning it away from what the disk holds queues the change as a row is
-/// ticked, and turning it back drops it. Partly patched and Not signed read
-/// off, so turning it on completes or signs again.
+/// switch reads on while any of its patch is in place, since games use what
+/// is there; turning it away from what the disk holds queues the change as a
+/// row is ticked, and turning it back drops it. A patch that is in place but
+/// not whole or not this version's (its badge reads Partly patched, Not
+/// signed or Earlier version) has a button beside the badge that queues
+/// putting that right.
 ///
 /// A queued change is the very choice to make, never "the other way than
 /// the disk", so a disk that changes before Apply cannot turn it into its
@@ -65,11 +76,30 @@ extension AppModel {
         return runner.videoDecoderParts.compactMap(\.leftAloneLine)
     }
 
-    /// What the disk holds of `section`'s switch: on only where its patch is
-    /// whole.
+    /// What the disk holds of `section`'s switch: on while any of its patch
+    /// is in place.
     func switchOnDisk(_ section: PatchSection, _ runner: Runner) -> SwitchChoice {
         if section == .shaderCache { return shaderCacheOnDisk(runner) }
-        return switchState(section, of: runner) == .patched ? .on : .off
+        return switchInPlace(section, runner) ? .on : .off
+    }
+
+    /// True while some of `section`'s patch is in `runner`, whole or not:
+    /// games may use it, and Restore Originals puts CrossOver's own files
+    /// back.
+    func switchInPlace(_ section: PatchSection, _ runner: Runner) -> Bool {
+        switch switchState(section, of: runner) {
+        case .patched?, .partlyPatched?, .patchedUnsigned?, .patchedEarlierIdentity?: true
+        // This version can't take out lines another version wrote.
+        case .original?, .unsupported?, .anotherVersion?, .missing?, nil: false
+        }
+    }
+
+    /// True where `section`'s patch is in place but not whole or not this
+    /// version's, which its update button puts right.
+    func switchIsBehind(_ section: PatchSection, _ runner: Runner) -> Bool {
+        guard switchInPlace(section, runner) else { return false }
+        if section == .shaderCache, runner.shaderCache?.size == nil { return true }
+        return switchState(section, of: runner) != .patched
     }
 
     /// What turning the switch to `on` asks for.
@@ -114,7 +144,50 @@ extension AppModel {
     /// turn back to the disk drops it.
     public func setSwitchShown(_ on: Bool, _ section: PatchSection, for runner: Runner) {
         guard on != switchShown(section, for: runner), canChangeSwitch(section, for: runner) else { return }
-        choose(switchChoice(on: on, section, for: runner), section, for: runner)
+        let held = switchOnDisk(section, runner)
+        let isBack = on == (held != .off)
+        choose(isBack ? held : switchChoice(on: on, section, for: runner), section, for: runner)
+    }
+
+    /// The button beside the badge of a patch that is in place but behind;
+    /// nil where the patch is whole or not there, and while the switch is
+    /// queued off, which the switch itself takes back.
+    public func switchUpdate(_ section: PatchSection, for runner: Runner) -> SwitchUpdate? {
+        guard switchIsBehind(section, runner), switchShown(section, for: runner) else { return nil }
+        if isSelected(runner.path, in: section) {
+            return SwitchUpdate(title: Self.switchUpdateUndo, hint: busyNote)
+        }
+        let title =
+            switch switchState(section, of: runner) {
+            case .patchedEarlierIdentity?: Self.switchUpdateEarlier
+            case .patchedUnsigned?: Self.switchUpdateUnsigned
+            default: Self.switchUpdatePartly
+            }
+        if let busyNote { return SwitchUpdate(title: title, hint: busyNote) }
+        let choice = switchChoice(on: true, section, for: runner)
+        guard case .unavailable(let reason) = eligibility(of: runner, in: section, to: choice) else {
+            return SwitchUpdate(title: title, hint: nil)
+        }
+        return SwitchUpdate(title: title, hint: reason)
+    }
+
+    /// Why the button beside the badge waits, for the switch's line; nil
+    /// when it does not, and where the page or a warning under the switch
+    /// says it.
+    public func switchUpdateHeld(_ section: PatchSection, for runner: Runner) -> String? {
+        guard !run.isRunning, runner.blockers.isEmpty, switchWarnings(section, for: runner).isEmpty else { return nil }
+        return switchUpdate(section, for: runner)?.hint
+    }
+
+    /// Queues putting `section`'s patch in `runner` right, or drops the
+    /// change queued on it.
+    public func toggleSwitchUpdate(_ section: PatchSection, for runner: Runner) {
+        guard let update = switchUpdate(section, for: runner), update.hint == nil else { return }
+        guard !isSelected(runner.path, in: section) else {
+            return choose(switchOnDisk(section, runner), section, for: runner)
+        }
+        setSelected(true, runner.path, in: section)
+        switchChoices[ResultKey(section, runner.path)] = switchChoice(on: true, section, for: runner)
     }
 
     /// Queues `choice` on `runner`, or drops its change where the disk
@@ -125,30 +198,33 @@ extension AppModel {
         if queues { switchChoices[ResultKey(section, runner.path)] = choice }
     }
 
-    /// Drops each queued change whose choice the disk meanwhile holds.
+    /// Drops each queued change whose choice the disk meanwhile holds; one
+    /// that puts a patch right goes once that is whole.
     func dropSwitchChoicesOnDisk() {
         for runner in runners {
             for section in Self.switchSections
-            where switchChoices[ResultKey(section, runner.path)] == switchOnDisk(section, runner) {
+            where switchChoices[ResultKey(section, runner.path)] == switchOnDisk(section, runner)
+                && !switchIsBehind(section, runner)
+            {
                 selection[section]?.remove(runner.path)
             }
         }
     }
 
-    /// What turning the switch does to `runner`, as its queued line says
-    /// it; unavailable, with why, where the switch cannot be turned.
-    func switchEligibility(_ section: PatchSection, of runner: Runner) -> Eligibility {
-        if section == .shaderCache { return shaderCacheEligibility(of: runner) }
-        if section == .rayTracing { return rayTracingEligibility(of: runner) }
+    /// What changing `runner`'s switch to `choice` does, as its queued line
+    /// says it; unavailable, with why, where it cannot.
+    func switchEligibility(_ section: PatchSection, of runner: Runner, to choice: SwitchChoice) -> Eligibility {
+        if section == .shaderCache { return shaderCacheEligibility(of: runner, to: choice) }
+        if section == .rayTracing { return rayTracingEligibility(of: runner, to: choice) }
         let words = SwitchWords(section)
         switch switchState(section, of: runner) {
         case nil: return .unavailable(words.crossOverOnly)
-        case .original?: return .change(words.turnOn)
-        case .patched?: return .change(words.turnOff)
-        case .partlyPatched?, .patchedUnsigned?, .patchedEarlierIdentity?: return .change(words.complete)
         case .unsupported(let reason)?, .anotherVersion(let reason)?: return .unavailable(reason)
         case .missing?: return .unavailable(words.notFound)
+        case .original?, .patched?, .partlyPatched?, .patchedUnsigned?, .patchedEarlierIdentity?: break
         }
+        guard choice != .off else { return .change(words.turnOff) }
+        return .change(switchInPlace(section, runner) ? words.complete : words.turnOn)
     }
 
     /// The job the queued switch runs on `runner`.
@@ -180,20 +256,11 @@ extension AppModel {
         }
     }
 
-    /// True when some of `section`'s patch is in `runner`, so Restore
-    /// Originals puts CrossOver's own files back.
-    func switchRestorable(_ section: PatchSection, _ runner: Runner) -> Bool {
-        switch switchState(section, of: runner) {
-        case .patched?, .partlyPatched?, .patchedUnsigned?, .patchedEarlierIdentity?: true
-        // This version can't take out lines another version wrote.
-        case .original?, .unsupported?, .anotherVersion?, .missing?, nil: false
-        }
-    }
-
     /// The size a whole patch holds, which its badge says beside its state;
     /// nil for a switch without one.
     public func switchSizeOnDisk(_ section: PatchSection, of runner: Runner) -> String? {
-        section == .shaderCache ? switchOnDisk(section, runner).size?.title : nil
+        guard section == .shaderCache, !switchIsBehind(section, runner) else { return nil }
+        return switchOnDisk(section, runner).size?.title
     }
 
     /// What a switch's badge says where Wine's words do not fit: a patch an
@@ -204,6 +271,10 @@ extension AppModel {
     }
 
     nonisolated public static let switchEarlierVersion = "Earlier version"
+    nonisolated static let switchUpdateEarlier = "Update"
+    nonisolated static let switchUpdatePartly = "Finish"
+    nonisolated static let switchUpdateUnsigned = "Sign Again"
+    nonisolated static let switchUpdateUndo = "Undo"
     nonisolated public static let wineloaderCrossOverOnly = "Only CrossOver's Wine can hide WINELOADER."
     nonisolated public static let wineloaderNotFound = "Its ntdll.so and launcher were not found."
     nonisolated public static let launcherEnvCrossOverOnly = "Only CrossOver has launcher apps."

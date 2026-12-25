@@ -94,6 +94,12 @@ enum InfoText {
         where Cuvee turned it on.
         """
 
+    /// What the switches say of a patch that is in place but not whole or not
+    /// this version's.
+    static let switchPutRight =
+        "Where the patch is not whole, or an earlier Cuvee wrote it, the badge says so and the button beside it puts "
+        + "that right."
+
     static let wineloader = """
         Wine tells every Windows program where its loader is, in a variable named WINELOADER. Some \
         games read it as a sign they run under Wine and turn NVIDIA features off: Horizon Forbidden \
@@ -104,8 +110,9 @@ enum InfoText {
         signed again; dbghelp.dll is left without CodeWeavers' signature, which no longer covers it. \
         Debugger backtraces of a crashing game may then name fewer of its parts.
 
-        Until a change is queued, the switch shows what the files hold now, and reads on only when \
-        every one hides it. Turning it off puts CrossOver's own files back, as Restore Originals does.
+        Until a change is queued, the switch shows what the files hold now, and reads on while any of \
+        them hides it. \(switchPutRight) Turning it off puts CrossOver's own files back, as Restore \
+        Originals does.
 
         \(launcherByAnotherVersion)
         """
@@ -130,7 +137,7 @@ enum InfoText {
         Until a change is queued, the switch shows what the launcher holds now. Turning it off puts \
         CrossOver's own launcher back, as Restore Originals does, keeping WINELOADER hidden if it is. \
         Earlier version means a block an earlier Cuvee wrote: 0.3.0's missed Arm bottles' launcher \
-        apps, and 0.4.0's let the HUD open the cache with macOS's 1 GB limit. Turning the switch on \
+        apps, and 0.4.0's let the HUD open the cache with macOS's 1 GB limit. The button beside it \
         writes the current one.
 
         \(launcherByAnotherVersion)
@@ -157,9 +164,9 @@ enum InfoText {
         fire. Each instruction it runs costs about 18 µs, and a breakpoint makes the code on its \
         page slow. Arm bottles are not affected.
 
-        Until a change is queued, the switch shows what ntdll.so holds now. Turning it off takes its \
-        changes out of ntdll.so and keeps what the other switches changed there. The library goes \
-        too, unless another switch still uses it.
+        Until a change is queued, the switch shows what ntdll.so holds now. \(switchPutRight) \
+        Turning it off takes its changes out of ntdll.so and keeps what the other switches changed \
+        there. The library goes too, unless another switch still uses it.
         """
 
     static let shaderCache = """
@@ -174,8 +181,9 @@ enum InfoText {
         library raises the limit inside the running game; no file of macOS changes. Anti-cheat may \
         object to a setting changed in the running game.
 
-        Until a change is queued, the switch and the size show what the files hold now. Turning it \
-        off brings back macOS's own 1 GB, and larger caches are cut down to it.
+        Until a change is queued, the switch and the size show what the files hold now. \
+        \(switchPutRight) Turning it off brings back macOS's own 1 GB, and larger caches are cut \
+        down to it.
         """
 
     static let rayTracing = """
@@ -193,8 +201,9 @@ enum InfoText {
         puts a second library for D3DMetal beside it. No file of D3DMetal changes. Both libraries \
         run inside the game, which anti-cheat may object to.
 
-        Until a change is queued, the switch shows what the files hold now. Turning it off removes \
-        the library for D3DMetal. The other goes too, unless another switch still uses it.
+        Until a change is queued, the switch shows what the files hold now. \(switchPutRight) \
+        Turning it off removes the library for D3DMetal. The other goes too, unless another switch \
+        still uses it.
         """
 
     static let videoDecoder = """
@@ -216,11 +225,10 @@ enum InfoText {
         in your Library, which every CrossOver with the switch on shares, and a line in this \
         CrossOver's bin/wine that has its GStreamer look there.
 
-        Until a change is queued, the switch shows what the files hold now, and reads on only when \
-        every part Cuvee supports has the change. After Cuvee updates its WMV and WMA decoder, the \
-        switch reads Earlier version until Apply puts the new one in place. Turning it off puts \
-        CrossOver's own files back, as Restore Originals does, and takes the WMV and WMA decoder \
-        away once no CrossOver uses it.
+        Until a change is queued, the switch shows what the files hold now, and reads on while any part \
+        has the change. \(switchPutRight) After Cuvee updates its WMV and WMA decoder, for one, it \
+        reads Earlier version. Turning it off puts CrossOver's own files back, as Restore Originals \
+        does, and takes the WMV and WMA decoder away once no CrossOver uses it.
         """
 
     static let dxmtD3D12 = """
