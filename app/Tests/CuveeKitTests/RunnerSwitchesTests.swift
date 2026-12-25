@@ -293,6 +293,23 @@ private func others(_ section: PatchSection) -> [PatchSection] {
     }
 }
 
+/// Turned off by hand or by Restore Originals, a switch's line says that
+/// CrossOver's own is back.
+@Test(arguments: AppModel.switchSections, [true, false])
+@MainActor func turnedOffItsLineSaysCrossOversOwnIsBack(_ section: PatchSection, _ byHand: Bool) async throws {
+    let model = await loaded(section, .patched)
+    if byHand {
+        model.setSwitchShown(false, section, for: try runner(model))
+        await model.apply()
+    } else {
+        await model.restore(preview, in: section)
+    }
+    #expect(model.rowNotes(at: ResultKey(section, preview)).first == "Off again, as CrossOver ships it.")
+    model.setSwitchShown(true, section, for: try runner(model))
+    await model.apply()
+    #expect(model.restoredLine(at: ResultKey(section, preview)) == nil)
+}
+
 @Test @MainActor func applyStartsLauncherAppsWithVariablesAndSaysSo() async throws {
     let model = await loaded(.original)
     model.setSwitchShown(true, .launcherEnv, for: try runner(model))

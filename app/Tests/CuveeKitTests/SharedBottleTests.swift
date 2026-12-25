@@ -218,6 +218,10 @@ private func copiesAgain(_ wanted: Card, insteadOf told: Card) -> Eligibility {
         await model.restore(intel, in: .dxmt, on: second)
         #expect(result(model, intel, on: second) == .done)
         #expect(result(model, intel, on: first) == nil)
+        #expect(
+            model.rowNotes(at: model.resultKey(of: intel, in: .dxmt, on: second)).first
+                == "This bottle's own files are back.")
+        #expect(model.restoredLine(at: model.resultKey(of: intel, in: .dxmt, on: first)) == nil)
         #expect(try bottle(model, intel).dxmtCard == nil)
         #expect(!model.canRestore(bottle: try bottle(model, intel), in: .dxmt))
     }

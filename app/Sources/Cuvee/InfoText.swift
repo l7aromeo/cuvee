@@ -15,8 +15,9 @@ enum InfoText {
 
             \(cardPick)
 
-            The original files are kept in ~/Library/Application Support/Cuvee. Restore puts them back; \
-            a bottle keeps the card name while another CrossOver still reports it. Updating CrossOver \
+            The original files are kept in ~/Library/Application Support/Cuvee, once, before the first \
+            change. Restore Original puts them back at once, however often the card changed since; a \
+            bottle keeps the card name while another CrossOver still reports it. Updating CrossOver \
             also replaces the patched files.
             """
         case .yaagl:
@@ -36,9 +37,10 @@ enum InfoText {
 
             \(cardPick)
 
-            Quit the edition before Apply or Restore. Restore puts back its Wine's original libraries, \
-            kept in ~/Library/Application Support/Cuvee, and removes every setting Cuvee added, leaving \
-            your own settings as they were. Use it if a game misbehaves.
+            Quit the edition before Apply or Restore Original. That puts back its Wine's original \
+            libraries at once, however often the card changed since: they are kept in \
+            ~/Library/Application Support/Cuvee, once, before the first change. It also removes every \
+            setting Cuvee added, leaving your own settings as they were. Use it if a game misbehaves.
             """
         }
     }
@@ -69,8 +71,8 @@ enum InfoText {
         before each use, so installing one again downloads nothing.
 
         Before the first install, CrossOver's own copy is kept in ~/Library/Application Support/Cuvee. \
-        Restore puts it back. A copy another tool had already replaced is not CrossOver's own and is \
-        not kept.
+        Restore Original puts it back at once, whichever toolkits were installed since. A copy \
+        another tool had already replaced is not CrossOver's own and is not kept.
         """
 
     static let gptkTerms = """
@@ -88,8 +90,8 @@ enum InfoText {
         (D3DM_ENABLE_METALFX=1 and DXMT_ENABLE_NVEXT=1), unless the bottle sets it itself. Without it \
         D3DMetal reports an AMD card.
 
-        The files they replace are kept. Restore puts them back and turns DLSS off only where Cuvee \
-        turned it on.
+        The files they replace are kept. Restore Original puts them back and turns DLSS off only \
+        where Cuvee turned it on.
         """
 
     static let wineloader = """
@@ -227,7 +229,7 @@ enum InfoText {
         for Intel bottles only, so Arm bottles get none. Until a DXMT change is queued, the switch shows whether Direct3D 12 is installed now; turning it the other \
         way queues DXMT on this runner.
 
-        Restore puts back what the install replaced.
+        Restore Original puts back what the runner shipped with.
         """
 
     /// What installing DXMT does, and what Restore puts back: the runner's
@@ -244,7 +246,8 @@ enum InfoText {
             """
         guard restorable else { return replaces }
         return replaces
-            + "\n\nThe runner's own files are kept in ~/Library/Application Support/Cuvee. Restore puts them back."
+            + "\n\nThe runner's own files are kept in ~/Library/Application Support/Cuvee before the first install. "
+            + "Restore Original puts them back at once, whichever builds were installed since."
     }
 
     static let dxmtBottle = """
@@ -253,7 +256,7 @@ enum InfoText {
         (DXMT_ENABLE_NVEXT=1) unless the bottle sets it itself. Games that look these DLLs up by path \
         then find DXMT's. An Arm bottle gets the Arm DLLs, once that CrossOver's DXMT has them.
 
-        Restore puts back what DXMT's copies replaced, leaves GPTK's, and turns the extension off \
-        only where Cuvee turned it on.
+        Restore Original puts back what DXMT's copies replaced, leaves GPTK's, and turns the \
+        extension off only where Cuvee turned it on.
         """
 }

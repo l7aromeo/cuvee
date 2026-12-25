@@ -34,6 +34,10 @@ extension AppModel {
     /// What the disk holds of `section`'s patch in `runner`; nil where the
     /// patch is not offered, as for Yaagl, or `section` is no switch.
     public func switchState(_ section: PatchSection, of runner: Runner) -> PatchState? {
+        Self.switchState(section, in: runner)
+    }
+
+    nonisolated static func switchState(_ section: PatchSection, in runner: Runner) -> PatchState? {
         switch section {
         case .wineloader: runner.wineloader
         case .launcherEnv: runner.launcherEnv
