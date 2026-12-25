@@ -672,7 +672,7 @@ struct RunnerSwitch: View {
             return Note(text: queued, symbol: "arrow.right.circle.fill", tint: Palette.goldInk)
         }
         if let result = model.results[key] {
-            return ResultLine.note(for: result, saying: model.resultNotes[key] ?? [])
+            return ResultLine.note(for: result, saying: model.rowNotes(at: key))
         }
         if runner.blockers.isEmpty, case .unavailable(let reason) = model.eligibility(of: runner, in: section) {
             return Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange)

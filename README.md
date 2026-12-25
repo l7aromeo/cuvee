@@ -99,8 +99,8 @@ A game that asks there finds no NVIDIA card and hides features such as DLSS.
 - From 4.0 beta 4, D3DMetal holds Intel and Arm code; both are given the
   card.
 - Arm bottles get GPTK's Arm DLLs where their CrossOver's Arm Wine loads
-  D3DMetal, with Apple's CrossArchitecture beside it. Restore puts back
-  CrossOver's own copy of both.
+  D3DMetal, with Apple's CrossArchitecture beside it. Restore Original
+  puts back CrossOver's own copy of both.
 - Elsewhere D3DMetal does not run in Arm bottles, as CrossOver's Graphics
   menu shows, so GPTK leaves them alone.
 
@@ -296,7 +296,17 @@ Cuvee changes files inside software you installed. Read this before using it.
   bottle's variables. The block reads which variables the app started with.
 - **Bottles.** It changes `cxbottle.conf` (the card, `D3DM_ENABLE_METALFX`,
   `DXMT_ENABLE_NVEXT`), adds Cuvee's root certificate to `user.reg`, and puts
-  DLLs into `system32`. Restore takes out only what Cuvee added.
+  DLLs into `system32`. Restore Original takes out only what Cuvee added.
+- **Restore.** *Restore Original* on a row, and *Restore Originals* for
+  the whole runner, run at once; they are not queued for Apply. They put
+  back what the vendor ships, never an earlier patch, however often you
+  applied since, and each row then says what is back. A row's own button
+  leaves the other rows as they are: with CrossOver's own GPTK back, for
+  one, GPU identity is no longer in its D3DMetal, and What games are told
+  lists that as left to do. Cuvee keeps an
+  original once, before its first change, and takes a file for one only
+  when it knows it as the vendor's: a file Cuvee or another tool changed is
+  never kept. An original goes back only onto the build it came from.
 - **Signing.** Those DLLs are signed by Cuvee's own certificate chain. Its
   key is made on this Mac when first needed and kept in Cuvee's secrets
   file, sealed with a key that only your Keychain holds, never synced.

@@ -202,7 +202,9 @@ struct PatchRow: View {
     @Binding var isOn: Bool
     /// True when the row has something Restore can put back.
     let canRestore: Bool
-    /// Why Restore waits, said as its help while it is disabled.
+    /// What Restore Original puts back, said as its help.
+    let restoreDoes: String
+    /// Why it waits, said as its help while it is disabled.
     var restoreWaits: String? = nil
     let isBusy: Bool
     /// What the row's queued change does; nil when it is not ticked.
@@ -233,10 +235,12 @@ struct PatchRow: View {
                 Spacer(minLength: 12)
                 badge
                 if canRestore {
-                    Button("Restore", action: restore)
+                    Button("Restore Original", action: restore)
                         .controlSize(.small)
                         .disabled(isBusy || restoreWaits != nil)
-                        .help(restoreWaits ?? "Put back the files that were there before.")
+                        .help(restoreWaits ?? restoreDoes)
+                        .accessibilityLabel("Restore Original \(title)")
+                        .accessibilityHint(restoreWaits ?? restoreDoes)
                 }
             }
             if let line = lines.first {

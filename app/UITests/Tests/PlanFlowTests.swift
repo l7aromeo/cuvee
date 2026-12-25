@@ -55,6 +55,25 @@ final class PlanFlowTests: UITestCase {
         XCTAssertTrue(app.staticTexts.showing(Self.queued).exists)
     }
 
+    // MARK: - Restore
+
+    /// Restore Original runs at once, without Apply, and the row then says
+    /// whose files are back and offers it no more.
+    func testRestoreOriginalRunsAtOnceAndSaysWhatIsBack() throws {
+        let app = try launchListed()
+        try tickGPUIdentity(of: Self.unpatched, in: app)
+        app.buttons.labeled("Apply").click()
+        XCTAssertTrue(app.staticTexts.showing(Self.changed).waitForExistence(timeout: Self.timeout))
+        let restore = app.buttons.labeled("Restore Original GPU identity")
+        XCTAssertTrue(restore.waitForExistence(timeout: Self.timeout), "a patched row offers no Restore Original")
+        restore.click()
+        XCTAssertTrue(
+            app.staticTexts.showing("Yaagl's own Wine files are back.").waitForExistence(timeout: Self.timeout),
+            "the row does not say what is back")
+        XCTAssertTrue(
+            restore.waitForNonExistence(timeout: Self.timeout), "Restore Original is offered with nothing to restore")
+    }
+
     // MARK: - Activity
 
     func testARunsLogStaysOpenAcrossTheLogAndKeepsItsLinesAfterClearLog() throws {
