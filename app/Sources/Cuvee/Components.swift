@@ -552,6 +552,7 @@ private struct ReachChips: View {
 
 /// One switch of the Game compatibility row: what the disk holds until a
 /// change is queued, then that change; its badge says what the disk holds,
+/// with a button beside it where that is not whole or not this version's,
 /// chips under its title the bottles and layer it reaches, its line under
 /// those the queued change, how the last run ended or why it
 /// cannot be turned, and a last line each file it leaves as shipped.
@@ -623,6 +624,15 @@ struct RunnerSwitch: View {
             isHeld: !model.canChangeSwitch(section, for: runner), hint: hint, identifier: ids.toggle
         ) {
             badge.accessibilityIdentifier(ids.badge)
+            if let update = model.switchUpdate(section, for: runner) {
+                Button(update.title) { model.toggleSwitchUpdate(section, for: runner) }
+                    .controlSize(.small)
+                    .disabled(update.hint != nil)
+                    .help(update.hint ?? "")
+                    .accessibilityLabel("\(update.title) \(title)")
+                    .accessibilityHint(update.hint ?? "")
+                    .accessibilityIdentifier(AccessibilityID.switchUpdate)
+            }
         } lines: {
             if let spoken = model.switchReachSpoken(section, of: runner) {
                 ReachChips(chips: model.switchChips(section, of: runner))
@@ -655,8 +665,8 @@ struct RunnerSwitch: View {
     }
 
     /// The most pressing line: a change queued now, then how the last run
-    /// ended, then why the switch cannot be turned, unless the page says
-    /// that already.
+    /// ended, then why the switch cannot be turned or its button waits,
+    /// unless the page says that already.
     private var line: Note? {
         if let queued = model.queuedNote(of: runner.path, in: section) {
             return Note(text: queued, symbol: "arrow.right.circle.fill", tint: Palette.goldInk)
@@ -666,6 +676,9 @@ struct RunnerSwitch: View {
         }
         if runner.blockers.isEmpty, case .unavailable(let reason) = model.eligibility(of: runner, in: section) {
             return Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange)
+        }
+        if let held = model.switchUpdateHeld(section, for: runner) {
+            return Note(text: held, symbol: "exclamationmark.triangle", tint: .orange)
         }
         return nil
     }

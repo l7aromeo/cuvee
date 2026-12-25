@@ -4,11 +4,11 @@ import Foundation
 /// queues as the other switches do (RunnerSwitches.swift), with the size as
 /// part of the choice.
 extension AppModel {
-    /// What `runner`'s files hold, as its switch reads them: a patch whose
-    /// size the engine could not read is not whole.
+    /// What `runner`'s files hold, as its switch reads them: on without a
+    /// size where the engine could not read one.
     func shaderCacheOnDisk(_ runner: Runner) -> SwitchChoice {
-        guard let cache = runner.shaderCache, cache.state == .patched, let size = cache.size else { return .off }
-        return .upTo(size)
+        guard switchInPlace(.shaderCache, runner) else { return .off }
+        return runner.shaderCache?.size.map(SwitchChoice.upTo) ?? .on
     }
 
     /// The size turning `runner`'s switch on asks for: the one the files
@@ -34,28 +34,31 @@ extension AppModel {
         choose(.upTo(size), .shaderCache, for: runner)
     }
 
-    /// What changing `runner`'s switch or size does; unavailable, with why,
-    /// where it cannot. Turning a whole patch off always can, also where it
-    /// reaches no bottle any more.
-    func shaderCacheEligibility(of runner: Runner) -> Eligibility {
+    /// What changing `runner`'s switch or size to `choice` does; unavailable,
+    /// with why, where it cannot. Turning a patch off always can, also where
+    /// it reaches no bottle any more.
+    func shaderCacheEligibility(of runner: Runner, to choice: SwitchChoice) -> Eligibility {
         guard let cache = runner.shaderCache else { return .unavailable(Self.shaderCacheCrossOverOnly) }
         switch cache.state {
         case .missing: return .unavailable(Self.shaderCacheNotFound)
         case .unsupported(let reason), .anotherVersion(let reason): return .unavailable(reason)
         case .original, .patched, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity: break
         }
-        if switchTarget(.shaderCache, of: runner) != .off, let why = cache.unavailable { return .unavailable(why) }
-        return .change(shaderCachePhrase(for: runner))
+        if choice != .off, let why = cache.unavailable { return .unavailable(why) }
+        return .change(shaderCachePhrase(for: runner, to: choice))
     }
 
-    /// What `runner`'s change does, as its queued line says it.
-    func shaderCachePhrase(for runner: Runner) -> String {
+    /// What changing `runner` to `choice` does, as its queued line says it.
+    func shaderCachePhrase(for runner: Runner, to choice: SwitchChoice) -> String {
         let held = shaderCacheOnDisk(runner).size
-        switch (held, switchTarget(.shaderCache, of: runner).size) {
+        switch (held, choice.size) {
         case (nil, let size?):
             // A half-written patch holds a limit Cuvee can't name.
             return runner.shaderCache?.state == .original
                 ? "raise the limit from 1 GB to \(size.title)" : "set the limit to \(size.title)"
+        case (let held?, let size?) where held == size:
+            // The same size, in a patch that is put right.
+            return "set the limit to \(size.title)"
         case (let held?, let size?):
             let verb = size.mebibytes > held.mebibytes ? "raise" : "lower"
             return "\(verb) the limit from \(held.title) to \(size.title)"

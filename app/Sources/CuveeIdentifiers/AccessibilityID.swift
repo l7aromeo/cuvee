@@ -84,6 +84,9 @@ public enum AccessibilityID {
     public static let rayTracingLine = "runner-page.ray-tracing-line"
     /// The warning under that switch: no effect any more.
     public static let rayTracingWarning = "runner-page.ray-tracing-warning"
+    /// The button beside a Game compatibility switch's badge where its patch
+    /// is in place but not whole or not this version's.
+    public static let switchUpdate = "runner-page.switch-update"
     /// The line under a Game compatibility switch naming a file of a build
     /// Cuvee does not support, which the switch leaves as shipped.
     public static let switchLeftAsShipped = "runner-page.switch-left-as-shipped"

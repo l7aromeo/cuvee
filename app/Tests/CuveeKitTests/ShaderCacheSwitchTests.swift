@@ -199,23 +199,54 @@ private struct Shown: Equatable {
     #expect(jobs(model).isEmpty)
 }
 
-/// Half written, unsigned, or from an earlier Cuvee: off, and turning it on
-/// keeps a size the files hold.
+/// Half written, unsigned, or from an earlier Cuvee: on, with the size the
+/// files hold where the engine could read one, and its button keeps that.
 @Test(arguments: [PatchState.partlyPatched, .patchedUnsigned, .patchedEarlierIdentity], [twenty, nil])
-@MainActor func aPatchThatIsNotWholeReadsOffAndTurnsOn(_ state: PatchState, _ size: ShaderCacheSize?) async throws {
+@MainActor func aPatchThatIsBehindReadsOnAndItsButtonKeepsTheSize(
+    _ state: PatchState, _ size: ShaderCacheSize?
+) async throws {
     let (model, _) = await loaded([preview: ShaderCache(state: state, size: size)])
-    #expect(try Shown(model, preview) == Shown(false))
-    model.setSwitchShown(true, .shaderCache, for: try runner(model, preview))
+    #expect(try Shown(model, preview) == Shown(true, size))
+    model.toggleSwitchUpdate(.shaderCache, for: try runner(model, preview))
     let wanted = size ?? ten
     #expect(
         try Shown(model, preview) == Shown(true, wanted, queued: "Queued to set the limit to \(wanted.title)."))
     #expect(jobs(model) == [.setShaderCache(runner: preview, size: wanted)])
+    #expect(model.reviewItems.first { $0.key.section == .shaderCache }?.replaces == AppModel.shaderCacheChanges)
 }
 
-/// The badge names no size the engine could not read.
-@Test @MainActor func aWholePatchWithoutASizeReadsOff() async throws {
+@Test(arguments: [
+    (twenty as ShaderCacheSize?, "Queued to lower the limit from 20 GB to macOS's own 1 GB."),
+    (nil, "Queued to put back macOS's own limit of 1 GB."),
+])
+@MainActor func aPatchThatIsBehindTurnsOffAndBack(_ size: ShaderCacheSize?, _ queued: String) async throws {
+    let (model, _) = await loaded([preview: ShaderCache(state: .patchedEarlierIdentity, size: size)])
+    model.setSwitchShown(false, .shaderCache, for: try runner(model, preview))
+    #expect(try Shown(model, preview) == Shown(false, queued: queued))
+    #expect(jobs(model) == [.setShaderCache(runner: preview, size: nil)])
+    model.setSwitchShown(true, .shaderCache, for: try runner(model, preview))
+    #expect(try Shown(model, preview) == Shown(true, size))
+    #expect(jobs(model).isEmpty)
+}
+
+/// Another size writes the whole patch again, so it puts it right as well.
+@Test @MainActor func anotherSizePutsAPatchThatIsBehindRight() async throws {
+    let (model, _) = await loaded([preview: ShaderCache(state: .patchedEarlierIdentity, size: ten)])
+    model.pickShaderCacheSize(twenty, for: try runner(model, preview))
+    #expect(
+        try Shown(model, preview) == Shown(true, twenty, queued: "Queued to raise the limit from 10 GB to 20 GB."))
+    #expect(model.switchUpdate(.shaderCache, for: try runner(model, preview))?.title == "Undo")
+    model.toggleSwitchUpdate(.shaderCache, for: try runner(model, preview))
+    #expect(try Shown(model, preview) == Shown(true, ten))
+    #expect(jobs(model).isEmpty)
+}
+
+/// The badge names no size the engine could not read, and its button writes
+/// one.
+@Test @MainActor func aWholePatchWithoutASizeIsBehind() async throws {
     let (model, _) = await loaded([preview: ShaderCache(state: .patched)])
-    #expect(try Shown(model, preview) == Shown(false))
+    #expect(try Shown(model, preview) == Shown(true))
+    #expect(model.switchUpdate(.shaderCache, for: try runner(model, preview))?.title == "Finish")
 }
 
 // MARK: - Two CrossOvers
@@ -446,17 +477,28 @@ func whereNoBottleCanGetItOneLineSaysWhy(_ intel: ShaderCache.Cover, _ arm: Shad
     #expect(model.canChangeSwitch(.shaderCache, for: preview))
 }
 
-/// Not whole and out of reach: turning it on could not finish it, so the
-/// switch waits and says why; Restore Originals still takes it out.
-@Test(arguments: [PatchState.original, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity])
-@MainActor func outOfReachItCannotBeTurnedOn(_ state: PatchState) async throws {
-    let (model, _) = await loaded([preview: ShaderCache(state: state, intel: limitGone, arm: limitGone)])
+@Test @MainActor func outOfReachItCannotBeTurnedOn() async throws {
+    let (model, _) = await loaded([preview: ShaderCache(state: .original, intel: limitGone, arm: limitGone)])
     let found = try runner(model, preview)
     #expect(model.switchHint(.shaderCache, for: found) == ShaderCache.limitNotFound)
     model.setSwitchShown(true, .shaderCache, for: found)
     #expect(jobs(model).isEmpty)
     #expect(model.shaderCacheWarnings(for: found).isEmpty)
-    #expect(model.hasRestore(runner: found, in: .shaderCache) == (state != .original))
+    #expect(!model.hasRestore(runner: found, in: .shaderCache))
+}
+
+/// Behind and out of reach: its button could not put it right, so that
+/// waits, a warning says why, and the switch still turns off.
+@Test(arguments: [PatchState.partlyPatched, .patchedUnsigned, .patchedEarlierIdentity])
+@MainActor func behindAndOutOfReachItOnlyTurnsOff(_ state: PatchState) async throws {
+    let (model, _) = await loaded([preview: ShaderCache(state: state, size: ten, intel: limitGone, arm: limitGone)])
+    #expect(model.switchUpdate(.shaderCache, for: try runner(model, preview))?.hint == ShaderCache.limitNotFound)
+    #expect(model.shaderCacheWarnings(for: try runner(model, preview)) == [ShaderCache.noEffect])
+    #expect(model.switchUpdateHeld(.shaderCache, for: try runner(model, preview)) == nil)
+    model.toggleSwitchUpdate(.shaderCache, for: try runner(model, preview))
+    #expect(jobs(model).isEmpty)
+    model.setSwitchShown(false, .shaderCache, for: try runner(model, preview))
+    #expect(jobs(model) == [.setShaderCache(runner: preview, size: nil)])
 }
 
 @Test(arguments: [

@@ -73,7 +73,7 @@ extension AppModel {
                 keeps: fixes ? Self.switchKeeps : nil, cannotKeep: nil)
         case .shaderCache:
             let size = switchTarget(.shaderCache, of: runner).size
-            let onlySize = size != nil && switchOnDisk(.shaderCache, runner) != .off
+            let onlySize = size != nil && runner.shaderCache?.state == .patched
             return ReviewItem(
                 key: key, title: section.title, target: runner.name,
                 does: size.map(Self.shaderCacheKeeps) ?? Self.shaderCacheStops, downloads: nil,
