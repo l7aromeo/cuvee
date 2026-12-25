@@ -322,8 +322,10 @@ Cuvee changes files inside software you installed. Read this before using it.
 Cuvee keeps its files in `~/Library/Application Support/Cuvee`:
 
 - `Originals/<runner>/<version>` and `Bottles/`: the original of each file
-  it replaced. `Installed/`: what it installed. `Signing/`: its public
-  certificates.
+  it replaced, kept once for each version of the runner. Where a runner's
+  own GPTK or DXMT is another than the one kept for its version number,
+  Cuvee leaves it alone rather than lose it. `Installed/`: what it
+  installed. `Signing/`: its public certificates.
 - `Downloads/`: downloads. The last two GPTK images and DXMT builds stay in
   `Downloads/Kept` for reuse, checked again first; one Cuvee cannot remove
   is named in the Log, to remove by hand. Activity shows their size, with
