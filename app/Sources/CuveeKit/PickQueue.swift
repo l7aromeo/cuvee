@@ -114,7 +114,13 @@ extension AppModel {
                 "install \($0.shortName)" + (installsDXMTD3D12(for: runner) ? " with Direct3D 12" : "")
             }
         case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
-            if case .change(let phrase) = switchEligibility(section, of: runner) { phrase } else { nil }
+            if case .change(let phrase) = switchEligibility(
+                section, of: runner, to: switchTarget(section, of: runner))
+            {
+                phrase
+            } else {
+                nil
+            }
         }
     }
 

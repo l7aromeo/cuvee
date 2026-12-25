@@ -151,6 +151,13 @@ identity, each with its own badge and status line. Each turns on and off on
 its own; turning one off and applying takes only its own changes out, and a
 file no switch changes any more is CrossOver's own again.
 
+A switch reads on while any of its patch is in place, since games use what
+is there. Its badge says how that stands: *Patched*, or *Earlier version*
+for a patch an earlier Cuvee wrote, *Partly patched* or *Not signed*. In
+those three a button beside the badge, Update, Finish or Sign Again, queues
+putting it right for the next Apply. Turning the switch off takes the patch
+out, whichever it is.
+
 Chips under each switch say what it reaches on the CrossOver shown: "Intel
 bottle" and "Arm bottle" for each kind of bottle it changes something for,
 and "D3DMetal" or "DXMT" when it helps games on that layer alone. They come
@@ -163,8 +170,8 @@ nothing, and a switch Cuvee does not support there shows no chips.
   offers no DLSS Frame Generation.
   - The switch renames the variable in Wine's `ntdll.so` and each
     `dbghelp.dll`, and has CrossOver's launcher (`bin/wine`) remove it.
-  - It reads on only when every file hides it, and is off on a build Cuvee
-    does not know.
+  - Where only some of the files hide it, it reads *Partly patched*. It is
+    off on a build Cuvee does not know.
 - *Start launcher apps with the bottle's variables.* A game double-clicked
   in CrossOver, or opened from `~/Applications/CrossOver`, starts through a
   launcher app without the bottle's variables. A setting read at start, such
@@ -188,8 +195,7 @@ nothing, and a switch Cuvee does not support there shows no chips.
   - It is off on a launcher without the line the block goes after.
   - A launcher Cuvee 0.3.0 patched, whose block missed Arm bottles' launcher
     apps, or 0.4.0 patched, whose block let the HUD open the cache with
-    Metal's limit, reads Earlier version. Turning the switch on writes the current
-    block; Restore Originals puts CrossOver's own launcher back.
+    Metal's limit, reads *Earlier version*. Update writes the current block.
 - *Fill in CPU features Rosetta lacks.* Rosetta does not announce some CPU
   features it has, stops a program at a few instructions a real CPU runs,
   reports some faults differently and never fires hardware breakpoints.
@@ -229,7 +235,7 @@ nothing, and a switch Cuvee does not support there shows no chips.
     look there. A file Cuvee did not write in that place is left alone.
   - Turning it off takes the line out, and the decoder too once no other
     CrossOver's `bin/wine` holds the line. After an update of Cuvee's
-    decoder the switch reads *Earlier version* until Apply.
+    decoder the switch reads *Earlier version* until it is updated too.
 - *Keep more compiled shaders.* macOS keeps at most 1 GB of compiled shaders
   for each game. A game that needs more compiles the rest again on every
   launch. The switch raises that limit to 5, 10 or 20 GB for each game in
