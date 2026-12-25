@@ -13,6 +13,7 @@ use crate::fsx::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
+use crate::frame_generation::{GENERATOR_ON, UNPACED};
 use crate::fsx;
 use crate::gptk::mirror::{Copier, MirroredDll};
 use crate::identity::{Card, GpuIdentity};
@@ -119,6 +120,13 @@ pub struct Bottle {
     /// bottle's keep folder says, rather than by the bottle's own setting.
     /// Filled by the engine, which knows where the note is kept.
     pub nvidia_extension_added: bool,
+    /// Whether the bottle's own `CUVEE_MFG` turns multi frame generation on,
+    /// which wins over the switch of the CrossOver it runs in. `None` where
+    /// it sets none, or runs no D3DMetal, which makes the frames.
+    pub own_frame_generation: Option<bool>,
+    /// Whether the bottle's own `CUVEE_MFG_PACING` paces those frames to the
+    /// display, which wins over that CrossOver's switch too.
+    pub own_frame_pacing: Option<bool>,
     /// Judged against `card`, or, holding none whole, against the card
     /// most of its settings hold (the default card when none does).
     pub identity: BottleIdentity,
@@ -258,6 +266,8 @@ fn unreadable(dir: &Path, error: &Error) -> Bottle {
         backend: Backend::Unset,
         nvidia_extension: false,
         nvidia_extension_added: false,
+        own_frame_generation: None,
+        own_frame_pacing: None,
         identity: BottleIdentity::NotApplicable {
             reason: reason.clone(),
         },
@@ -290,6 +300,8 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
             backend: Backend::Unset,
             nvidia_extension: false,
             nvidia_extension_added: false,
+            own_frame_generation: None,
+            own_frame_pacing: None,
             identity: BottleIdentity::NotApplicable {
                 reason: format!("{CONFIG_FILE} has no {ENV_SECTION} section"),
             },
@@ -307,6 +319,13 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
         .value(BACKEND_KEY)
         .map_or(Backend::Unset, Backend::from_name);
     let nvidia_extension = env.value(DXMT_NVIDIA_SWITCH.0) == Some(DXMT_NVIDIA_SWITCH.1);
+    // Whether the bottle's own value of a variable is the one named.
+    let own = |(key, value): (&str, &str)| match backend {
+        Backend::D3DMetal => env.value(key).map(|own| own == value),
+        Backend::Dxmt | Backend::Other(_) | Backend::Unset => None,
+    };
+    let own_frame_generation = own(GENERATOR_ON);
+    let own_frame_pacing = own(UNPACED).map(|unpaced| !unpaced);
     let judged = |identity: &GpuIdentity| match wanted_for(&backend, nvidia_extension, identity) {
         Err(reason) => BottleIdentity::NotApplicable { reason },
         Ok(wanted) => compare(&wanted, &env.present(&wanted)),
@@ -345,6 +364,8 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
         backend,
         nvidia_extension,
         nvidia_extension_added: false,
+        own_frame_generation,
+        own_frame_pacing,
         identity,
         card,
         family: RunnerKind::CrossOver,

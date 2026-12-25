@@ -526,6 +526,8 @@ public final class AppModel {
     private var gamesSeeLoads = 0
     /// What the engine said of a row beside its outcome in the last run.
     public private(set) var resultNotes: [ResultKey: [String]] = [:]
+    /// The rows whose last run put the original back.
+    private(set) var restoredRows: Set<ResultKey> = []
     /// What each row with an outcome looked like at the first check after
     /// its run. A later check that finds the row otherwise drops the outcome,
     /// which no longer describes what is there.
@@ -1091,6 +1093,12 @@ public final class AppModel {
     }
 
     public func eligibility(of runner: Runner, in section: PatchSection) -> Eligibility {
+        eligibility(of: runner, in: section, to: switchTarget(section, of: runner))
+    }
+
+    /// Whether `runner`'s row in `section` can be changed, a switch to
+    /// `choice`.
+    func eligibility(of runner: Runner, in section: PatchSection, to choice: SwitchChoice) -> Eligibility {
         if let reason = unavailableReason(section) { return .unavailable(reason) }
         if let blocker = runner.blockers.first { return .unavailable(blocker.message) }
         switch section {
@@ -1116,7 +1124,7 @@ public final class AppModel {
             return build
         case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
             .framePacing:
-            return switchEligibility(section, of: runner)
+            return switchEligibility(section, of: runner, to: choice)
         }
     }
 
@@ -1246,7 +1254,6 @@ public final class AppModel {
         }
     }
 
-    /// True when the row can be put back the way it was.
     /// True when Restore can run on the row now: it has something to put
     /// back and nothing holds the runner.
     public func canRestore(runner: Runner, in section: PatchSection) -> Bool {
@@ -1274,7 +1281,7 @@ public final class AppModel {
         case .dxmt: return Self.isCuveeInstall(runner.dxmt)
         case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
             .framePacing:
-            return switchRestorable(section, runner)
+            return switchInPlace(section, runner)
         }
     }
 
@@ -2391,7 +2398,7 @@ public final class AppModel {
         appendLog("Cancelling")
     }
 
-    /// Puts one row back the way it was.
+    /// Puts back one row's original.
     public func restore(_ target: URL, in section: PatchSection) async {
         guard !run.isRunning, let job = restoreJob(target, in: section) else { return }
         await perform([job], labels: [section], asksForSignIn: true)
@@ -2500,6 +2507,7 @@ public final class AppModel {
                 results[key] = nil
                 resultNotes[key] = nil
                 outcomeStates[key] = nil
+                if Self.isRestore(job) { restoredRows.insert(key) } else { restoredRows.remove(key) }
             }
             for bottle in job.bottles {
                 resultRunners[rowKey(section, bottle, of: job, restoredOn: page)] = Set(job.runners)

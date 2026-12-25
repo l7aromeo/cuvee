@@ -93,6 +93,9 @@ public enum AccessibilityID {
     public static let frameGenerationLine = "runner-page.frame-generation-line"
     /// A note under that switch: the card and DLSS games need for 3x and 4x.
     public static let frameGenerationNote = "runner-page.frame-generation-note"
+    /// The button beside a Fixes and features switch's badge where its patch
+    /// is in place but not whole or not this version's.
+    public static let switchUpdate = "runner-page.switch-update"
     /// The line under a Fixes and features switch naming a file of a build
     /// Cuvee does not support, which the switch leaves as shipped.
     public static let switchLeftAsShipped = "runner-page.switch-left-as-shipped"

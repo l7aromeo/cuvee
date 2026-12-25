@@ -999,6 +999,8 @@ extension BackendEngine {
             dxmtCard: bottle.dxmtCard.map(card),
             nvidiaExtension: bottle.nvidiaExtension,
             nvidiaExtensionAdded: bottle.nvidiaExtensionAdded,
+            ownFrameGeneration: bottle.ownFrameGeneration,
+            ownFramePacing: bottle.ownFramePacing,
             restorable: Set(bottle.restorable.map(copier)),
             unreadable: bottle.unreadable
         )

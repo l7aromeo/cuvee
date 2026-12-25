@@ -15,8 +15,9 @@ enum InfoText {
 
             \(cardPick)
 
-            The original files are kept in ~/Library/Application Support/Cuvee. Restore puts them back; \
-            a bottle keeps the card name while another CrossOver still reports it. Updating CrossOver \
+            The original files are kept in ~/Library/Application Support/Cuvee, once, before the first \
+            change. Restore Original puts them back at once, however often the card changed since; a \
+            bottle keeps the card name while another CrossOver still reports it. Updating CrossOver \
             also replaces the patched files.
             """
         case .yaagl:
@@ -36,9 +37,10 @@ enum InfoText {
 
             \(cardPick)
 
-            Quit the edition before Apply or Restore. Restore puts back its Wine's original libraries, \
-            kept in ~/Library/Application Support/Cuvee, and removes every setting Cuvee added, leaving \
-            your own settings as they were. Use it if a game misbehaves.
+            Quit the edition before Apply or Restore Original. That puts back its Wine's original \
+            libraries at once, however often the card changed since: they are kept in \
+            ~/Library/Application Support/Cuvee, once, before the first change. It also removes every \
+            setting Cuvee added, leaving your own settings as they were. Use it if a game misbehaves.
             """
         }
     }
@@ -69,8 +71,8 @@ enum InfoText {
         before each use, so installing one again downloads nothing.
 
         Before the first install, CrossOver's own copy is kept in ~/Library/Application Support/Cuvee. \
-        Restore puts it back. A copy another tool had already replaced is not CrossOver's own and is \
-        not kept.
+        Restore Original puts it back at once, whichever toolkits were installed since. A copy \
+        another tool had already replaced is not CrossOver's own and is not kept.
         """
 
     static let gptkTerms = """
@@ -88,9 +90,15 @@ enum InfoText {
         (D3DM_ENABLE_METALFX=1 and DXMT_ENABLE_NVEXT=1), unless the bottle sets it itself. Without it \
         D3DMetal reports an AMD card.
 
-        The files they replace are kept. Restore puts them back and turns DLSS off only where Cuvee \
-        turned it on.
+        The files they replace are kept. Restore Original puts them back and turns DLSS off only \
+        where Cuvee turned it on.
         """
+
+    /// What the switches say of a patch that is in place but not whole or not
+    /// this version's.
+    static let switchPutRight =
+        "Where the patch is not whole, or an earlier Cuvee wrote it, the badge says so and the button beside it puts "
+        + "that right."
 
     static let wineloader = """
         Wine tells every Windows program where its loader is, in a variable named WINELOADER. Some \
@@ -102,8 +110,9 @@ enum InfoText {
         signed again; dbghelp.dll is left without CodeWeavers' signature, which no longer covers it. \
         Debugger backtraces of a crashing game may then name fewer of its parts.
 
-        Until a change is queued, the switch shows what the files hold now, and reads on only when \
-        every one hides it. Turning it off puts CrossOver's own files back, as Restore Originals does.
+        Until a change is queued, the switch shows what the files hold now, and reads on while any of \
+        them hides it. \(switchPutRight) Turning it off puts CrossOver's own files back, as Restore \
+        Originals does.
 
         \(launcherByAnotherVersion)
         """
@@ -128,7 +137,7 @@ enum InfoText {
         Until a change is queued, the switch shows what the launcher holds now. Turning it off puts \
         CrossOver's own launcher back, as Restore Originals does, keeping WINELOADER hidden if it is. \
         Earlier version means a block an earlier Cuvee wrote: 0.3.0's missed Arm bottles' launcher \
-        apps, and 0.4.0's let the HUD open the cache with macOS's 1 GB limit. Turning the switch on \
+        apps, and 0.4.0's let the HUD open the cache with macOS's 1 GB limit. The button beside it \
         writes the current one.
 
         \(launcherByAnotherVersion)
@@ -155,9 +164,9 @@ enum InfoText {
         fire. Each instruction it runs costs about 18 µs, and a breakpoint makes the code on its \
         page slow. Arm bottles are not affected.
 
-        Until a change is queued, the switch shows what ntdll.so holds now. Turning it off takes its \
-        changes out of ntdll.so and keeps what the other switches changed there. The library goes \
-        too, unless another switch still uses it.
+        Until a change is queued, the switch shows what ntdll.so holds now. \(switchPutRight) \
+        Turning it off takes its changes out of ntdll.so and keeps what the other switches changed \
+        there. The library goes too, unless another switch still uses it.
         """
 
     static let shaderCache = """
@@ -172,8 +181,9 @@ enum InfoText {
         library raises the limit inside the running game; no file of macOS changes. Anti-cheat may \
         object to a setting changed in the running game.
 
-        Until a change is queued, the switch and the size show what the files hold now. Turning it \
-        off brings back macOS's own 1 GB, and larger caches are cut down to it.
+        Until a change is queued, the switch and the size show what the files hold now. \
+        \(switchPutRight) Turning it off brings back macOS's own 1 GB, and larger caches are cut \
+        down to it.
         """
 
     static let rayTracing = """
@@ -191,8 +201,9 @@ enum InfoText {
         puts a second library for D3DMetal beside it. No file of D3DMetal changes. Both libraries \
         run inside the game, which anti-cheat may object to.
 
-        Until a change is queued, the switch shows what the files hold now. Turning it off removes \
-        the library for D3DMetal. The other goes too, unless another switch still uses it.
+        Until a change is queued, the switch shows what the files hold now. \(switchPutRight) \
+        Turning it off removes the library for D3DMetal. The other goes too, unless another switch \
+        still uses it.
         """
 
     static let framePacing = """
@@ -204,8 +215,9 @@ enum InfoText {
         motion looks uneven, and since D3DMetal waits for the display, games make fewer real frames.
 
         Cuvee adds a line to CrossOver's launcher, bin/wine, that sets CUVEE_MFG_PACING to uncapped \
-        before each bottle's own settings. A bottle that sets CUVEE_MFG_PACING itself keeps its own \
-        value. Turning Multi frame generation off takes this line out too.
+        before each bottle's own settings. A bottle that sets CUVEE_MFG_PACING itself, in its \
+        cxbottle.conf, keeps its own value, and a line under the switch names it where that goes the \
+        other way. Turning Multi frame generation off takes this line out too.
         """
 
     static let frameGeneration = """
@@ -216,15 +228,17 @@ enum InfoText {
 
         It reaches each bottle with DLSS turned on in CrossOver's settings for it: D3DMetal makes \
         frames between real ones only with DLSS on. Bottles that use DXMT or Wine's own Direct3D \
-        cannot use it. A bottle that sets CUVEE_MFG to 0 in its own environment variables keeps \
-        D3DMetal's own 2x, since a bottle's own value wins.
+        cannot use it. A bottle that sets CUVEE_MFG itself, in its cxbottle.conf, keeps its own \
+        choice: 1 has it on there, and 0 keeps D3DMetal's own 2x. A line under the switch names the \
+        bottles where that goes the other way.
 
         It runs in the library Fix ray tracing crashes puts beside D3DMetal, so it reaches the kinds \
         of bottle, Intel or Arm, that switch reaches. Where that switch is off, turning both on \
         queues them together, and one Apply turns on both.
 
-        Earlier version means the library beside D3DMetal is one an earlier Cuvee put there. Turning \
-        the switch on and applying puts this version's in its place.
+        Earlier version means the library beside D3DMetal is one an earlier Cuvee put there. It still \
+        makes the frames, so the switch reads on. The Update button beside it puts this version's in \
+        its place.
 
         Cuvee adds a line to CrossOver's launcher, bin/wine, that sets CUVEE_MFG=1 before each \
         bottle's own settings, and signs it again. Nothing in a bottle changes. Turning it off takes \
@@ -250,11 +264,10 @@ enum InfoText {
         in your Library, which every CrossOver with the switch on shares, and a line in this \
         CrossOver's bin/wine that has its GStreamer look there.
 
-        Until a change is queued, the switch shows what the files hold now, and reads on only when \
-        every part Cuvee supports has the change. After Cuvee updates its WMV and WMA decoder, the \
-        switch reads Earlier version until Apply puts the new one in place. Turning it off puts \
-        CrossOver's own files back, as Restore Originals does, and takes the WMV and WMA decoder \
-        away once no CrossOver uses it.
+        Until a change is queued, the switch shows what the files hold now, and reads on while any part \
+        has the change. \(switchPutRight) After Cuvee updates its WMV and WMA decoder, for one, it \
+        reads Earlier version. Turning it off puts CrossOver's own files back, as Restore Originals \
+        does, and takes the WMV and WMA decoder away once no CrossOver uses it.
         """
 
     static let dxmtD3D12 = """
@@ -263,7 +276,7 @@ enum InfoText {
         for Intel bottles only, so Arm bottles get none. Until a DXMT change is queued, the switch shows whether Direct3D 12 is installed now; turning it the other \
         way queues DXMT on this runner.
 
-        Restore puts back what the install replaced.
+        Restore Original puts back what the runner shipped with.
         """
 
     /// What installing DXMT does, and what Restore puts back: the runner's
@@ -280,7 +293,8 @@ enum InfoText {
             """
         guard restorable else { return replaces }
         return replaces
-            + "\n\nThe runner's own files are kept in ~/Library/Application Support/Cuvee. Restore puts them back."
+            + "\n\nThe runner's own files are kept in ~/Library/Application Support/Cuvee before the first install. "
+            + "Restore Original puts them back at once, whichever builds were installed since."
     }
 
     static let dxmtBottle = """
@@ -289,7 +303,7 @@ enum InfoText {
         (DXMT_ENABLE_NVEXT=1) unless the bottle sets it itself. Games that look these DLLs up by path \
         then find DXMT's. An Arm bottle gets the Arm DLLs, once that CrossOver's DXMT has them.
 
-        Restore puts back what DXMT's copies replaced, leaves GPTK's, and turns the extension off \
-        only where Cuvee turned it on.
+        Restore Original puts back what DXMT's copies replaced, leaves GPTK's, and turns the \
+        extension off only where Cuvee turned it on.
         """
 }

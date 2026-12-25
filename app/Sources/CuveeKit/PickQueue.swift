@@ -115,7 +115,13 @@ extension AppModel {
             }
         case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
             .framePacing:
-            if case .change(let phrase) = switchEligibility(section, of: runner) { phrase } else { nil }
+            if case .change(let phrase) = switchEligibility(
+                section, of: runner, to: switchTarget(section, of: runner))
+            {
+                phrase
+            } else {
+                nil
+            }
         }
     }
 

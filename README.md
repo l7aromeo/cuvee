@@ -99,8 +99,8 @@ A game that asks there finds no NVIDIA card and hides features such as DLSS.
 - From 4.0 beta 4, D3DMetal holds Intel and Arm code; both are given the
   card.
 - Arm bottles get GPTK's Arm DLLs where their CrossOver's Arm Wine loads
-  D3DMetal, with Apple's CrossArchitecture beside it. Restore puts back
-  CrossOver's own copy of both.
+  D3DMetal, with Apple's CrossArchitecture beside it. Restore Original
+  puts back CrossOver's own copy of both.
 - Elsewhere D3DMetal does not run in Arm bottles, as CrossOver's Graphics
   menu shows, so GPTK leaves them alone.
 
@@ -151,6 +151,13 @@ identity, each with its own badge and status line. Each turns on and off on
 its own; turning one off and applying takes only its own changes out, and a
 file no switch changes any more is CrossOver's own again.
 
+A switch reads on while any of its patch is in place, since games use what
+is there. Its badge says how that stands: *Patched*, or *Earlier version*
+for a patch an earlier Cuvee wrote, *Partly patched* or *Not signed*. In
+those three a button beside the badge, Update, Finish or Sign Again, queues
+putting it right for the next Apply. Turning the switch off takes the patch
+out, whichever it is.
+
 Chips under each switch say what it reaches on the CrossOver shown: "Intel
 bottle" and "Arm bottle" for each kind of bottle it changes something for,
 and "D3DMetal" or "DXMT" when it helps games on that layer alone. They come
@@ -163,8 +170,8 @@ nothing, and a switch Cuvee does not support there shows no chips.
   offers no DLSS Frame Generation.
   - The switch renames the variable in Wine's `ntdll.so` and each
     `dbghelp.dll`, and has CrossOver's launcher (`bin/wine`) remove it.
-  - It reads on only when every file hides it, and is off on a build Cuvee
-    does not know.
+  - Where only some of the files hide it, it reads *Partly patched*. It is
+    off on a build Cuvee does not know.
 - *Start launcher apps with the bottle's variables.* A game double-clicked
   in CrossOver, or opened from `~/Applications/CrossOver`, starts through a
   launcher app without the bottle's variables. A setting read at start, such
@@ -188,8 +195,7 @@ nothing, and a switch Cuvee does not support there shows no chips.
   - It is off on a launcher without the line the block goes after.
   - A launcher Cuvee 0.3.0 patched, whose block missed Arm bottles' launcher
     apps, or 0.4.0 patched, whose block let the HUD open the cache with
-    Metal's limit, reads Earlier version. Turning the switch on writes the current
-    block; Restore Originals puts CrossOver's own launcher back.
+    Metal's limit, reads *Earlier version*. Update writes the current block.
 - *Fill in CPU features Rosetta lacks.* Rosetta does not announce some CPU
   features it has, stops a program at a few instructions a real CPU runs,
   reports some faults differently and never fires hardware breakpoints.
@@ -229,7 +235,7 @@ nothing, and a switch Cuvee does not support there shows no chips.
     look there. A file Cuvee did not write in that place is left alone.
   - Turning it off takes the line out, and the decoder too once no other
     CrossOver's `bin/wine` holds the line. After an update of Cuvee's
-    decoder the switch reads *Earlier version* until Apply.
+    decoder the switch reads *Earlier version* until it is updated too.
 - *Keep more compiled shaders.* macOS keeps at most 1 GB of compiled shaders
   for each game. A game that needs more compiles the rest again on every
   launch. The switch raises that limit to 5, 10 or 20 GB for each game in
@@ -283,20 +289,22 @@ nothing, and a switch Cuvee does not support there shows no chips.
     for the display, games make fewer real frames. Off adds a second line
     to `bin/wine` that sets `CUVEE_MFG_PACING` to `uncapped` before the
     bottle's own variables, so a bottle that sets `CUVEE_MFG_PACING` itself
-    keeps its own value either way.
+    keeps its own value either way. Where that goes the other way than the
+    switch, a line under it names the bottle.
   - It reaches the kinds of bottle, Intel or Arm, that *Fix ray tracing
     crashes* reaches, and needs macOS 26. Where that switch is off, turning
     both on queues them together: one Apply turns on ray tracing's fix
     first, then this. If the fix does not finish, this switch waits and
     says so.
   - After an update of Cuvee brings a new library, it reads *Earlier
-    version*: games still use the old one. Turning the switch on and
-    applying puts the new one in place, with no need to turn it off first.
+    version*: games still use the old one. *Update* puts the new one in
+    place.
   - The switch adds one line to `bin/wine` that sets `CUVEE_MFG=1` before
-    the bottle's own variables. A bottle that sets `CUVEE_MFG` to `0` in its
-    own environment variables keeps D3DMetal's own 2x. Nothing in a bottle
-    changes, and turning it off takes out that line, and the pacing line
-    with it.
+    the bottle's own variables. A bottle that sets `CUVEE_MFG` itself in its
+    `cxbottle.conf` keeps its own choice: `1` has it on there, and `0` keeps
+    D3DMetal's own 2x. Where that goes the other way than the switch, a line
+    under it names the bottle. Nothing in a bottle changes, and turning the
+    switch off takes out that line, and the pacing line with it.
 
 ## What it changes on your Mac
 
@@ -326,7 +334,17 @@ Cuvee changes files inside software you installed. Read this before using it.
   variables the app started with.
 - **Bottles.** It changes `cxbottle.conf` (the card, `D3DM_ENABLE_METALFX`,
   `DXMT_ENABLE_NVEXT`), adds Cuvee's root certificate to `user.reg`, and puts
-  DLLs into `system32`. Restore takes out only what Cuvee added.
+  DLLs into `system32`. Restore Original takes out only what Cuvee added.
+- **Restore.** *Restore Original* on a row, and *Restore Originals* for
+  the whole runner, run at once; they are not queued for Apply. They put
+  back what the vendor ships, never an earlier patch, however often you
+  applied since, and each row then says what is back. A row's own button
+  leaves the other rows as they are: with CrossOver's own GPTK back, for
+  one, GPU identity is no longer in its D3DMetal, and What games are told
+  lists that as left to do. Cuvee keeps an
+  original once, before its first change, and takes a file for one only
+  when it knows it as the vendor's: a file Cuvee or another tool changed is
+  never kept. An original goes back only onto the build it came from.
 - **Signing.** Those DLLs are signed by Cuvee's own certificate chain. Its
   key is made on this Mac when first needed and kept in Cuvee's secrets
   file, sealed with a key that only your Keychain holds, never synced.
@@ -358,8 +376,10 @@ Cuvee changes files inside software you installed. Read this before using it.
 Cuvee keeps its files in `~/Library/Application Support/Cuvee`:
 
 - `Originals/<runner>/<version>` and `Bottles/`: the original of each file
-  it replaced. `Installed/`: what it installed. `Signing/`: its public
-  certificates.
+  it replaced, kept once for each version of the runner. Where a runner's
+  own GPTK or DXMT is another than the one kept for its version number,
+  Cuvee leaves it alone rather than lose it. `Installed/`: what it
+  installed. `Signing/`: its public certificates.
 - `Downloads/`: downloads. The last two GPTK images and DXMT builds stay in
   `Downloads/Kept` for reuse, checked again first; one Cuvee cannot remove
   is named in the Log, to remove by hand. Activity shows their size, with

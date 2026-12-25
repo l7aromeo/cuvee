@@ -1190,6 +1190,8 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
         backend: core::Backend::D3DMetal,
         nvidia_extension: true,
         nvidia_extension_added: true,
+        own_frame_generation: Some(true),
+        own_frame_pacing: Some(false),
         identity: core::BottleIdentity::Set,
         card: Some(core::Card::Rtx4080),
         family: core::RunnerKind::CrossOver,
@@ -1218,6 +1220,8 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
     assert_eq!(bottle.dxmt_card, Some(Card::Rtx4070));
     assert_eq!(bottle.arch, Arch::Arm);
     assert!(bottle.nvidia_extension_added);
+    assert_eq!(bottle.own_frame_generation, Some(true));
+    assert_eq!(bottle.own_frame_pacing, Some(false));
     assert_eq!(
         bottle.mirrored_dlls,
         vec![MirroredDll {

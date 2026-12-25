@@ -38,9 +38,9 @@ public struct FrameGeneration: Sendable, Hashable {
 /// off, turning that on in the same Apply lets it turn on, as ray tracing
 /// waits on a GPTK install.
 extension AppModel {
-    /// What changing `runner`'s switch does; unavailable, with why, where it
-    /// cannot. Turning it off always can.
-    func frameGenerationEligibility(of runner: Runner) -> Eligibility {
+    /// What changing `runner`'s switch to `choice` does; unavailable, with
+    /// why, where it cannot. Turning it off always can.
+    func frameGenerationEligibility(of runner: Runner, to choice: SwitchChoice) -> Eligibility {
         guard let switchState = runner.frameGeneration else {
             return .unavailable(Self.frameGenerationCrossOverOnly)
         }
@@ -49,9 +49,7 @@ extension AppModel {
         case .unsupported(let reason), .anotherVersion(let reason): return .unavailable(reason)
         case .original, .patched, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity: break
         }
-        guard switchTarget(.frameGeneration, of: runner) != .off else {
-            return .change(Self.frameGenerationTurnOff)
-        }
+        guard choice != .off else { return .change(Self.frameGenerationTurnOff) }
         guard let refusal = switchState.refusal else {
             let updates = switchState.state == .patchedEarlierIdentity
             return .change(updates ? Self.frameGenerationUpdate : Self.frameGenerationTurnOn)
@@ -73,13 +71,30 @@ extension AppModel {
         isSelected(runner.path, in: .rayTracing) && switchTarget(.rayTracing, of: runner) != .off
     }
 
-    /// The lines under the switch while it is shown on: games offer 3x and
-    /// 4x only on an RTX 50 card, and only in a bottle with DLSS on.
+    /// The lines under the switch. While it is shown on: games offer 3x and
+    /// 4x only on an RTX 50 card, and only in a bottle with DLSS on. Either
+    /// way: the bottles whose own setting goes the other way.
     public func frameGenerationNotes(for runner: Runner) -> [String] {
-        guard runner.frameGeneration != nil, switchShown(.frameGeneration, for: runner) else { return [] }
+        guard runner.frameGeneration != nil else { return [] }
+        guard switchShown(.frameGeneration, for: runner) else {
+            // Without the ray tracing fix no library is there to make frames.
+            guard switchShown(.rayTracing, for: runner) else { return [] }
+            let on = names(on: runner, whose: \.ownFrameGeneration, is: true)
+            return on.map { [Self.frameGenerationStaysOn(in: $0)] } ?? []
+        }
         let card = card(for: runner)
-        let needsCard = card.offersMultiFrameGeneration ? [] : [Self.frameGenerationNeedsRTX50(card)]
-        return needsCard + [Self.frameGenerationNeedsDLSS]
+        let notes = [
+            card.offersMultiFrameGeneration ? nil : Self.frameGenerationNeedsRTX50(card), Self.frameGenerationNeedsDLSS,
+            names(on: runner, whose: \.ownFrameGeneration, is: false).map(Self.frameGenerationStaysOff),
+        ]
+        return notes.compactMap { $0 }
+    }
+
+    /// The bottles on `runner`'s page whose own `setting` is `value`, by
+    /// name; nil where there are none.
+    private func names(on runner: Runner, whose setting: KeyPath<Bottle, Bool?>, is value: Bool) -> String? {
+        let names = pageBottles(on: runner).filter { $0[keyPath: setting] == value }.map(\.name)
+        return names.isEmpty ? nil : names.formatted(.list(type: .and))
     }
 
     /// What the queued change does to `runner`, for Review.
@@ -118,6 +133,15 @@ extension AppModel {
     nonisolated public static let frameGenerationNeedsDLSS =
         "Each bottle needs DLSS turned on in CrossOver's settings for it. A bottle that sets CUVEE_MFG=0 "
         + "keeps D3DMetal's own 2x."
+    /// Names the bottles, under the switch, that a value of their own keeps
+    /// on while it is off.
+    nonisolated static func frameGenerationStaysOn(in bottles: String) -> String {
+        "Stays on in \(bottles): CUVEE_MFG in a bottle's own cxbottle.conf wins over this switch."
+    }
+    /// Those kept off while it is on.
+    nonisolated static func frameGenerationStaysOff(in bottles: String) -> String {
+        "Stays off in \(bottles): CUVEE_MFG in a bottle's own cxbottle.conf wins over this switch."
+    }
     nonisolated static let frameGenerationTurnsOn =
         "Has Cuvee's D3DMetal library make the frames between real ones in every D3DMetal bottle with DLSS on, "
         + "so games can offer 3x and 4x."
@@ -138,11 +162,10 @@ extension AppModel {
 /// generation does, can only be turned off while that is on or queued on,
 /// and turning that off takes both lines out.
 extension AppModel {
-    /// Off only where the line that leaves frames unpaced is whole, as
-    /// another switch reads on only where its patch is: a line partly there
-    /// or not signed reads paced, so turning it off completes or signs it.
+    /// Off while the line that leaves frames unpaced is in place, as another
+    /// switch reads on while its patch is.
     func framePacingOnDisk(_ runner: Runner) -> SwitchChoice {
-        runner.frameGeneration?.unpaced == .patched ? .off : .on
+        switchInPlace(.framePacing, runner) ? .off : .on
     }
 
     /// Whether the switch shows: under multi frame generation, while that
@@ -151,9 +174,19 @@ extension AppModel {
         runner.frameGeneration != nil && switchShown(.frameGeneration, for: runner)
     }
 
-    /// What changing `runner`'s switch does; unavailable, with why, where it
-    /// cannot. Pacing again always can.
-    func framePacingEligibility(of runner: Runner) -> Eligibility {
+    /// The lines under the switch: what off means, while it is shown off,
+    /// and the bottles whose own setting goes the other way.
+    public func framePacingNotes(for runner: Runner) -> [String] {
+        guard framePacingShown(for: runner) else { return [] }
+        let paced = switchShown(.framePacing, for: runner)
+        let others = names(on: runner, whose: \.ownFramePacing, is: !paced)
+        return [paced ? nil : Self.framePacingOffNote, others.map(paced ? Self.framePacingNot : Self.framePacingStill)]
+            .compactMap { $0 }
+    }
+
+    /// What changing `runner`'s switch to `choice` does; unavailable, with
+    /// why, where it cannot. Pacing again always can.
+    func framePacingEligibility(of runner: Runner, to choice: SwitchChoice) -> Eligibility {
         guard let frameGeneration = runner.frameGeneration else {
             return .unavailable(Self.frameGenerationCrossOverOnly)
         }
@@ -162,7 +195,7 @@ extension AppModel {
         case .unsupported(let reason), .anotherVersion(let reason): return .unavailable(reason)
         case .original, .patched, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity: break
         }
-        guard switchTarget(.framePacing, of: runner) == .off else { return .change(Self.framePacingTurnOn) }
+        guard choice == .off else { return .change(Self.framePacingTurnOn) }
         return switchShown(.frameGeneration, for: runner)
             ? .change(Self.framePacingTurnOff) : .unavailable(Self.framePacingNeedsFrameGeneration)
     }
@@ -196,6 +229,15 @@ extension AppModel {
     nonisolated public static let framePacingOffNote =
         "Off, frames go out as they are made, as with V-Sync off: a little less lag, but uneven motion, "
         + "and under D3DMetal fewer real frames."
+    /// Names the bottles, under the switch, that a value of their own leaves
+    /// unpaced while it is on.
+    nonisolated static func framePacingNot(in bottles: String) -> String {
+        "Not paced in \(bottles): CUVEE_MFG_PACING in a bottle's own cxbottle.conf wins over this switch."
+    }
+    /// Those kept paced while it is off.
+    nonisolated static func framePacingStill(in bottles: String) -> String {
+        "Still paced in \(bottles): CUVEE_MFG_PACING in a bottle's own cxbottle.conf wins over this switch."
+    }
     nonisolated static let framePacingTurnsOn =
         "Paces the frames multi frame generation makes to the display again, evenly spaced."
     nonisolated static let framePacingTurnsOff =

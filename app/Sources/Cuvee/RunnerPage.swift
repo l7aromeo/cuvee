@@ -109,7 +109,8 @@ struct RunnerPage: View {
     /// What Restore Originals does, or why it waits.
     private var restoreHelp: String {
         guard restorable.isEmpty else {
-            return "Put back the vendor's original files of every component Cuvee changed here."
+            return "Puts back what \(runner.kind.title) ships for everything Cuvee changed here, at once, "
+                + "whatever was applied since."
         }
         if let waits = model.restoreWaits(runner: runner),
             model.sections(of: runner).contains(where: { model.hasRestore(runner: runner, in: $0) })
@@ -166,11 +167,12 @@ private struct ComponentRow: View {
                     get: { model.isSelected(runner.path, in: section) },
                     set: { model.setSelected($0, runner.path, in: section) }),
                 canRestore: model.hasRestore(runner: runner, in: section),
+                restoreDoes: AppModel.restoreDoes(runner),
                 restoreWaits: model.restoreWaits(runner: runner),
                 isBusy: model.run.isRunning,
                 queued: model.queuedNote(of: runner.path, in: section),
                 result: model.results[ResultKey(section, runner.path)],
-                resultNotes: model.resultNotes[ResultKey(section, runner.path)] ?? [],
+                resultNotes: model.rowNotes(at: ResultKey(section, runner.path)),
                 note: note,
                 details: details,
                 hidesReason: model.unavailableReason(section) != nil || !runner.blockers.isEmpty,
@@ -397,10 +399,11 @@ private struct BottleRow: View {
                         get: { model.isSelected(bottle.path, in: section, on: runner.path) },
                         set: { model.setSelected($0, bottle.path, in: section, on: runner.path) }),
                     canRestore: model.canRestore(bottle: bottle, in: section),
+                    restoreDoes: AppModel.restoreDoesInBottle,
                     isBusy: model.run.isRunning,
                     queued: model.queuedNote(of: bottle.path, in: section, on: runner.path),
                     result: model.results[key(section)],
-                    resultNotes: model.resultNotes[key(section)] ?? [],
+                    resultNotes: model.rowNotes(at: key(section)),
                     note: notes(section).first,
                     details: notes(section).dropFirst() + bottle.details(of: Self.copier(section)),
                     hidesReason: model.unavailableReason(section) != nil,

@@ -124,10 +124,10 @@ private func others(_ section: PatchSection) -> [PatchSection] {
 @Test(arguments: [
     (PatchState.patched, true),
     (.original, false),
-    (.partlyPatched, false),
-    (.patchedUnsigned, false),
+    (.partlyPatched, true),
+    (.patchedUnsigned, true),
 ])
-@MainActor func theSwitchReadsOnOnlyWhenEveryFileHidesIt(_ state: PatchState, _ on: Bool) async throws {
+@MainActor func theSwitchReadsOnWhileAnyFileHidesIt(_ state: PatchState, _ on: Bool) async throws {
     let model = await loaded(state)
     #expect(model.switchShown(.wineloader, for: try runner(model)) == on)
     #expect(wineloaderJobs(model).isEmpty)
@@ -135,8 +135,8 @@ private func others(_ section: PatchSection) -> [PatchSection] {
 
 @Test(arguments: [
     (PatchState.original, true, "Queued to hide WINELOADER from games."),
-    (.partlyPatched, true, "Queued to hide WINELOADER from games in every file."),
-    (.patchedUnsigned, true, "Queued to hide WINELOADER from games in every file."),
+    (.partlyPatched, false, "Queued to show WINELOADER to games again, putting back CrossOver's own files."),
+    (.patchedUnsigned, false, "Queued to show WINELOADER to games again, putting back CrossOver's own files."),
     (.patched, false, "Queued to show WINELOADER to games again, putting back CrossOver's own files."),
 ])
 @MainActor func turningTheSwitchQueuesItsChangeAndTurningItBackDropsIt(
@@ -192,7 +192,10 @@ private func others(_ section: PatchSection) -> [PatchSection] {
 
 @Test(arguments: [
     (PatchState.original, true, "Queued to start launcher apps with the bottle's variables."),
-    (.patchedEarlierIdentity, true, "Queued to start launcher apps with the bottle's variables."),
+    (
+        .patchedEarlierIdentity, false,
+        "Queued to start launcher apps as CrossOver ships them, putting back its own launcher."
+    ),
     (.patched, false, "Queued to start launcher apps as CrossOver ships them, putting back its own launcher."),
 ])
 @MainActor func turningTheLauncherSwitchQueuesItsChangeAndTurningItBackDropsIt(
@@ -304,6 +307,23 @@ private func others(_ section: PatchSection) -> [PatchSection] {
         #expect(model.switchState(other, of: try runner(model)) == .patched)
         #expect(model.results[ResultKey(other, preview)] == nil)
     }
+}
+
+/// Turned off by hand or by Restore Originals, a switch's line says that
+/// CrossOver's own is back.
+@Test(arguments: patchSwitches, [true, false])
+@MainActor func turnedOffItsLineSaysCrossOversOwnIsBack(_ section: PatchSection, _ byHand: Bool) async throws {
+    let model = await loaded(section, .patched)
+    if byHand {
+        model.setSwitchShown(false, section, for: try runner(model))
+        await model.apply()
+    } else {
+        await model.restore(preview, in: section)
+    }
+    #expect(model.rowNotes(at: ResultKey(section, preview)).first == "Off again, as CrossOver ships it.")
+    model.setSwitchShown(true, section, for: try runner(model))
+    await model.apply()
+    #expect(model.restoredLine(at: ResultKey(section, preview)) == nil)
 }
 
 @Test @MainActor func applyStartsLauncherAppsWithVariablesAndSaysSo() async throws {
@@ -433,6 +453,130 @@ func aSwitchAnEarlierVersionPatchedSaysSoAndTheRestSayWhatWinesWould(_ state: Pa
     #expect(AppModel.switchBadgeWords(state) == words)
 }
 
+// MARK: - In place, but not whole or not this version's
+
+/// Each state of a patch that is in place but behind, with what its button
+/// says.
+private let behind: [(PatchState, String)] = [
+    (.patchedEarlierIdentity, "Update"), (.partlyPatched, "Finish"), (.patchedUnsigned, "Sign Again"),
+]
+
+/// Games use what is there, so the switch reads on and turns off like a
+/// whole patch: it never says off over a patch still in effect.
+@Test(arguments: patchSwitches, behind.map(\.0))
+@MainActor func aPatchThatIsBehindReadsOnAndTurnsOff(_ section: PatchSection, _ state: PatchState) async throws {
+    let model = await loaded(section, state)
+    #expect(model.switchShown(section, for: try runner(model)))
+    #expect(switchJobs(model, section).isEmpty)
+    model.setSwitchShown(false, section, for: try runner(model))
+    #expect(!model.switchShown(section, for: try runner(model)))
+    #expect(switchJobs(model, section).map(AppModel.isRestore) == [true])
+    await model.apply()
+    #expect(model.switchState(section, of: try runner(model)) == .original)
+    #expect(!model.switchShown(section, for: try runner(model)))
+}
+
+@Test(arguments: patchSwitches, behind.map(\.0))
+@MainActor func turnedBackOnItDropsTheChangeAndQueuesNoUpdate(
+    _ section: PatchSection, _ state: PatchState
+) async throws {
+    let model = await loaded(section, state)
+    model.setSwitchShown(false, section, for: try runner(model))
+    model.setSwitchShown(true, section, for: try runner(model))
+    #expect(model.switchShown(section, for: try runner(model)))
+    #expect(!model.isSelected(preview, in: section))
+    #expect(model.plannedJobs().isEmpty)
+}
+
+@Test(arguments: patchSwitches, behind)
+@MainActor func itsButtonQueuesPuttingItRightAndTakesThatBack(
+    _ section: PatchSection, _ found: (state: PatchState, title: String)
+) async throws {
+    let model = await loaded(section, found.state)
+    #expect(model.switchUpdate(section, for: try runner(model)) == SwitchUpdate(title: found.title, hint: nil))
+    model.toggleSwitchUpdate(section, for: try runner(model))
+    #expect(model.switchShown(section, for: try runner(model)))
+    #expect(switchJobs(model, section).map(AppModel.isRestore) == [false])
+    #expect(model.queuedNote(of: preview, in: section)?.hasPrefix("Queued to ") == true)
+    #expect(model.switchUpdate(section, for: try runner(model)) == SwitchUpdate(title: "Undo", hint: nil))
+    model.toggleSwitchUpdate(section, for: try runner(model))
+    #expect(!model.isSelected(preview, in: section))
+    #expect(model.plannedJobs().isEmpty)
+    #expect(model.switchUpdate(section, for: try runner(model))?.title == found.title)
+}
+
+@Test(arguments: patchSwitches, behind.map(\.0))
+@MainActor func applyPutsItRightAndTheButtonGoes(_ section: PatchSection, _ state: PatchState) async throws {
+    let model = await loaded(section, state)
+    model.toggleSwitchUpdate(section, for: try runner(model))
+    await model.apply()
+    #expect(model.switchState(section, of: try runner(model)) == .patched)
+    #expect(model.switchShown(section, for: try runner(model)))
+    #expect(!model.isSelected(preview, in: section))
+    #expect(model.switchUpdate(section, for: try runner(model)) == nil)
+}
+
+@Test(arguments: patchSwitches, [PatchState.original, .patched, .missing, .unsupported(reason: "Why not.")])
+@MainActor func aPatchThatIsWholeOrNotThereHasNoButton(_ section: PatchSection, _ state: PatchState) async throws {
+    let model = await loaded(section, state)
+    #expect(model.switchUpdate(section, for: try runner(model)) == nil)
+    model.toggleSwitchUpdate(section, for: try runner(model))
+    #expect(model.plannedJobs().isEmpty)
+}
+
+/// While it is queued off the switch itself takes that back.
+@Test(arguments: patchSwitches)
+@MainActor func queuedOffItHasNoButton(_ section: PatchSection) async throws {
+    let model = await loaded(section, .patchedEarlierIdentity)
+    model.setSwitchShown(false, section, for: try runner(model))
+    #expect(model.switchUpdate(section, for: try runner(model)) == nil)
+    model.setSwitchShown(true, section, for: try runner(model))
+    #expect(model.switchUpdate(section, for: try runner(model))?.title == "Update")
+}
+
+/// Sliding the switch off changes a queued update into turning it off.
+@Test(arguments: patchSwitches)
+@MainActor func aQueuedUpdateTurnsIntoOff(_ section: PatchSection) async throws {
+    let model = await loaded(section, .patchedEarlierIdentity)
+    model.toggleSwitchUpdate(section, for: try runner(model))
+    model.setSwitchShown(false, section, for: try runner(model))
+    #expect(switchJobs(model, section).map(AppModel.isRestore) == [true])
+}
+
+@Test(arguments: patchSwitches)
+@MainActor func aRunningCrossOverHoldsTheButtonWithItsReason(_ section: PatchSection) async throws {
+    let running = Blocker(.running, "CrossOver Preview is running. Quit it and try again.")
+    let model = await loaded(section, .patchedEarlierIdentity, blockers: [running])
+    #expect(
+        model.switchUpdate(section, for: try runner(model)) == SwitchUpdate(title: "Update", hint: running.message))
+    // The page says it already, so the switch's line does not.
+    #expect(model.switchUpdateHeld(section, for: try runner(model)) == nil)
+    model.toggleSwitchUpdate(section, for: try runner(model))
+    #expect(model.plannedJobs().isEmpty)
+}
+
+/// While a run is under way every button waits, one that would take a
+/// queued update back too.
+@Test(waitLimit) @MainActor func aRunHoldsTheButtons() async throws {
+    let engine = Hiding(
+        inner: PreviewEngine(scenario: .typical, stepDelay: .milliseconds(60)), state: .patchedEarlierIdentity,
+        launcherEnv: .patchedEarlierIdentity, cpuFeatures: .original, videoDecoder: .original, videoDecoderParts: [],
+        shaderCache: ShaderCache(state: .original), rayTracing: RayTracing(state: .original), blockers: [])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    model.toggleSwitchUpdate(.wineloader, for: try runner(model))
+    let run = Task { await model.apply() }
+    try await until { model.run.isRunning }
+    let busy = try #require(model.busyNote)
+    #expect(model.switchUpdate(.wineloader, for: try runner(model)) == SwitchUpdate(title: "Undo", hint: busy))
+    #expect(model.switchUpdate(.launcherEnv, for: try runner(model)) == SwitchUpdate(title: "Update", hint: busy))
+    #expect(model.switchUpdateHeld(.launcherEnv, for: try runner(model)) == nil)
+    model.toggleSwitchUpdate(.launcherEnv, for: try runner(model))
+    #expect(!model.isSelected(preview, in: .launcherEnv))
+    model.cancelRun()
+    await run.value
+}
+
 // MARK: - Fill in CPU features Rosetta lacks
 
 /// How the CPU switch's line reads when ntdll.so has no room, as the
@@ -442,11 +586,11 @@ private let noRoom = "ntdll.so: not supported yet, left as shipped. It has no ro
 @Test(arguments: [
     (PatchState.patched, true),
     (.original, false),
-    (.partlyPatched, false),
-    (.patchedUnsigned, false),
-    (.patchedEarlierIdentity, false),
+    (.partlyPatched, true),
+    (.patchedUnsigned, true),
+    (.patchedEarlierIdentity, true),
 ])
-@MainActor func theCPUSwitchReadsOnOnlyWhenItsPatchIsWhole(_ state: PatchState, _ on: Bool) async throws {
+@MainActor func theCPUSwitchReadsOnWhileItsPatchIsInPlace(_ state: PatchState, _ on: Bool) async throws {
     let model = await loaded(.cpuFeatures, state)
     #expect(model.switchShown(.cpuFeatures, for: try runner(model)) == on)
     #expect(switchJobs(model, .cpuFeatures).isEmpty)
@@ -454,9 +598,9 @@ private let noRoom = "ntdll.so: not supported yet, left as shipped. It has no ro
 
 @Test(arguments: [
     (PatchState.original, true, "Queued to fill in the CPU features Rosetta lacks."),
-    (.partlyPatched, true, "Queued to fill in the CPU features Rosetta lacks."),
-    (.patchedUnsigned, true, "Queued to fill in the CPU features Rosetta lacks."),
-    (.patchedEarlierIdentity, true, "Queued to fill in the CPU features Rosetta lacks."),
+    (.partlyPatched, false, "Queued to stop filling in CPU features."),
+    (.patchedUnsigned, false, "Queued to stop filling in CPU features."),
+    (.patchedEarlierIdentity, false, "Queued to stop filling in CPU features."),
     (.patched, false, "Queued to stop filling in CPU features."),
 ])
 @MainActor func turningTheCPUSwitchQueuesItsChangeAndTurningItBackDropsIt(
@@ -608,14 +752,16 @@ private func decoders(_ x86: WinePart.State, _ i386: WinePart.State) -> [WinePar
     ]
 }
 
+private let videoTurnsOff = "Queued to stop fixing in-game videos, putting back CrossOver's own video decoder."
+
 @Test(arguments: [
     (PatchState.patched, true),
     (.original, false),
-    (.partlyPatched, false),
-    (.patchedUnsigned, false),
-    (.patchedEarlierIdentity, false),
+    (.partlyPatched, true),
+    (.patchedUnsigned, true),
+    (.patchedEarlierIdentity, true),
 ])
-@MainActor func theVideoSwitchReadsOnOnlyWhenItsPatchIsWhole(_ state: PatchState, _ on: Bool) async throws {
+@MainActor func theVideoSwitchReadsOnWhileItsPatchIsInPlace(_ state: PatchState, _ on: Bool) async throws {
     let model = await loaded(.videoDecoder, state)
     #expect(model.switchShown(.videoDecoder, for: try runner(model)) == on)
     #expect(switchJobs(model, .videoDecoder).isEmpty)
@@ -623,13 +769,10 @@ private func decoders(_ x86: WinePart.State, _ i386: WinePart.State) -> [WinePar
 
 @Test(arguments: [
     (PatchState.original, true, "Queued to fix in-game videos."),
-    (.partlyPatched, true, "Queued to fix in-game videos."),
-    (.patchedUnsigned, true, "Queued to fix in-game videos."),
-    (.patchedEarlierIdentity, true, "Queued to fix in-game videos."),
-    (
-        .patched, false,
-        "Queued to stop fixing in-game videos, putting back CrossOver's own video decoder."
-    ),
+    (.partlyPatched, false, videoTurnsOff),
+    (.patchedUnsigned, false, videoTurnsOff),
+    (.patchedEarlierIdentity, false, videoTurnsOff),
+    (.patched, false, videoTurnsOff),
 ])
 @MainActor func turningTheVideoSwitchQueuesItsChangeAndTurningItBackDropsIt(
     _ state: PatchState, _ on: Bool, _ queued: String
@@ -681,7 +824,7 @@ private func decoders(_ x86: WinePart.State, _ i386: WinePart.State) -> [WinePar
     #expect(model.switchLeftAsShipped(.videoDecoder, of: crossOver) == [arm64Left])
     for other in others(.videoDecoder) { #expect(model.switchLeftAsShipped(other, of: crossOver).isEmpty) }
     #expect(model.switchHint(.videoDecoder, for: crossOver) == nil)
-    let on = state != .patched
+    let on = state == .original
     model.setSwitchShown(on, .videoDecoder, for: crossOver)
     #expect(switchJobs(model, .videoDecoder) == [.setVideoDecoder(runner: preview, on: on)])
 }
@@ -768,8 +911,9 @@ private func withPlugin(_ parts: [WinePart], inTheWay: Int?, _ note: String) -> 
     let model = await loaded(.anotherVersion(reason: line), launcherEnv: .anotherVersion(reason: line))
     let crossOver = try runner(model)
     for section in [PatchSection.wineloader, .launcherEnv] {
-        #expect(model.switchEligibility(section, of: crossOver) == .unavailable(line))
-        #expect(!model.switchRestorable(section, crossOver))
+        #expect(model.eligibility(of: crossOver, in: section) == .unavailable(line))
+        #expect(!model.switchInPlace(section, crossOver))
+        #expect(model.switchUpdate(section, for: crossOver) == nil)
     }
 }
 
@@ -917,7 +1061,7 @@ private final class SharedDecoder: PatchEngine, Sendable {
     let model = AppModel(engine: SharedDecoder(.twoCrossOvers), sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     #expect(try runner(model, Sample.crossOver).videoDecoder == .patchedEarlierIdentity)
-    model.setSwitchShown(true, .videoDecoder, for: try runner(model))
+    model.toggleSwitchUpdate(.videoDecoder, for: try runner(model))
     await model.apply()
     #expect(try runner(model).videoDecoder == .patched)
     #expect(try runner(model, Sample.crossOver).videoDecoder == .patched)
@@ -929,7 +1073,7 @@ private final class SharedDecoder: PatchEngine, Sendable {
     await model.refresh()
     await model.addRunner(at: picked)
     #expect(try runner(model, picked).videoDecoder == .patchedEarlierIdentity)
-    model.setSwitchShown(true, .videoDecoder, for: try runner(model))
+    model.toggleSwitchUpdate(.videoDecoder, for: try runner(model))
     await model.apply()
     #expect(try runner(model, picked).videoDecoder == .patched)
 }

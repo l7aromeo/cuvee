@@ -9,7 +9,9 @@
 //! 2. Every check that can refuse runs before the first change; a refusal
 //!    changes nothing. A folder Cuvee cannot tell is refused.
 //! 3. The vendor's folder is kept once per runner build, before it is
-//!    first replaced, and a kept folder is never overwritten. A folder an
+//!    first replaced, and a kept folder is never overwritten: where another
+//!    of the vendor's is in place under the same version number, the install
+//!    is refused. A folder an
 //!    earlier tool built and signed is never kept: its files are not the
 //!    vendor's, and the vendor's are gone. The install goes ahead and says
 //!    so.
@@ -403,6 +405,15 @@ pub(crate) fn install(
             )));
         }
         DxmtSource::Vendor if !place.kept.exists() => keep(place, log)?,
+        DxmtSource::Vendor
+            if !tree::is_kept(&place.dir, &place.kept, &place.kept_manifest, &[])
+                .map_err(Stop::Failed)? =>
+        {
+            return Err(Stop::Refused(tree::another_is_kept(
+                &format!("{}'s own DXMT", place.name),
+                &place.kept,
+            )));
+        }
         DxmtSource::EarlierTool => log(&format!(
             "{}: its DXMT folder was built and signed by an earlier tool, so the vendor's files are not there to keep",
             place.dir.display()

@@ -46,6 +46,14 @@ use crate::script::{
     self, Checker, Edit, FRAME_GENERATION_EDIT_INDEX, FRAME_PACING_EDIT_INDEX, Script, Side,
 };
 
+/// The variable that turns the library's frame generator on, and the only
+/// value that does.
+pub(crate) const GENERATOR_ON: (&str, &str) = ("CUVEE_MFG", "1");
+
+/// The variable that chooses how the frames go out, and the only value that
+/// leaves them unpaced.
+pub(crate) const UNPACED: (&str, &str) = ("CUVEE_MFG_PACING", "uncapped");
+
 /// The line the switch writes, before the bottle's variables are set so a
 /// bottle's own value wins.
 pub(crate) const LAUNCHER_EDIT: Edit = Edit {

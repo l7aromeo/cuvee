@@ -664,6 +664,12 @@ public struct Bottle: Identifiable, Sendable, Hashable {
     public var nvidiaExtension: Bool
     /// DXMT_ENABLE_NVEXT is "1" because Cuvee added it, and still is.
     public var nvidiaExtensionAdded: Bool
+    /// Whether its own CUVEE_MFG turns multi frame generation on, which wins
+    /// over its CrossOver's switch; nil where it sets none or does not run
+    /// D3DMetal.
+    public var ownFrameGeneration: Bool?
+    /// Whether its own CUVEE_MFG_PACING paces those frames, likewise.
+    public var ownFramePacing: Bool?
     /// The mirrors whose Restore has something to put back in the bottle,
     /// as the engine judged it by what that Restore does.
     public var restorable: Set<DLLCopier>
@@ -687,6 +693,8 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         dxmtCard: Card? = nil,
         nvidiaExtension: Bool = false,
         nvidiaExtensionAdded: Bool = false,
+        ownFrameGeneration: Bool? = nil,
+        ownFramePacing: Bool? = nil,
         restorable: Set<DLLCopier> = [],
         pickedByHand: Bool = false,
         unreadable: String? = nil
@@ -704,6 +712,8 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         self.dxmtCard = dxmtCard
         self.nvidiaExtension = nvidiaExtension
         self.nvidiaExtensionAdded = nvidiaExtensionAdded
+        self.ownFrameGeneration = ownFrameGeneration
+        self.ownFramePacing = ownFramePacing
         self.restorable = restorable
         self.pickedByHand = pickedByHand
         self.unreadable = unreadable

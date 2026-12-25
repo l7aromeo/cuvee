@@ -3,19 +3,19 @@ import Foundation
 /// The switch that keeps games with ray tracing from crashing. It queues as
 /// the other switches do (RunnerSwitches.swift).
 extension AppModel {
-    /// What changing `runner`'s switch does; unavailable, with why, where it
-    /// cannot. Turning a whole patch off always can, also where it reaches no
-    /// bottle any more. Where only a D3DMetal is missing, a GPTK install in
-    /// the same Apply lets it turn on: the install runs first, and the
-    /// engine then judges the D3DMetal it put in.
-    func rayTracingEligibility(of runner: Runner) -> Eligibility {
+    /// What changing `runner`'s switch to `choice` does; unavailable, with
+    /// why, where it cannot. Turning a patch off always can, also where it
+    /// reaches no bottle any more. Where only a D3DMetal is missing, a GPTK
+    /// install in the same Apply lets it turn on: the install runs first, and
+    /// the engine then judges the D3DMetal it put in.
+    func rayTracingEligibility(of runner: Runner, to choice: SwitchChoice) -> Eligibility {
         guard let fix = runner.rayTracing else { return .unavailable(Self.rayTracingCrossOverOnly) }
         switch fix.state {
         case .missing: return .unavailable(Self.rayTracingNotFound)
         case .unsupported(let reason), .anotherVersion(let reason): return .unavailable(reason)
         case .original, .patched, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity: break
         }
-        guard switchTarget(.rayTracing, of: runner) != .off else { return .change(Self.rayTracingTurnOff) }
+        guard choice != .off else { return .change(Self.rayTracingTurnOff) }
         guard let held = fix.unavailable else { return .change(Self.rayTracingTurnOn) }
         guard fix.onlyNeedsD3DMetal, let version = gptkInstalled(into: runner) else { return .unavailable(held) }
         return .change(Self.rayTracingTurnOn(after: version))

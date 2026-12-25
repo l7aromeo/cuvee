@@ -371,7 +371,8 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
 @Test func aBottleKeepsItsFamilyBackendAndIdentity() {
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Games", name: "Games", backend: .dxmt, nvidiaExtension: true, nvidiaExtensionAdded: true,
-        identity: .ownValues(keys: ["dxgi.customDeviceId"]), card: nil, family: .yaagl, arch: .intel,
+        ownFrameGeneration: true, ownFramePacing: false, identity: .ownValues(keys: ["dxgi.customDeviceId"]), card: nil,
+        family: .yaagl, arch: .intel,
         trustsCuveeCa: .missing,
         mirroredDlls: [], restorable: [], dxmtCard: nil, unreadable: nil)
 
@@ -381,14 +382,15 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
                 name: "Games", path: directory("/Bottles/Games"), runner: .yaagl, backend: .dxmt,
                 identity: .ownValues(keys: ["dxgi.customDeviceId"]), gptk: .unknown,
                 mirrorParts: [WinePart("Trusted root", .missing)], dxmt: .unknown, nvidiaExtension: true,
-                nvidiaExtensionAdded: true))
+                nvidiaExtensionAdded: true, ownFrameGeneration: true, ownFramePacing: false))
 }
 
 @Test func aBottleWhoseSettingsCannotBeReadKeepsTheReason() {
     let reason = "could not read or write /Bottles/Broken/cxbottle.conf: Is a directory (os error 21)"
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Broken", name: "Broken", backend: .unset, nvidiaExtension: false,
-        nvidiaExtensionAdded: false, identity: .notApplicable(reason: reason), card: nil, family: .crossOver,
+        nvidiaExtensionAdded: false, ownFrameGeneration: nil, ownFramePacing: nil,
+        identity: .notApplicable(reason: reason), card: nil, family: .crossOver,
         arch: .intel,
         trustsCuveeCa: .missing, mirroredDlls: [], restorable: [], dxmtCard: nil, unreadable: reason)
 
@@ -403,7 +405,8 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     }
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Games", name: "Games", backend: .d3dMetal, nvidiaExtension: false, nvidiaExtensionAdded: false,
-        identity: .set, card: nil, family: .crossOver, arch: .intel, trustsCuveeCa: .patched,
+        ownFrameGeneration: nil, ownFramePacing: nil, identity: .set, card: nil, family: .crossOver, arch: .intel,
+        trustsCuveeCa: .patched,
         mirroredDlls: [
             MirroredDll(
                 file: dll("nvapi64.dll", before: .patched, after: .reverted), copier: .gptk, crossoverPutBack: true),

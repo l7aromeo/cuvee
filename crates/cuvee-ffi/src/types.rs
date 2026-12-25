@@ -980,6 +980,13 @@ pub struct Bottle {
     pub nvidia_extension: bool,
     /// Cuvee turned DXMT's NVIDIA mode on, and it is still on.
     pub nvidia_extension_added: bool,
+    /// Whether the bottle's own `CUVEE_MFG` turns multi frame generation on,
+    /// over the switch of its CrossOver; `None` where it sets none or runs
+    /// no D3DMetal.
+    pub own_frame_generation: Option<bool>,
+    /// Whether the bottle's own `CUVEE_MFG_PACING` paces those frames,
+    /// likewise.
+    pub own_frame_pacing: Option<bool>,
     pub identity: BottleIdentity,
     /// The card whose every identity setting the bottle holds.
     pub card: Option<Card>,
@@ -1011,6 +1018,8 @@ impl From<core::Bottle> for Bottle {
             backend: bottle.backend.into(),
             nvidia_extension: bottle.nvidia_extension,
             nvidia_extension_added: bottle.nvidia_extension_added,
+            own_frame_generation: bottle.own_frame_generation,
+            own_frame_pacing: bottle.own_frame_pacing,
             identity: bottle.identity.into(),
             card: bottle.card.map(Into::into),
             family: bottle.family.into(),

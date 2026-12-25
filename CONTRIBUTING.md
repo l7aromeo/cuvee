@@ -8,9 +8,11 @@ itself changes only with the maintainer's approval, given as the
 ## Start with an issue
 
 Open an issue first, describing the problem or the need; the templates ask
-for what a fix needs. Then open a pull request that closes it, with
-`Fixes #N` in its description, so the issue and the change stay linked.
-Security issues are the exception: report those privately, as below.
+for what a fix needs. Then open a pull request that closes it, so the issue
+and the change stay linked: its description says `Fixes #N` for a
+`type: bug` issue and `Closes #N` for any other, one line per issue it
+closes. Security issues are the exception: report those privately, as
+below.
 
 An issue goes through these steps:
 
@@ -18,8 +20,8 @@ An issue goes through these steps:
    add.
 2. The maintainer triages it, and an accepted issue loses that label.
 3. It is assigned to whoever picks it up for work, not before.
-4. It is closed by the pull request that says `Fixes #N`, when that pull
-   request merges.
+4. It is closed by the pull request that says `Fixes #N` or `Closes #N`,
+   when that pull request merges.
 
 If you are not a maintainer, wait until a feature request is accepted
 before you build it, so the work is not wasted on something that will not

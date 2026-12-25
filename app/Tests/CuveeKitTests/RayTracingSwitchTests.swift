@@ -120,9 +120,9 @@ private func jobs(_ model: AppModel) -> [Job] {
 
 @Test(arguments: [
     (PatchState.original, true, "Queued to run games without NVIDIA's opacity micromaps."),
-    (.partlyPatched, true, "Queued to run games without NVIDIA's opacity micromaps."),
-    (.patchedUnsigned, true, "Queued to run games without NVIDIA's opacity micromaps."),
-    (.patchedEarlierIdentity, true, "Queued to run games without NVIDIA's opacity micromaps."),
+    (.partlyPatched, false, "Queued to stop fixing ray tracing crashes."),
+    (.patchedUnsigned, false, "Queued to stop fixing ray tracing crashes."),
+    (.patchedEarlierIdentity, false, "Queued to stop fixing ray tracing crashes."),
     (.patched, false, "Queued to stop fixing ray tracing crashes."),
 ])
 @MainActor func turningItQueuesItsChangeAndTurningItBackDropsIt(
@@ -197,17 +197,29 @@ func aD3DMetalInTheWaySaysWhatToInstall(_ line: String) {
     #expect(model.canChangeSwitch(.rayTracing, for: try runner(model)))
 }
 
-/// Not whole and out of reach: turning it on could not finish it, so the
-/// switch waits and says why; Restore Originals still takes it out.
-@Test(arguments: [PatchState.original, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity])
-@MainActor func withNoBottleToReachItCannotBeTurnedOn(_ state: PatchState) async throws {
-    let (model, _) = await loaded(RayTracing(state: state, intel: tooOld, arm: tooOld))
+@Test @MainActor func withNoBottleToReachItCannotBeTurnedOn() async throws {
+    let (model, _) = await loaded(RayTracing(state: .original, intel: tooOld, arm: tooOld))
     let found = try runner(model)
     #expect(model.switchHint(.rayTracing, for: found) == RayTracing.tooOld)
     model.setSwitchShown(true, .rayTracing, for: found)
     #expect(jobs(model).isEmpty)
     #expect(model.switchWarnings(.rayTracing, for: found).isEmpty)
-    #expect(model.hasRestore(runner: found, in: .rayTracing) == (state != .original))
+    #expect(!model.hasRestore(runner: found, in: .rayTracing))
+}
+
+/// Behind and out of reach: its button could not put it right, so that waits
+/// and one line says why, while the switch still turns off.
+@Test(arguments: [PatchState.partlyPatched, .patchedUnsigned, .patchedEarlierIdentity])
+@MainActor func behindWithNoBottleToReachItOnlyTurnsOff(_ state: PatchState) async throws {
+    let (model, _) = await loaded(RayTracing(state: state, intel: tooOld, arm: tooOld))
+    #expect(model.switchUpdate(.rayTracing, for: try runner(model))?.hint == RayTracing.tooOld)
+    let warned = model.switchWarnings(.rayTracing, for: try runner(model))
+    let held = [model.switchUpdateHeld(.rayTracing, for: try runner(model))].compactMap { $0 }
+    #expect((warned + held).count == 1)
+    model.toggleSwitchUpdate(.rayTracing, for: try runner(model))
+    #expect(jobs(model).isEmpty)
+    model.setSwitchShown(false, .rayTracing, for: try runner(model))
+    #expect(jobs(model) == [.setRayTracing(runner: preview, on: false)])
 }
 
 // MARK: - Queued with the GPTK it needs

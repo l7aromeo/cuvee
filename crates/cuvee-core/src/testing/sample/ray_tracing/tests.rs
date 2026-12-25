@@ -76,6 +76,13 @@ fn frame_generation_earlier_reads_as_an_earlier_version_s_and_turns_on_to_update
     };
     let earlier = Summary::PatchedEarlierIdentity;
     assert_eq!(summaries(), (earlier.clone(), earlier));
+    let own: Vec<_> = engine
+        .bottles()
+        .unwrap()
+        .into_iter()
+        .map(|b| (b.name, b.own_frame_generation))
+        .collect();
+    assert_eq!(own, [("Epic".into(), Some(false)), ("Steam".into(), None)]);
     let path = runner(&engine.runners(), CROSSOVER_PREVIEW).path.clone();
     let record = Record::default();
     engine.set_frame_generation(&path, true, &record).unwrap();

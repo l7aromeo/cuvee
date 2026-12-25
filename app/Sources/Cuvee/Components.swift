@@ -556,6 +556,7 @@ private struct ReachChips: View {
 
 /// One switch of the Fixes and features row: what the disk holds until a
 /// change is queued, then that change; its badge says what the disk holds,
+/// with a button beside it where that is not whole or not this version's,
 /// chips under its title the bottles and layer it reaches, its line under
 /// those the queued change, how the last run ended or why it
 /// cannot be turned, and a last line each file it leaves as shipped.
@@ -643,6 +644,15 @@ struct RunnerSwitch: View {
             isHeld: !model.canChangeSwitch(section, for: runner), hint: hint, identifier: ids.toggle
         ) {
             badge.accessibilityIdentifier(ids.badge)
+            if let update = model.switchUpdate(section, for: runner) {
+                Button(update.title) { model.toggleSwitchUpdate(section, for: runner) }
+                    .controlSize(.small)
+                    .disabled(update.hint != nil)
+                    .help(update.hint ?? "")
+                    .accessibilityLabel("\(update.title) \(title)")
+                    .accessibilityHint(update.hint ?? "")
+                    .accessibilityIdentifier(AccessibilityID.switchUpdate)
+            }
         } lines: {
             if let spoken = model.switchReachSpoken(section, of: runner) {
                 ReachChips(chips: model.switchChips(section, of: runner))
@@ -653,10 +663,12 @@ struct RunnerSwitch: View {
             if section == .shaderCache, let size = model.shaderCacheSizeShown(for: runner) {
                 ShaderCacheSizePicker(model: model, runner: runner, shown: size)
             }
-            if section == .framePacing, !model.switchShown(.framePacing, for: runner) {
-                Note(text: AppModel.framePacingOffNote, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier(AccessibilityID.framePacingNote)
+            if section == .framePacing {
+                ForEach(model.framePacingNotes(for: runner), id: \.self) { note in
+                    Note(text: note, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier(AccessibilityID.framePacingNote)
+                }
             }
             if section == .frameGeneration {
                 ForEach(model.frameGenerationNotes(for: runner), id: \.self) { note in
@@ -687,17 +699,20 @@ struct RunnerSwitch: View {
     }
 
     /// The most pressing line: a change queued now, then how the last run
-    /// ended, then why the switch cannot be turned, unless the page says
-    /// that already.
+    /// ended, then why the switch cannot be turned or its button waits,
+    /// unless the page says that already.
     private var line: Note? {
         if let queued = model.queuedNote(of: runner.path, in: section) {
             return Note(text: queued, symbol: "arrow.right.circle.fill", tint: Palette.goldInk)
         }
         if let result = model.results[key] {
-            return ResultLine.note(for: result, saying: model.resultNotes[key] ?? [])
+            return ResultLine.note(for: result, saying: model.rowNotes(at: key))
         }
         if runner.blockers.isEmpty, case .unavailable(let reason) = model.eligibility(of: runner, in: section) {
             return Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange)
+        }
+        if let held = model.switchUpdateHeld(section, for: runner) {
+            return Note(text: held, symbol: "exclamationmark.triangle", tint: .orange)
         }
         return nil
     }

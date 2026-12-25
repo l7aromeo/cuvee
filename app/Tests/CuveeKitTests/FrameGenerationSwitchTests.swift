@@ -28,17 +28,23 @@ private final class LineDisk: PatchEngine {
     let state: Mutex<(fix: RayTracing, line: FrameGeneration)>
     /// Whether turning on the ray tracing fix is refused.
     let rayTracingFails: Bool
+    /// The bottles in place of the sample's, where a test gives some.
+    let bottles: [Bottle]?
     /// Every job asked of it, in order.
     let ran = Mutex<[Job]>([])
 
-    init(_ fix: RayTracing, _ line: FrameGeneration, rayTracingFails: Bool = false) {
+    init(_ fix: RayTracing, _ line: FrameGeneration, rayTracingFails: Bool = false, bottles: [Bottle]? = nil) {
         state = Mutex((fix, line))
         self.rayTracingFails = rayTracingFails
+        self.bottles = bottles
     }
 
     func listRunners() async throws -> [Runner] { try await inner.listRunners().map(changed) }
     func inspectRunner(at url: URL) async throws -> Runner { changed(try await inner.inspectRunner(at: url)) }
-    func listBottles() async throws -> [Bottle] { try await inner.listBottles() }
+    func listBottles() async throws -> [Bottle] {
+        if let bottles { return bottles }
+        return try await inner.listBottles()
+    }
     func inspectBottle(at url: URL) async throws -> Bottle { try await inner.inspectBottle(at: url) }
     func listDXMTBuilds() async throws -> DXMTListing { try await inner.listDXMTBuilds() }
     func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
@@ -78,9 +84,10 @@ private final class LineDisk: PatchEngine {
 
 @MainActor
 private func loaded(
-    _ line: FrameGeneration, fix: RayTracing = RayTracing(state: .original), rayTracingFails: Bool = false
+    _ line: FrameGeneration, fix: RayTracing = RayTracing(state: .original), rayTracingFails: Bool = false,
+    bottles: [Bottle]? = nil
 ) async -> (AppModel, LineDisk) {
-    let disk = LineDisk(fix, line, rayTracingFails: rayTracingFails)
+    let disk = LineDisk(fix, line, rayTracingFails: rayTracingFails, bottles: bottles)
     let model = AppModel(engine: disk, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     return (model, disk)
@@ -107,8 +114,8 @@ private func jobs(_ model: AppModel) -> [Job] {
 @Test(arguments: [
     (PatchState.original, true, "Queued to make 3x and 4x frames in D3DMetal bottles with DLSS on."),
     (.patched, false, "Queued to leave games D3DMetal's own 2x frame generation."),
-    (.patchedUnsigned, true, "Queued to make 3x and 4x frames in D3DMetal bottles with DLSS on."),
-    (.patchedEarlierIdentity, true, "Queued to make 3x and 4x frames with this version of Cuvee's library."),
+    (.patchedUnsigned, false, "Queued to leave games D3DMetal's own 2x frame generation."),
+    (.patchedEarlierIdentity, false, "Queued to leave games D3DMetal's own 2x frame generation."),
 ])
 @MainActor func turningTheLineQueuesItsChangeAndTurningItBackDropsIt(
     _ state: PatchState, _ on: Bool, _ queued: String
@@ -239,6 +246,40 @@ private func jobs(_ model: AppModel) -> [Job] {
     #expect(!queued.frameGenerationNotes(for: try runner(queued)).isEmpty)
 }
 
+/// A D3DMetal bottle that sets frame generation or its pacing itself.
+private func bottle(
+    _ name: String, generation: Bool? = nil, pacing: Bool? = nil, arch: BottleArch = .intel
+) -> Bottle {
+    Bottle(
+        name: name, path: Sample.bottleRoot.appending(path: name), runner: .crossover, arch: arch, backend: .d3dmetal,
+        identity: .notSet, ownFrameGeneration: generation, ownFramePacing: pacing)
+}
+
+/// A bottle's own setting wins over the switch, so the bottles that go the
+/// other way are named, those on this page alone.
+@Test @MainActor func bottlesWhoseOwnSettingGoesTheOtherWayAreNamed() async throws {
+    let bottles = [
+        bottle("One", generation: false), bottle("Two", generation: true), bottle("Three", generation: false),
+        bottle("Four"), bottle("Arm", generation: false, arch: .arm),
+    ]
+    let on = RayTracing(state: .patched)
+    let (model, _) = await loaded(FrameGeneration(state: .patched), fix: on, bottles: bottles)
+    let off = "Stays off in One and Three: CUVEE_MFG in a bottle's own cxbottle.conf wins over this switch."
+    #expect(model.frameGenerationNotes(for: try runner(model)).last == off)
+    model.setSwitchShown(false, .frameGeneration, for: try runner(model))
+    #expect(
+        model.frameGenerationNotes(for: try runner(model)) == [
+            "Stays on in Two: CUVEE_MFG in a bottle's own cxbottle.conf wins over this switch."
+        ])
+}
+
+/// With the ray tracing fix off no library is there to make frames, so
+/// nothing stays on.
+@Test @MainActor func withoutTheRayTracingFixNoBottleStaysOn() async throws {
+    let (model, _) = await loaded(waiting, bottles: [bottle("One", generation: true)])
+    #expect(model.frameGenerationNotes(for: try runner(model)).isEmpty)
+}
+
 @Test func onlyAnRTX50CardOffersThreeAndFourX() {
     #expect(Card.allCases.filter(\.offersMultiFrameGeneration) == [.rtx5090])
 }
@@ -295,6 +336,7 @@ private func jobs(_ model: AppModel) -> [Job] {
 ) async throws {
     let (model, _) = await loaded(FrameGeneration(state: state, earlierLibrary: true))
     model.setSwitchShown(true, .frameGeneration, for: try runner(model))
+    model.toggleSwitchUpdate(.frameGeneration, for: try runner(model))
     let item = try #require(model.reviewItems.first { $0.key == ResultKey(.frameGeneration, preview) })
     #expect(item.does == does)
     #expect(item.replaces == replaces)
@@ -309,17 +351,34 @@ private func jobs(_ model: AppModel) -> [Job] {
     #expect(item.replaces == AppModel.frameGenerationTakesOut)
 }
 
-/// On over an earlier library, the switch reads off with its own badge, and
-/// Apply turns it on for good.
+/// Over an earlier library the switch reads on, since that one makes the
+/// frames, and its update button puts this one's in place.
 @Test @MainActor func applyUpdatesAnEarlierLibrary() async throws {
     let (model, disk) = await loaded(FrameGeneration(state: .patchedEarlierIdentity, earlierLibrary: true))
-    #expect(!model.switchShown(.frameGeneration, for: try runner(model)))
+    #expect(model.switchShown(.frameGeneration, for: try runner(model)))
     #expect(AppModel.switchBadgeWords(.patchedEarlierIdentity) == "Earlier version")
-    model.setSwitchShown(true, .frameGeneration, for: try runner(model))
+    #expect(model.switchUpdate(.frameGeneration, for: try runner(model)) == SwitchUpdate(title: "Update", hint: nil))
+    model.toggleSwitchUpdate(.frameGeneration, for: try runner(model))
+    #expect(
+        model.queuedNote(of: preview, in: .frameGeneration)
+            == "Queued to make 3x and 4x frames with this version of Cuvee's library.")
     await model.apply()
     #expect(disk.ran.withLock { $0 } == [.setFrameGeneration(runner: preview, on: true)])
     #expect(try runner(model).frameGeneration == FrameGeneration(state: .patched))
     #expect(model.switchShown(.frameGeneration, for: try runner(model)))
+    #expect(model.switchUpdate(.frameGeneration, for: try runner(model)) == nil)
+}
+
+/// The update needs what turning it on needs, so the button waits where no
+/// kind of bottle can use it, and says why; off stays open.
+@Test @MainActor func theUpdateWaitsWhereNoKindCanUseItWhileOffStaysOpen() async throws {
+    let (model, _) = await loaded(
+        FrameGeneration(state: .patchedEarlierIdentity, refusal: needsMacOS, earlierLibrary: true))
+    #expect(
+        model.switchUpdate(.frameGeneration, for: try runner(model)) == SwitchUpdate(title: "Update", hint: needsMacOS))
+    model.toggleSwitchUpdate(.frameGeneration, for: try runner(model))
+    #expect(jobs(model).isEmpty)
+    #expect(model.canChangeSwitch(.frameGeneration, for: try runner(model)))
 }
 
 @Test @MainActor func turningTheFrameGenerationSwitchOffIsARestore() {
@@ -356,6 +415,17 @@ private func generating(paced: Bool) -> FrameGeneration {
     #expect(yaagl.switchState(.framePacing, of: try runner(yaagl, Sample.yaagl)) == nil)
 }
 
+/// Pacing reads off while the line that leaves frames unpaced is in place,
+/// whole or not, and has no update button: on again takes the line out.
+@Test(arguments: [PatchState.patched, .partlyPatched, .patchedUnsigned, .patchedEarlierIdentity])
+@MainActor func pacingReadsOffWhileItsLineIsInPlace(_ unpaced: PatchState) async throws {
+    let (model, _) = await loaded(FrameGeneration(state: .patched, unpaced: unpaced))
+    #expect(!model.switchShown(.framePacing, for: try runner(model)))
+    #expect(model.switchUpdate(.framePacing, for: try runner(model)) == nil)
+    model.setSwitchShown(true, .framePacing, for: try runner(model))
+    #expect(jobs(model) == [.setFramePacing(runner: preview, paced: true)])
+}
+
 /// Off writes the line that leaves frames unpaced; on again takes it out.
 @Test(arguments: [
     (true, false, "Queued to show frames as they are made, without pacing."),
@@ -371,6 +441,37 @@ private func generating(paced: Bool) -> FrameGeneration {
     #expect(jobs(model) == [.setFramePacing(runner: preview, paced: paced)])
     model.setSwitchShown(pacedOnDisk, .framePacing, for: try runner(model))
     #expect(jobs(model).isEmpty)
+}
+
+/// Under the pacing switch, a line says what off means while it is off, and
+/// another names the bottles whose own setting goes the other way. Neither
+/// is there while the switch is hidden.
+@Test @MainActor func thePacingNotesSayWhatOffMeansAndNameTheBottlesThatGoTheOtherWay() async throws {
+    let bottles = [bottle("One", pacing: false), bottle("Two", pacing: true), bottle("Three")]
+    let (model, _) = await loaded(generating(paced: true), bottles: bottles)
+    #expect(
+        model.framePacingNotes(for: try runner(model)) == [
+            "Not paced in One: CUVEE_MFG_PACING in a bottle's own cxbottle.conf wins over this switch."
+        ])
+    model.setSwitchShown(false, .framePacing, for: try runner(model))
+    #expect(
+        model.framePacingNotes(for: try runner(model)) == [
+            AppModel.framePacingOffNote,
+            "Still paced in Two: CUVEE_MFG_PACING in a bottle's own cxbottle.conf wins over this switch.",
+        ])
+    model.setSwitchShown(false, .frameGeneration, for: try runner(model))
+    #expect(model.framePacingNotes(for: try runner(model)).isEmpty)
+    let (plain, _) = await loaded(generating(paced: true), bottles: [bottle("Three")])
+    #expect(plain.framePacingNotes(for: try runner(plain)).isEmpty)
+}
+
+/// Turned on again, the row says that frames are paced as by default.
+@Test @MainActor func pacedAgainItsLineSaysSo() async throws {
+    let (model, _) = await loaded(generating(paced: false))
+    model.setSwitchShown(true, .framePacing, for: try runner(model))
+    await model.apply()
+    #expect(model.results[ResultKey(.framePacing, preview)] == .done)
+    #expect(model.rowNotes(at: ResultKey(.framePacing, preview)) == ["Paced to the display again, the default."])
 }
 
 /// Frame generation queued on lets pacing be turned off in the same

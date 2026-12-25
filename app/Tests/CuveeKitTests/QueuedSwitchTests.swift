@@ -149,6 +149,26 @@ enum ReadAgain: CaseIterable {
     #expect(!AppModel.isRestore(try #require(model.plannedJobs().first)))
 }
 
+/// An update queued on a patch that is behind goes once the disk has it
+/// whole, and only then.
+@Test(arguments: patchSwitches, ReadAgain.allCases)
+@MainActor func aQueuedUpdateGoesOnceThePatchIsWhole(_ section: PatchSection, _ readAgain: ReadAgain) async throws {
+    let (model, disk) = await loaded(section, .patchedEarlierIdentity)
+    model.toggleSwitchUpdate(section, for: try runner(model))
+    let queued = model.plannedJobs()
+    #expect(queued.count == 1)
+    for state in [PatchState.patchedEarlierIdentity, .partlyPatched, .patchedUnsigned] {
+        disk.put(state, in: section)
+        await readAgain(model)
+        #expect(model.plannedJobs() == queued)
+    }
+    disk.put(.patched, in: section)
+    await readAgain(model)
+    #expect(model.switchShown(section, for: try runner(model)))
+    #expect(!model.isSelected(preview, in: section))
+    #expect(model.plannedJobs().isEmpty)
+}
+
 /// A check has the runners before it has every bottle, and the window draws
 /// in between: the switch keeps the queued position there too.
 @Test(arguments: patchSwitches)
