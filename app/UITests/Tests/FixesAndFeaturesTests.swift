@@ -417,11 +417,17 @@ final class FixesAndFeaturesTests: UITestCase {
     /// the ray tracing fix off, and the line about DLSS shows under it.
     func testFrameGenerationTurnsOnAloneAndSaysWhatItNeeds() throws {
         let row = try applyOnly(Self.frameGeneration)
-        let dlss = row.descendants(matching: .any).identified(AccessibilityID.frameGenerationNote)
-            .staticTexts.showing(
-                "Each bottle needs DLSS turned on in CrossOver's settings for it. A bottle that sets CUVEE_MFG=0 "
-                    + "keeps D3DMetal's own 2x.")
+        let dlss = frameGenerationNote(
+            "Each bottle needs DLSS turned on in CrossOver's settings for it. A bottle that sets CUVEE_MFG=0 "
+                + "keeps D3DMetal's own 2x.", in: row)
         XCTAssertTrue(dlss.waitForExistence(timeout: Self.timeout), "no line about DLSS under the switch")
+    }
+
+    /// The note under the frame generation switch that says `text`, among as
+    /// many as it has.
+    private func frameGenerationNote(_ text: String, in row: XCUIElement) -> XCUIElement {
+        row.descendants(matching: .any).matching(identifier: AccessibilityID.frameGenerationNote).staticTexts
+            .showing(text)
     }
 
     /// With both on, turning the ray tracing fix off leaves frame generation
@@ -446,8 +452,8 @@ final class FixesAndFeaturesTests: UITestCase {
         let earlier = try expect(Self.frameGeneration, in: row, of: Self.preview, on: true, badge: "Earlier version")
         XCTAssertTrue(earlier.isEnabled, "frame generation cannot be turned off over an earlier library")
         XCTAssertTrue(
-            row.descendants(matching: .any).identified(AccessibilityID.frameGenerationNote).staticTexts.showing(
-                "Stays off in Epic: CUVEE_MFG in a bottle's own cxbottle.conf wins over this switch."
+            frameGenerationNote(
+                "Stays off in Epic: CUVEE_MFG in a bottle's own cxbottle.conf wins over this switch.", in: row
             ).waitForExistence(timeout: Self.timeout), "the bottle that keeps it off is not named")
         clickInView(update("Update", Self.frameGeneration, in: row), in: app)
         let line = row.descendants(matching: .any).identified(Self.frameGeneration.line)
