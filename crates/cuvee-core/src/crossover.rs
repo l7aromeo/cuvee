@@ -54,7 +54,7 @@ const WINDOWS_DIRS: [(&str, &str, Arch); 3] = [
     ("aarch64-windows", "arm64", Arch::Arm),
 ];
 /// Wine's Unix-side library that every process of a Wine runs on, and that
-/// three switches of the Game compatibility row edit.
+/// three switches of the Fixes and features row edit.
 const NTDLL: &str = "ntdll.so";
 /// The Windows-side library that reads the loader's path for debuggers.
 const DBGHELP: &str = "dbghelp.dll";

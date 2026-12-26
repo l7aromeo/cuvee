@@ -453,3 +453,45 @@ fn a_backend_reads_by_its_name_and_an_unknown_one_by_its_key() {
     }
     assert_eq!(Backend::Unset.title(), "No backend set");
 }
+
+/// A D3DMetal bottle that sets `line` itself.
+fn bottle_setting(line: &str) -> Bottle {
+    B::new(&D3DMETAL_CONF.replace(ENV_SECTION, &format!("{ENV_SECTION}\n{line}"))).bottle()
+}
+
+/// The library makes frames for "1" alone, and leaves them unpaced for
+/// "uncapped" alone, so a bottle's own value says one or the other.
+#[test]
+fn a_bottle_s_own_frame_generation_is_read_as_the_library_takes_it() {
+    let own = |line: &str| {
+        let bottle = bottle_setting(line);
+        (bottle.own_frame_generation, bottle.own_frame_pacing)
+    };
+    assert_eq!(own(""), (None, None));
+    assert_eq!(own(r#""CUVEE_MFG" = "1""#), (Some(true), None));
+    assert_eq!(own(r#""CUVEE_MFG" = "0""#), (Some(false), None));
+    assert_eq!(own(r#""CUVEE_MFG" = "on""#), (Some(false), None));
+    assert_eq!(own(r#""CUVEE_MFG" = """#), (Some(false), None));
+    assert_eq!(own(r#";;"CUVEE_MFG" = "1""#), (None, None));
+    assert_eq!(
+        own(r#""CUVEE_MFG_PACING" = "uncapped""#),
+        (None, Some(false))
+    );
+    assert_eq!(own(r#""CUVEE_MFG_PACING" = "paced""#), (None, Some(true)));
+    assert_eq!(own(r#""CUVEE_MFG_PACING" = "fast""#), (None, Some(true)));
+}
+
+/// Only D3DMetal opens the library that reads them.
+#[test]
+fn another_backend_s_bottle_has_no_frame_generation_of_its_own() {
+    let conf = dxmt_conf().replace(
+        ENV_SECTION,
+        &format!("{ENV_SECTION}\n\"CUVEE_MFG\" = \"1\"\n\"CUVEE_MFG_PACING\" = \"uncapped\""),
+    );
+    let bottle = B::new(&conf).bottle();
+    assert_eq!(bottle.backend, Backend::Dxmt);
+    assert_eq!(
+        (bottle.own_frame_generation, bottle.own_frame_pacing),
+        (None, None)
+    );
+}

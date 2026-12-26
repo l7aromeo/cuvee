@@ -15,6 +15,9 @@ test_tool = "nextest"
 # and needs Apple's D3DMetal to run at all.
 exclude_globs = ["crates/uniffi-bindgen/**", "crates/cuvee-cpu-shim/**", "crates/cuvee-d3dmetal-shim/**"]
 exclude_re = [
+    # A key equal to the winner's is its own surface, so `nearer` is false
+    # there with `<` or `<=`.
+    ': replace < with <= in nearer$',
     # net::tls::Tls has a Debug only because ureq's Transport requires one.
     # ureq prints it in its own debug logging alone, which Cuvee never turns
     # on, so an empty one cannot be told apart.
@@ -72,4 +75,13 @@ exclude_re = [
     # leaves the 4 MiB the same size and all 256 byte values appear, as
     # they do unmutated.
     ': replace << with >> in testing::compressed_image$',
+    # The frame generator's CPU model keeps two samples apart in its resolve
+    # only when their depths differ by more than the tolerance, so the
+    # nearer one is never at the same depth as the other: `<` and `<=`
+    # choose alike.
+    ''': replace < with <= in Model<'_>::resolve$''',
+    # A footprint's key lies between two keys of 0 to 1, whose bits are at
+    # most 0x3F80_0000, so FOOT_BIT is never set in it: setting the bit and
+    # flipping it give the same mark.
+    ''': replace \| with \^ in Model<'_>::footprints$''',
 ]

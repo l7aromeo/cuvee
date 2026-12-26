@@ -4,19 +4,21 @@ import Testing
 
 @testable import CuveeKit
 
-// The Game compatibility switches, which hide WINELOADER, start launcher
+// The Fixes and features switches, which hide WINELOADER, start launcher
 // apps with the bottle's variables, fill in the CPU features Rosetta lacks,
-// fix in-game videos, keep more compiled shaders and fix ray tracing
-// crashes: what the disk holds until a change is queued, on only when the
+// fix in-game videos, keep more compiled shaders, fix ray tracing crashes
+// and turn on multi frame generation: what the disk holds until a change is queued, on only when the
 // patch is whole, each its own job, none touching another, and Restore
 // Originals covering all. The shader cache's sizes are in
-// ShaderCacheSwitchTests.swift, and the bottles ray tracing's fix reaches in
-// RayTracingSwitchTests.swift.
+// ShaderCacheSwitchTests.swift, the bottles ray tracing's fix reaches in
+// RayTracingSwitchTests.swift, and frame generation's wait on ray tracing in
+// FrameGenerationSwitchTests.swift.
 
 private let preview = Sample.crossOverPreview
 
 /// The sample engine with CrossOver Preview's WINELOADER files, launcher,
-/// ntdll.so load command, video decoder, shader cache and ray tracing fix as
+/// ntdll.so load command, video decoder, shader cache, ray tracing fix and
+/// frame generation line as
 /// the test sets them, until a job changes them, and its blockers.
 private struct Hiding: PatchEngine {
     let inner: PreviewEngine
@@ -28,6 +30,7 @@ private struct Hiding: PatchEngine {
     var unknownSwitchFiles: [WinePart] = []
     var shaderCache = ShaderCache(state: .original)
     var rayTracing = RayTracing(state: .original)
+    var frameGeneration = FrameGeneration(state: .original)
     var blockers: [Blocker] = []
 
     func listRunners() async throws -> [Runner] {
@@ -54,6 +57,7 @@ private struct Hiding: PatchEngine {
         runner.unknownSwitchFiles = unknownSwitchFiles
         if runner.shaderCache == nil { runner.shaderCache = shaderCache }
         if runner.rayTracing == nil { runner.rayTracing = rayTracing }
+        if runner.frameGeneration == nil { runner.frameGeneration = frameGeneration }
         runner.blockers = blockers
         return runner
     }
@@ -64,12 +68,13 @@ private func loaded(
     _ state: PatchState, launcherEnv: PatchState = .original, cpuFeatures: PatchState = .original,
     videoDecoder: PatchState = .original, videoDecoderParts: [WinePart] = [],
     shaderCache: ShaderCache = ShaderCache(state: .original), rayTracing: PatchState = .original,
-    blockers: [Blocker] = []
+    frameGeneration: PatchState = .original, blockers: [Blocker] = []
 ) async -> AppModel {
     let engine = Hiding(
         inner: PreviewEngine(scenario: .typical, stepDelay: .zero), state: state, launcherEnv: launcherEnv,
         cpuFeatures: cpuFeatures, videoDecoder: videoDecoder, videoDecoderParts: videoDecoderParts,
-        shaderCache: shaderCache, rayTracing: RayTracing(state: rayTracing), blockers: blockers)
+        shaderCache: shaderCache, rayTracing: RayTracing(state: rayTracing),
+        frameGeneration: FrameGeneration(state: frameGeneration), blockers: blockers)
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
     return model
@@ -101,13 +106,19 @@ private func loaded(_ section: PatchSection, _ state: PatchState, blockers: [Blo
             .original, shaderCache: ShaderCache(state: state, size: state == .patched ? .standard : nil),
             blockers: blockers)
     case .rayTracing: await loaded(.original, rayTracing: state, blockers: blockers)
+    case .frameGeneration, .framePacing: await loaded(.original, frameGeneration: state, blockers: blockers)
     case .wineloader, .wine, .gptk, .dxmt: await loaded(state, blockers: blockers)
     }
 }
 
+/// The switches that each patch a file of their own, on to write it. The
+/// pacing switch under multi frame generation, on by default and off to
+/// write its line, has tests of its own in FrameGenerationSwitchTests.swift.
+private let patchSwitches = AppModel.switchSections.filter { $0 != .framePacing }
+
 /// Every switch but `section`.
 private func others(_ section: PatchSection) -> [PatchSection] {
-    AppModel.switchSections.filter { $0 != section }
+    patchSwitches.filter { $0 != section }
 }
 
 @Test(arguments: [
@@ -241,7 +252,7 @@ private func others(_ section: PatchSection) -> [PatchSection] {
     #expect(switchJobs(model, .launcherEnv).isEmpty)
 }
 
-@Test(arguments: AppModel.switchSections)
+@Test(arguments: patchSwitches)
 @MainActor func eachSwitchQueuesOnlyItsOwnJob(_ section: PatchSection) async throws {
     let model = await loaded(.original)
     model.setSwitchShown(true, section, for: try runner(model))
@@ -255,21 +266,22 @@ private func others(_ section: PatchSection) -> [PatchSection] {
 
 @Test @MainActor func everySwitchQueuesTogetherAndApplySaysDoneOnEach() async throws {
     let model = await loaded(.original)
-    for section in AppModel.switchSections { model.setSwitchShown(true, section, for: try runner(model)) }
+    for section in patchSwitches { model.setSwitchShown(true, section, for: try runner(model)) }
     #expect(
         model.plannedJobs().filter { AppModel.switchSections.contains(AppModel.section(of: $0)) } == [
             .setWineloaderHidden(runner: preview, hidden: true), .setLauncherEnv(runner: preview, on: true),
             .setCPUFeatures(runner: preview, on: true), .setVideoDecoder(runner: preview, on: true),
             .setShaderCache(runner: preview, size: .standard), .setRayTracing(runner: preview, on: true),
+            .setFrameGeneration(runner: preview, on: true),
         ])
     await model.apply()
-    for section in AppModel.switchSections {
+    for section in patchSwitches {
         #expect(model.results[ResultKey(section, preview)] == .done)
         #expect(model.switchState(section, of: try runner(model)) == .patched)
     }
 }
 
-@Test(arguments: AppModel.switchSections)
+@Test(arguments: patchSwitches)
 @MainActor func applySaysDoneOnlyOnTheSwitchThatChanged(_ section: PatchSection) async throws {
     let model = await loaded(.original)
     model.setSwitchShown(true, section, for: try runner(model))
@@ -282,11 +294,12 @@ private func others(_ section: PatchSection) -> [PatchSection] {
     }
 }
 
-@Test(arguments: AppModel.switchSections)
+@Test(arguments: patchSwitches)
 @MainActor func turningOneOffLeavesTheOthersOn(_ section: PatchSection) async throws {
     let model = await loaded(
         .patched, launcherEnv: .patched, cpuFeatures: .patched, videoDecoder: .patched,
-        shaderCache: ShaderCache(state: .patched, size: .standard), rayTracing: .patched)
+        shaderCache: ShaderCache(state: .patched, size: .standard), rayTracing: .patched,
+        frameGeneration: .patched)
     model.setSwitchShown(false, section, for: try runner(model))
     await model.apply()
     #expect(model.switchState(section, of: try runner(model)) == .original)
@@ -298,7 +311,7 @@ private func others(_ section: PatchSection) -> [PatchSection] {
 
 /// Turned off by hand or by Restore Originals, a switch's line says that
 /// CrossOver's own is back.
-@Test(arguments: AppModel.switchSections, [true, false])
+@Test(arguments: patchSwitches, [true, false])
 @MainActor func turnedOffItsLineSaysCrossOversOwnIsBack(_ section: PatchSection, _ byHand: Bool) async throws {
     let model = await loaded(section, .patched)
     if byHand {
@@ -450,7 +463,7 @@ private let behind: [(PatchState, String)] = [
 
 /// Games use what is there, so the switch reads on and turns off like a
 /// whole patch: it never says off over a patch still in effect.
-@Test(arguments: AppModel.switchSections, behind.map(\.0))
+@Test(arguments: patchSwitches, behind.map(\.0))
 @MainActor func aPatchThatIsBehindReadsOnAndTurnsOff(_ section: PatchSection, _ state: PatchState) async throws {
     let model = await loaded(section, state)
     #expect(model.switchShown(section, for: try runner(model)))
@@ -463,7 +476,7 @@ private let behind: [(PatchState, String)] = [
     #expect(!model.switchShown(section, for: try runner(model)))
 }
 
-@Test(arguments: AppModel.switchSections, behind.map(\.0))
+@Test(arguments: patchSwitches, behind.map(\.0))
 @MainActor func turnedBackOnItDropsTheChangeAndQueuesNoUpdate(
     _ section: PatchSection, _ state: PatchState
 ) async throws {
@@ -475,7 +488,7 @@ private let behind: [(PatchState, String)] = [
     #expect(model.plannedJobs().isEmpty)
 }
 
-@Test(arguments: AppModel.switchSections, behind)
+@Test(arguments: patchSwitches, behind)
 @MainActor func itsButtonQueuesPuttingItRightAndTakesThatBack(
     _ section: PatchSection, _ found: (state: PatchState, title: String)
 ) async throws {
@@ -492,7 +505,7 @@ private let behind: [(PatchState, String)] = [
     #expect(model.switchUpdate(section, for: try runner(model))?.title == found.title)
 }
 
-@Test(arguments: AppModel.switchSections, behind.map(\.0))
+@Test(arguments: patchSwitches, behind.map(\.0))
 @MainActor func applyPutsItRightAndTheButtonGoes(_ section: PatchSection, _ state: PatchState) async throws {
     let model = await loaded(section, state)
     model.toggleSwitchUpdate(section, for: try runner(model))
@@ -503,7 +516,7 @@ private let behind: [(PatchState, String)] = [
     #expect(model.switchUpdate(section, for: try runner(model)) == nil)
 }
 
-@Test(arguments: AppModel.switchSections, [PatchState.original, .patched, .missing, .unsupported(reason: "Why not.")])
+@Test(arguments: patchSwitches, [PatchState.original, .patched, .missing, .unsupported(reason: "Why not.")])
 @MainActor func aPatchThatIsWholeOrNotThereHasNoButton(_ section: PatchSection, _ state: PatchState) async throws {
     let model = await loaded(section, state)
     #expect(model.switchUpdate(section, for: try runner(model)) == nil)
@@ -512,7 +525,7 @@ private let behind: [(PatchState, String)] = [
 }
 
 /// While it is queued off the switch itself takes that back.
-@Test(arguments: AppModel.switchSections)
+@Test(arguments: patchSwitches)
 @MainActor func queuedOffItHasNoButton(_ section: PatchSection) async throws {
     let model = await loaded(section, .patchedEarlierIdentity)
     model.setSwitchShown(false, section, for: try runner(model))
@@ -522,7 +535,7 @@ private let behind: [(PatchState, String)] = [
 }
 
 /// Sliding the switch off changes a queued update into turning it off.
-@Test(arguments: AppModel.switchSections)
+@Test(arguments: patchSwitches)
 @MainActor func aQueuedUpdateTurnsIntoOff(_ section: PatchSection) async throws {
     let model = await loaded(section, .patchedEarlierIdentity)
     model.toggleSwitchUpdate(section, for: try runner(model))
@@ -530,7 +543,7 @@ private let behind: [(PatchState, String)] = [
     #expect(switchJobs(model, section).map(AppModel.isRestore) == [true])
 }
 
-@Test(arguments: AppModel.switchSections)
+@Test(arguments: patchSwitches)
 @MainActor func aRunningCrossOverHoldsTheButtonWithItsReason(_ section: PatchSection) async throws {
     let running = Blocker(.running, "CrossOver Preview is running. Quit it and try again.")
     let model = await loaded(section, .patchedEarlierIdentity, blockers: [running])
@@ -714,12 +727,13 @@ private let noRoom = "ntdll.so: not supported yet, left as shipped. It has no ro
     #expect(Job.setCPUFeatures(runner: preview, on: true).card(for: preview) == .default)
 }
 
-@Test @MainActor func theCPUSwitchSitsInTheGameCompatibilityRow() async throws {
+@Test @MainActor func theCPUSwitchSitsInTheFixesAndFeaturesRow() async throws {
     let model = await loaded(.original)
     let crossOver = try runner(model)
     #expect(
         AppModel.switchSections == [
-            .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing,
+            .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing,
         ])
     #expect(model.sections(of: crossOver).contains(.cpuFeatures))
     #expect(model.componentRows(of: crossOver) == [.wine, .wineloader, .gptk, .dxmt])

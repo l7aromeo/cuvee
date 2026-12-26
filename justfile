@@ -11,11 +11,17 @@ default:
 build:
     cargo build --workspace
 
+# A Mac the tests run on outside CI has Metal 4, so there the frame
+# generator's and pacing's GPU tests fail without it rather than skipping,
+# and a broken check for it cannot quietly skip them (CUVEE_REQUIRE_METAL4).
+# CI's virtual Macs have no Metal 4; GitHub sets CI there.
+require_metal4 := if env_var_or_default("CI", "") == "" { "1" } else { "0" }
+
 # Runs the Rust tests with cargo-nextest, each test in its own process, under
 # the profile NEXTEST_PROFILE names (.config/nextest.toml). Nextest does not
 # run doc tests, so cargo runs those after it.
 test:
-    cargo nextest run --workspace
+    CUVEE_REQUIRE_METAL4={{require_metal4}} cargo nextest run --workspace
     cargo test --workspace --doc
 
 # Formats the Rust and the Swift code in place.
@@ -58,7 +64,7 @@ _periphery: ffi
     cd app && periphery scan
 
 # Everything a pull request must pass; CI runs exactly this.
-check: check-workflow-tools lint test app-test check-changelog check-cpu-dylib
+check: check-workflow-tools lint test app-test check-changelog check-cpu-dylib check-d3dmetal-parts check-d3dmetal-load
 
 # The action that installs the tools `just check` needs beyond the runner
 # image, which CI's Check job and the release job both use.
@@ -240,7 +246,7 @@ mutants *args:
     set -uo pipefail
     {{ if args =~ '(^|\s)(-o|--output)' { error("set CARGO_MUTANTS_OUTPUT rather than passing -o, so the check reads the same folder") } else { "" } }}
     before=$(cargo run -q -p xtask -- mutants mark "{{mutants_output}}/mutants.out") || exit
-    {{ if args =~ '(^|\s)--in-place(\s|$)' { "" } else { "CARGO_MUTANTS_JOBS=" + mutants_jobs } }} NEXTEST_PROFILE=mutants CARGO_MUTANTS_OUTPUT="{{mutants_output}}" cargo mutants "$@"
+    {{ if args =~ '(^|\s)--in-place(\s|$)' { "" } else { "CARGO_MUTANTS_JOBS=" + mutants_jobs } }} NEXTEST_PROFILE=mutants CUVEE_REQUIRE_METAL4={{require_metal4}} CARGO_MUTANTS_OUTPUT="{{mutants_output}}" cargo mutants "$@"
     mutated=$?
     cargo run -q -p xtask -- mutants check "{{mutants_output}}/mutants.out" --since "$before"
     checked=$?
@@ -343,9 +349,10 @@ cpu-dylib:
 # without a library, or the Mac cannot run x86_64 code, what that leaves
 # unchecked is said.
 #
-# The ray tracing part is checked with stand-ins that have the names of
-# Apple's two files and ask getenv (crates/cuvee-cpu-shim/check): what each is
-# told, and that the program and its environment never see it.
+# The part that has D3DMetal opened through cuvee-d3dmetal.dylib is checked
+# with stand-ins that have the names of Apple's two files and ask getenv
+# (crates/cuvee-cpu-shim/check): what each is told, and that the program and
+# its environment never see it.
 #
 # A launcher app's cache folder is checked in a made-up cache folder: with
 # Metal's folder set aside and its place held by an empty file or nothing,
@@ -389,11 +396,11 @@ check-cpu-dylib: cpu-dylib
             "$folder/ask" "${paths[@]}" 2> "$folder/err")" || told="exit $?"
         told="${told//"$folder"/.}"
         if [ "$told" != "$wanted" ]; then
-            echo "$processor, ray tracing, $case: $told, not $wanted" >&2
+            echo "$processor, D3DMetal, $case: $told, not $wanted" >&2
             cat "$folder/err" >&2
             problems=1
         else
-            echo "$processor, ray tracing, $case: $told"
+            echo "$processor, D3DMetal, $case: $told"
         fi
     }
     # Runs the check program as processor $1 beside a cuvee.conf that says
@@ -469,7 +476,7 @@ check-cpu-dylib: cpu-dylib
         cp {{d3dmetal_dylib}} "$front"
         rm "$folder/cuvee.conf"
         asked "$processor" "no cuvee.conf" "shared d3dmetal other" "$nobody"
-        echo "ray_tracing=$digest" > "$folder/cuvee.conf"
+        echo "d3dmetal=$digest" > "$folder/cuvee.conf"
         asked "$processor" on "shared d3dmetal other" \
             "shared:./cuvee-d3dmetal.dylib,- d3dmetal:-,0 other:-,- program:-,- environ:0"
         asked "$processor" "D3DMetal opened by something else" "d3dmetal shared" \
@@ -493,6 +500,210 @@ check-cpu-dylib: cpu-dylib
             "cuvee: Metal's cache folder left: no folder was kept beside it"
     done
     exit "$problems"
+
+# Checks that each part of cuvee-d3dmetal.dylib is on by its own line of the
+# cuvee.conf beside it, whatever the other's says, and that a game's
+# environment goes over the file for frame generation. The library is loaded
+# in front of a stand-in for D3DMetal (crates/cuvee-d3dmetal-shim/check), on
+# each processor, and must say under CUVEE_TRACE how frames go out. Where this
+# Mac's MetalFX has no Metal 4 frame interpolator, frame generation is not
+# checked, which is said.
+[doc("Checks that each part of cuvee-d3dmetal.dylib runs only when asked to.")]
+check-d3dmetal-parts: cpu-dylib
+    #!/usr/bin/env bash
+    set -euo pipefail
+    folder="$(cd "$(mktemp -d)" && pwd -P)"
+    trap 'rm -rf "$folder"' EXIT
+    both=(-arch x86_64 -arch arm64 -Wall -Werror)
+    mkdir "$folder/D3DMetal.framework"
+    clang "${both[@]}" -dynamiclib crates/cuvee-d3dmetal-shim/check/d3dmetal.c \
+        -install_name @rpath/D3DMetal.framework/D3DMetal -o "$folder/D3DMetal.framework/D3DMetal"
+    clang "${both[@]}" -fobjc-arc crates/cuvee-d3dmetal-shim/check/parts.m \
+        -framework Foundation -framework Metal -framework MetalFX -rpath "$folder" -o "$folder/parts"
+    cp {{d3dmetal_dylib}} "$folder/library.dylib"
+    problems=0
+    # Loads the library as processor $1 beside a cuvee.conf that says $2, or
+    # none when it is "none", with the further arguments as variables: the
+    # ray tracing part must be $3, and frame generation $4: "off", or on with
+    # its frames "paced" or "uncapped".
+    expect() {
+        processor=$1; conf=$2; ray_tracing=$3; frames=$4; shift 4
+        rm -f "$folder/cuvee.conf"
+        if [ "$conf" != none ]; then printf "$conf" > "$folder/cuvee.conf"; fi
+        told="$(/usr/bin/arch "-$processor" /usr/bin/env "$@" CUVEE_TRACE=1 "$folder/parts" "$folder/library.dylib" \
+            2> "$folder/err")" || told="exit $?"
+        generation=on
+        if [ "$frames" = off ]; then generation=off; fi
+        case "$told" in
+            *"no interpolator") generation=none ;;
+            *"frame generation on")
+                case "$(grep '^cuvee: pacing is on: ' "$folder/err")" in
+                    *uncapped*) how=uncapped ;;
+                    *) how=paced ;;
+                esac
+                told="$told, $how"
+                ;;
+        esac
+        case "$generation" in
+            none) wanted="ray tracing $ray_tracing, no interpolator" ;;
+            off) wanted="ray tracing $ray_tracing, frame generation off" ;;
+            on) wanted="ray tracing $ray_tracing, frame generation on, $frames" ;;
+        esac
+        if [ "$told" != "$wanted" ]; then
+            echo "$processor, cuvee.conf $conf, $*: $told, not $wanted" >&2
+            cat "$folder/err" >&2
+            problems=1
+        else
+            echo "$processor, cuvee.conf $conf, ${*:-no variables}: $told"
+        fi
+    }
+    for processor in x86_64 arm64; do
+        if ! /usr/bin/arch "-$processor" /usr/bin/true 2> /dev/null; then
+            echo "$processor: skipped, this Mac cannot run it"
+            continue
+        fi
+        expect "$processor" none off off
+        expect "$processor" 'd3dmetal=0\n' off off
+        expect "$processor" 'ray_tracing=on\n' on off
+        expect "$processor" 'frame_generation=paced\n' off paced
+        expect "$processor" 'frame_generation=uncapped\n' off uncapped
+        expect "$processor" 'ray_tracing=on\nframe_generation=uncapped\n' on uncapped
+        expect "$processor" 'ray_tracing=on\nframe_generation=paced\n' on off CUVEE_MFG=0
+        expect "$processor" 'ray_tracing=on\n' on paced CUVEE_MFG=1
+        expect "$processor" 'frame_generation=paced\n' off uncapped CUVEE_MFG_PACING=uncapped
+        expect "$processor" 'frame_generation=uncapped\n' off paced CUVEE_MFG_PACING=paced
+    done
+    exit "$problems"
+
+# Checks that cuvee-d3dmetal.dylib's constructor makes no Metal device. A
+# device made while dyld runs the constructor hangs the start when another
+# thread makes the process's first device at the same time: dyld's lock is
+# held while the constructor waits for Metal's registration, which the other
+# thread holds while it waits for dyld to load Metal's GPU plugin. The library
+# is loaded in a fresh process while a second thread makes that device, many
+# times on each processor, each within a time limit; a constructor that makes
+# a device hung in about half of such starts. Where the generator cannot be
+# turned on (no Metal 4 frame interpolator), the constructor makes no device
+# and nothing is checked, which is said.
+[doc("Checks that loading cuvee-d3dmetal.dylib cannot hang on Metal.")]
+check-d3dmetal-load: cpu-dylib
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Starts on each processor: enough that a constructor making a device
+    # hangs in one of them all but surely.
+    runs=20
+    # Tenths of a second a start may take; one takes under a second.
+    limit=100
+    folder="$(cd "$(mktemp -d)" && pwd -P)"
+    trap 'rm -rf "$folder"' EXIT
+    both=(-arch x86_64 -arch arm64 -Wall -Werror)
+    mkdir "$folder/D3DMetal.framework"
+    clang "${both[@]}" -dynamiclib crates/cuvee-d3dmetal-shim/check/d3dmetal.c \
+        -install_name @rpath/D3DMetal.framework/D3DMetal -o "$folder/D3DMetal.framework/D3DMetal"
+    clang "${both[@]}" -fobjc-arc crates/cuvee-d3dmetal-shim/check/load-race.m \
+        -framework Metal -framework MetalFX -framework QuartzCore -rpath "$folder" -o "$folder/load-race"
+    cp {{d3dmetal_dylib}} "$folder/library.dylib"
+    problems=0
+    for processor in x86_64 arm64; do
+        if ! /usr/bin/arch "-$processor" /usr/bin/true 2> /dev/null; then
+            echo "$processor: skipped, this Mac cannot run it"
+            continue
+        fi
+        # Starts that hung, that came as far as pacing, and that made a device.
+        hung=0 reached=0 made=0
+        for _ in $(seq "$runs"); do
+            /usr/bin/arch "-$processor" /usr/bin/env CUVEE_MFG=1 CUVEE_TRACE=1 \
+                "$folder/load-race" "$folder/library.dylib" > /dev/null 2> "$folder/err" &
+            started=$!
+            for _ in $(seq "$limit"); do
+                kill -0 "$started" 2> /dev/null || break
+                sleep 0.1
+            done
+            if kill -0 "$started" 2> /dev/null; then
+                hung=$((hung + 1))
+                kill -9 "$started"
+                wait "$started" 2> /dev/null || true
+            elif ! wait "$started"; then
+                echo "$processor: the start failed" >&2
+                cat "$folder/err" >&2
+                problems=1
+                break
+            else
+                if grep -q '^cuvee: pacing is on' "$folder/err"; then reached=$((reached + 1)); fi
+                if grep -q 'GPU times from commits' "$folder/err"; then made=$((made + 1)); fi
+                cp "$folder/err" "$folder/finished"
+            fi
+        done
+        # A start that hung says the most; one that finished says whether the
+        # generator came on here and whether the constructor made a device.
+        if [ "$hung" != 0 ]; then
+            echo "$processor: $hung of $runs starts hung" >&2
+            problems=1
+        elif [ "$made" != 0 ]; then
+            echo "$processor: the constructor made a Metal device in $made of $runs starts" >&2
+            problems=1
+        elif [ "$reached" = 0 ]; then
+            echo "$processor: not checked, as the generator is off here: $(grep '^cuvee: frame generation' "$folder/finished" 2> /dev/null || echo 'no line')"
+        else
+            echo "$processor: $runs starts, none hung, no device made at load"
+        fi
+    done
+    exit "$problems"
+
+# The frame generator's Metal kernels (cuvee_d3dmetal::mfg), and the metallib
+# the library embeds, built from them at the app's minimum macOS. Fast math
+# is off: the kernels must round as the CPU model does. A metallib's bytes
+# depend on the compiler, so `toolchain` beside it holds the first line of
+# `xcrun metal --version` it was built with: Xcode 27.3's, as the DMG job has.
+mfg_shaders := "crates/cuvee-d3dmetal/shaders"
+
+# Builds interp.metallib from interp.metal into the folder given, with
+# Xcode's Metal toolchain, and says which toolchain built it.
+_mfg-compile folder:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    air="$(mktemp -d)"
+    trap 'rm -rf "$air"' EXIT
+    xcrun metal -fno-fast-math -mmacosx-version-min={{macos_minimum}} -c "{{mfg_shaders}}/interp.metal" -o "$air/interp.air"
+    xcrun metallib "$air/interp.air" -o "{{folder}}/interp.metallib"
+    xcrun metal --version | head -n 1 > "{{folder}}/toolchain"
+
+# Builds the generator's kernels into the metallib committed beside them,
+# after a change to interp.metal.
+[doc("Builds the frame generator's Metal kernels into the metallib it embeds.")]
+mfg-shaders: (_mfg-compile mfg_shaders)
+
+# Fails unless the committed metallib is what interp.metal builds to with
+# the toolchain it names; another toolchain cannot tell, and says so.
+[doc("Checks that the frame generator's metallib matches its source.")]
+check-mfg-shaders:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    folder="$(mktemp -d)"
+    trap 'rm -rf "$folder"' EXIT
+    just _mfg-compile "$folder"
+    if ! cmp -s "$folder/toolchain" "{{mfg_shaders}}/toolchain"; then
+        echo "the metallib was built by $(cat "{{mfg_shaders}}/toolchain"), not $(cat "$folder/toolchain"): select that Xcode to check it" >&2
+        exit 1
+    fi
+    cmp "$folder/interp.metallib" "{{mfg_shaders}}/interp.metallib"
+    echo "the metallib in {{mfg_shaders}} matches interp.metal"
+
+# Writes the frame generator's synthetic scenes into a folder, at the sizes
+# its GPU test checks, for scoring it by hand.
+[doc("Writes the frame generator's synthetic test scenes into a folder.")]
+fg-scenes folder:
+    cargo run -q -p xtask -- fg-scenes "{{folder}}"
+
+# Reads a build of Apple's D3DMetal (the binary, its framework or a folder
+# holding one, such as a mounted GPTK image) and says, slice by slice,
+# whether it still has every name cuvee-d3dmetal.dylib relies on; fails
+# when one is missing or changed. Given an earlier build too, it lists the
+# NGX, NVAPI and frame interpolator names that came or went. Run it on
+# each new GPTK beta. It only reads Apple's file.
+[doc("Checks a D3DMetal build has every name Cuvee's D3DMetal library relies on.")]
+d3dmetal-check new old="":
+    cargo run -q -p xtask -- d3dmetal-check "{{new}}" {{ if old == "" { "" } else { quote(old) } }}
 
 # Where `just gst-plugin` leaves the plugin, one file for both processors,
 # and what checking it needs. Its work folder keeps the tarballs it is built

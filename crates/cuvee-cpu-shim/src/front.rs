@@ -1,6 +1,7 @@
-//! The ray tracing part: waits for the two files of Apple's that ask
-//! `getenv` for a variable Cuvee answers, and puts a function of its own in
-//! front of it for each. Whom to answer, and what, is `cuvee-cpu`'s to say.
+//! The front part, which has D3DMetal opened through Cuvee's library in
+//! front of it: waits for the two files of Apple's that ask `getenv` for a
+//! variable Cuvee answers, and puts a function of its own in front of it for
+//! each. Whom to answer, and what, is `cuvee-cpu`'s to say.
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::os::unix::ffi::OsStrExt;
@@ -8,7 +9,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cuvee_cpu::ray_tracing::{Asker, DIGEST_LEN, Digest, NO_OVERLAP, only_pointer};
+use cuvee_cpu::front::{Asker, DIGEST_LEN, Digest, NO_OVERLAP, only_pointer};
 use mach2::loader::mach_header_64;
 
 use crate::image::Image;

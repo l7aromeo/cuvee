@@ -573,41 +573,71 @@ pub struct RayTracing {
     /// unrecognised, and the summary leaves them out unless no kind is
     /// covered or on: only then is it unsupported for being left out.
     pub report: PatchReport,
-    pub intel: RayTracingCover,
-    pub arm: RayTracingCover,
+    pub intel: FrontCover,
+    pub arm: FrontCover,
 }
 
-/// Whether one kind of bottle can get the fix, whether or not the switch is
-/// on.
+/// The switch that has Cuvee's library in front of D3DMetal make 3x and 4x
+/// frame generation, on one CrossOver.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FrameGeneration {
+    /// State of the files, the same ones as [`RayTracing::report`]'s.
+    pub report: PatchReport,
+    /// How its frames go out, by the settings of each kind of bottle it is
+    /// on for, "cuvee.conf" and "cuvee.conf (arm64)": patched where they are
+    /// left unpaced, original while they are paced, the default.
+    pub unpaced: PatchReport,
+    pub intel: FrontCover,
+    pub arm: FrontCover,
+    /// Why this Mac keeps it from working, as a sentence: DLSS is off.
+    /// Absent where it can work.
+    pub dlss_off: Option<String>,
+}
+
+impl From<core::FrameGenerationView> for FrameGeneration {
+    fn from(view: core::FrameGenerationView) -> Self {
+        FrameGeneration {
+            report: view.front.report.into(),
+            unpaced: view.unpaced.into(),
+            intel: view.front.intel.into(),
+            arm: view.front.arm.into(),
+            dlss_off: view.dlss_off,
+        }
+    }
+}
+
+/// Whether one kind of bottle can have D3DMetal opened through Cuvee's
+/// library in front of it, which some switches are parts of, whether or not
+/// one is on.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum RayTracingCover {
+pub enum FrontCover {
     Covered,
     /// The runner runs no such bottles, or loads no D3DMetal in them.
     Absent,
     LeftOut {
-        why: RayTracingLeftOut,
+        why: FrontLeftOut,
     },
 }
 
-/// Why one kind of bottle cannot get the fix. Each reason is a clause.
-/// Where the switch is on already and D3DMetal is why, it has no effect.
+/// Why one kind of bottle cannot. Each reason is a clause. Where a switch is
+/// on already and D3DMetal is why, it has no effect.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum RayTracingLeftOut {
+pub enum FrontLeftOut {
     /// Its ntdll.so has no room to load Cuvee's library.
     NoRoom,
     /// The switch would write `file`, which is not one Cuvee knows.
     UnknownFile { file: String, reason: String },
     /// The runner has no D3DMetal.
     NoD3dMetal,
-    /// Its D3DMetal is too old for the fix, as those before GPTK 4.0 beta 4
-    /// are.
+    /// Its D3DMetal is too old for the library, as those before GPTK 4.0
+    /// beta 4 are.
     TooOld,
     /// `file` of its D3DMetal is not built as Cuvee knows it.
     UnknownD3dMetal { file: String, reason: String },
 }
 
-impl From<core::RayTracingView> for RayTracing {
-    fn from(view: core::RayTracingView) -> Self {
+impl From<core::FrontView> for RayTracing {
+    fn from(view: core::FrontView) -> Self {
         RayTracing {
             report: view.report.into(),
             intel: view.intel.into(),
@@ -616,27 +646,25 @@ impl From<core::RayTracingView> for RayTracing {
     }
 }
 
-impl From<core::RayTracingCover> for RayTracingCover {
-    fn from(cover: core::RayTracingCover) -> Self {
+impl From<core::FrontCover> for FrontCover {
+    fn from(cover: core::FrontCover) -> Self {
         match cover {
-            core::RayTracingCover::Covered => RayTracingCover::Covered,
-            core::RayTracingCover::Absent => RayTracingCover::Absent,
-            core::RayTracingCover::LeftOut(why) => RayTracingCover::LeftOut { why: why.into() },
+            core::FrontCover::Covered => FrontCover::Covered,
+            core::FrontCover::Absent => FrontCover::Absent,
+            core::FrontCover::LeftOut(why) => FrontCover::LeftOut { why: why.into() },
         }
     }
 }
 
-impl From<core::RayTracingLeftOut> for RayTracingLeftOut {
-    fn from(why: core::RayTracingLeftOut) -> Self {
-        use core::RayTracingLeftOut as Why;
+impl From<core::FrontLeftOut> for FrontLeftOut {
+    fn from(why: core::FrontLeftOut) -> Self {
+        use core::FrontLeftOut as Why;
         match why {
-            Why::NoRoom => RayTracingLeftOut::NoRoom,
-            Why::UnknownFile { file, reason } => RayTracingLeftOut::UnknownFile { file, reason },
-            Why::NoD3dMetal => RayTracingLeftOut::NoD3dMetal,
-            Why::TooOld => RayTracingLeftOut::TooOld,
-            Why::UnknownD3dMetal { file, reason } => {
-                RayTracingLeftOut::UnknownD3dMetal { file, reason }
-            }
+            Why::NoRoom => FrontLeftOut::NoRoom,
+            Why::UnknownFile { file, reason } => FrontLeftOut::UnknownFile { file, reason },
+            Why::NoD3dMetal => FrontLeftOut::NoD3dMetal,
+            Why::TooOld => FrontLeftOut::TooOld,
+            Why::UnknownD3dMetal { file, reason } => FrontLeftOut::UnknownD3dMetal { file, reason },
         }
     }
 }
@@ -659,7 +687,7 @@ pub struct Reach {
     pub layer: Option<GraphicsLayer>,
 }
 
-/// What each switch of the Game compatibility row reaches on one
+/// What each switch of the Fixes and features row reaches on one
 /// CrossOver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct Reaches {
@@ -669,6 +697,7 @@ pub struct Reaches {
     pub shader_cache: Reach,
     pub ray_tracing: Reach,
     pub video_decoder: Reach,
+    pub frame_generation: Reach,
 }
 
 impl From<core::GraphicsLayer> for GraphicsLayer {
@@ -698,6 +727,7 @@ impl From<core::Reaches> for Reaches {
             cpu_features: reach.cpu_features.into(),
             shader_cache: reach.shader_cache.into(),
             ray_tracing: reach.ray_tracing.into(),
+            frame_generation: reach.frame_generation.into(),
             video_decoder: reach.video_decoder.into(),
         }
     }
@@ -754,6 +784,10 @@ pub struct Runner {
     /// The decoder's two rows are left out the same way, with a note, when
     /// that part is left as it is. Absent for Yaagl.
     pub video_decoder: Option<PatchReport>,
+    /// Whether every D3DMetal bottle where DLSS is on gets 3x and 4x frame
+    /// generation, and which kinds can; absent for Yaagl.
+    #[uniffi(default = None)]
+    pub frame_generation: Option<FrameGeneration>,
     /// What each of the switches above reaches; absent for Yaagl.
     #[uniffi(default = None)]
     pub reach: Option<Reaches>,
@@ -782,6 +816,7 @@ impl From<core::Runner> for Runner {
             shader_cache: runner.shader_cache.map(Into::into),
             ray_tracing: runner.ray_tracing.map(Into::into),
             video_decoder: runner.video_decoder.map(Into::into),
+            frame_generation: runner.frame_generation.map(Into::into),
             reach: runner.reach.map(Into::into),
             blockers: runner.blockers.into_iter().map(Into::into).collect(),
         }
@@ -934,6 +969,13 @@ pub struct Bottle {
     pub nvidia_extension: bool,
     /// Cuvee turned DXMT's NVIDIA mode on, and it is still on.
     pub nvidia_extension_added: bool,
+    /// Whether the bottle's own `CUVEE_MFG` turns multi frame generation on,
+    /// over the switch of its CrossOver; `None` where it sets none or runs
+    /// no D3DMetal.
+    pub own_frame_generation: Option<bool>,
+    /// Whether the bottle's own `CUVEE_MFG_PACING` paces those frames,
+    /// likewise.
+    pub own_frame_pacing: Option<bool>,
     pub identity: BottleIdentity,
     /// The card whose every identity setting the bottle holds.
     pub card: Option<Card>,
@@ -965,6 +1007,8 @@ impl From<core::Bottle> for Bottle {
             backend: bottle.backend.into(),
             nvidia_extension: bottle.nvidia_extension,
             nvidia_extension_added: bottle.nvidia_extension_added,
+            own_frame_generation: bottle.own_frame_generation,
+            own_frame_pacing: bottle.own_frame_pacing,
             identity: bottle.identity.into(),
             card: bottle.card.map(Into::into),
             family: bottle.family.into(),

@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// The groups of patches the window offers: three component rows, and
-/// the Game compatibility row's switches, which hide WINELOADER, start
+/// the Fixes and features row's switches, which hide WINELOADER, start
 /// launcher apps with the bottle's variables, fill in the CPU features
 /// Rosetta lacks, fix in-game videos, keep more compiled shaders and
 /// fix ray tracing crashes, and queue and report as a row does.
@@ -16,6 +16,9 @@ public enum PatchSection: String, Sendable, Hashable, CaseIterable {
     case videoDecoder
     case shaderCache
     case rayTracing
+    case frameGeneration
+    /// The switch under multi frame generation that paces its frames.
+    case framePacing
 
     /// The section's name, as its rows and the log say it.
     public var title: String {
@@ -29,6 +32,8 @@ public enum PatchSection: String, Sendable, Hashable, CaseIterable {
         case .videoDecoder: "Fix in-game videos"
         case .shaderCache: "Keep more compiled shaders"
         case .rayTracing: "Fix ray tracing crashes"
+        case .frameGeneration: "Multi frame generation"
+        case .framePacing: "Pace frames to the display"
         }
     }
 
@@ -38,7 +43,9 @@ public enum PatchSection: String, Sendable, Hashable, CaseIterable {
         switch self {
         case .gptk: .gptk
         case .dxmt: .dxmt
-        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing: nil
+        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
+            nil
         }
     }
 }
@@ -419,7 +426,7 @@ public final class AppModel {
     /// while a DXMT change is queued for it; without one, the switch
     /// follows the runner's disk.
     var d3d12Choices: [URL: Bool] = [:]
-    /// What each queued Game compatibility switch is to be, by its row. See
+    /// What each queued Fixes and features switch is to be, by its row. See
     /// RunnerSwitches.swift.
     var switchChoices: [ResultKey: SwitchChoice] = [:]
 
@@ -1026,12 +1033,15 @@ public final class AppModel {
             case .shaderCache:
                 runner.shaderCache.map { [$0.state, $0.size, $0.intel, $0.arm] } ?? []
             case .rayTracing: [runner.rayTracing]
+            case .frameGeneration, .framePacing: [runner.frameGeneration]
             }
         }
         if let bottle = bottles.first(where: { $0.path == key.target }) {
             let copier: DLLCopier? =
                 switch key.section {
-                case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing: nil
+                case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing,
+                    .frameGeneration, .framePacing:
+                    nil
                 case .gptk: .gptk
                 case .dxmt: .dxmt
                 }
@@ -1058,16 +1068,19 @@ public final class AppModel {
         case .videoDecoder: runners.filter { $0.videoDecoder != nil }
         case .shaderCache: runners.filter { $0.shaderCache != nil }
         case .rayTracing: runners.filter { $0.rayTracing != nil }
+        case .frameGeneration, .framePacing: runners.filter { $0.frameGeneration != nil }
         }
     }
 
     /// Bottles shown in a section: those using the section's backend, and any
     /// the user picked by hand. The Wine section shows none; its bottles
-    /// follow the runner they belong to. The Game compatibility switches
+    /// follow the runner they belong to. The Fixes and features switches
     /// change no bottle.
     public func bottles(in section: PatchSection) -> [Bottle] {
         switch section {
-        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing: []
+        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
+            []
         case .gptk: bottles.filter { $0.backend == .d3dmetal || $0.pickedByHand }
         case .dxmt: bottles.filter { $0.backend == .dxmt || $0.pickedByHand }
         }
@@ -1109,7 +1122,8 @@ public final class AppModel {
             if case .redo = build, let change = d3d12Change(of: runner) { return .change(change) }
             if case .redo = build, let change = nvapiCardChange(of: runner) { return .change(change) }
             return build
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
             return switchEligibility(section, of: runner, to: choice)
         }
     }
@@ -1145,6 +1159,7 @@ public final class AppModel {
         case .videoDecoder: return .unavailable(Self.videoDecoderNoBottles)
         case .shaderCache: return .unavailable(Self.shaderCacheNoBottles)
         case .rayTracing: return .unavailable(Self.rayTracingNoBottles)
+        case .frameGeneration, .framePacing: return .unavailable(Self.frameGenerationNoBottles)
         case .wine:
             switch bottle.identity {
             case .set: return .redo("Identity already set. Ticking it sets it again.")
@@ -1264,7 +1279,8 @@ public final class AppModel {
             }
         case .gptk: return Self.isCuveeInstall(runner.gptk) && runner.gptkOriginalKept != false
         case .dxmt: return Self.isCuveeInstall(runner.dxmt)
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
             return switchInPlace(section, runner)
         }
     }
@@ -1277,7 +1293,9 @@ public final class AppModel {
         // window never offers one that would change nothing.
         case .gptk: return bottle.restorable.contains(.gptk)
         case .dxmt: return bottle.restorable.contains(.dxmt)
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing: return false
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
+            return false
         }
     }
 
@@ -2128,6 +2146,10 @@ public final class AppModel {
     /// Why no bottle takes the ray tracing switch, for the same reason.
     public static let rayTracingNoBottles =
         "Fixing ray tracing crashes changes CrossOver's own ntdll.so, not a bottle."
+    /// Why no bottle takes the frame generation switch: it is one line in
+    /// CrossOver's launcher, and each bottle's DLSS setting decides.
+    public static let frameGenerationNoBottles =
+        "Multi frame generation changes CrossOver's own launcher, not a bottle."
 
     /// Why a runner's GPTK or DXMT would not be used yet and how to change
     /// that, or nil. It never blocks the install: it is valid ahead of time.
@@ -2304,12 +2326,16 @@ public final class AppModel {
         }
     }
 
-    /// The runner whose ray tracing fix `job` turns on but which waited on
-    /// a GPTK install that `jobs`, this run, holds none of or that did not
-    /// finish; nil for any other job, which runs.
+    /// The runner whose switch in front of D3DMetal `job` turns on but which
+    /// waited on a GPTK install that `jobs`, this run, holds none of or that
+    /// did not finish; nil for any other job, which runs.
     private func waitedOnGPTK(_ job: Job, in jobs: [Job]) -> URL? {
-        guard case .setRayTracing(let path, true) = job,
-            let runner = runners.first(where: { $0.path == path }), rayTracingWaitsOnGPTK(runner)
+        let path: URL
+        switch job {
+        case .setRayTracing(let runner, true), .setFrameGeneration(let runner, true): path = runner
+        default: return nil
+        }
+        guard let runner = runners.first(where: { $0.path == path }), waitsOnGPTK(Self.section(of: job), runner)
         else { return nil }
         let installs = jobs.contains {
             if case .installGPTK(_?, _, let runners, _, _, _) = $0 { runners.contains(path) } else { false }
@@ -2379,7 +2405,9 @@ public final class AppModel {
     /// Cancel ends all of it, and the outcome counts every component.
     public func restoreAll(of runner: Runner) async {
         guard !run.isRunning else { return }
-        let sections = sections(of: runner).filter { canRestore(runner: runner, in: $0) }
+        var sections = sections(of: runner).filter { canRestore(runner: runner, in: $0) }
+        // Turning multi frame generation off takes the pacing line out too.
+        if sections.contains(.frameGeneration) { sections.removeAll { $0 == .framePacing } }
         let jobs = sections.compactMap { restoreJob(runner.path, in: $0) }
         guard jobs.count == sections.count else { return }
         await perform(jobs, labels: sections, asksForSignIn: true)
@@ -2395,7 +2423,8 @@ public final class AppModel {
             return .restoreGPTK(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
         case .dxmt:
             return .restoreDXMT(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
             return isRunner ? Self.switchOff(section, of: target) : nil
         }
     }
@@ -2445,6 +2474,8 @@ public final class AppModel {
         case .setVideoDecoder: .videoDecoder
         case .setShaderCache: .shaderCache
         case .setRayTracing: .rayTracing
+        case .setFrameGeneration: .frameGeneration
+        case .setFramePacing: .framePacing
         }
     }
 
@@ -2498,10 +2529,10 @@ public final class AppModel {
                 continue
             }
             if let waited = waitedOnGPTK(job, in: jobs) {
-                // The fix needed the D3DMetal that install would bring;
+                // The switch needed the D3DMetal an earlier job would bring;
                 // without it the engine is not asked.
-                appendLog("\(name(of: waited)): \(Self.rayTracingWaitedOnGPTK)")
-                results[rowKey(section, waited, of: job, restoredOn: page)] = .refused(Self.rayTracingWaitedOnGPTK)
+                appendLog("\(name(of: waited)): \(Self.waitedOnGPTK)")
+                results[rowKey(section, waited, of: job, restoredOn: page)] = .refused(Self.waitedOnGPTK)
                 reportedRows.append(rowKey(section, waited, of: job, restoredOn: page))
                 continue
             }
@@ -2716,7 +2747,9 @@ public final class AppModel {
         let copier: DLLCopier
         let hasOrGets: Bool
         switch section {
-        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing: return nil
+        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
+            return nil
         case .gptk: (copier, hasOrGets) = (.gptk, page.map(hasOrGetsCuveesGPTK) ?? false)
         case .dxmt: (copier, hasOrGets) = (.dxmt, page.map(hasOrGetsCuveesDXMT) ?? false)
         }

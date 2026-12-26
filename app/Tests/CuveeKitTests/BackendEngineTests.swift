@@ -58,10 +58,11 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
                 ],
                 shaderCache: CuveeKit.ShaderCache(state: .missing, intel: .absent, arm: .absent),
                 rayTracing: CuveeKit.RayTracing(state: .missing, intel: .absent, arm: .absent),
+                frameGeneration: CuveeKit.FrameGeneration(state: .missing, intel: .absent, arm: .absent),
                 // Each switch reaches no bottle where its files are missing.
                 switchReach: [
                     .wineloader: .nothing, .launcherEnv: .nothing, .cpuFeatures: .nothing, .videoDecoder: .nothing,
-                    .shaderCache: .nothing, .rayTracing: .nothing,
+                    .shaderCache: .nothing, .rayTracing: .nothing, .frameGeneration: .nothing,
                 ], blockers: [])
         ])
 
@@ -75,6 +76,21 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
                     WinePart("Trusted root", .missing), WinePart("nvapi64.dll", .missing),
                     WinePart("nvngx.dll", .missing),
                 ], dxmt: .unknown)
+        ])
+}
+
+/// Below macOS 26 D3DMetal keeps DLSS off, which holds frame generation
+/// whatever the runner has.
+@Test func listingBelowMacOS26HoldsFrameGenerationForDLSS() async throws {
+    let world = try MadeUpWorld(macOSMajor: 15)
+    try world.addCrossOver()
+
+    let runners = try await world.engine.listRunners()
+    #expect(
+        runners.map(\.frameGeneration) == [
+            CuveeKit.FrameGeneration(
+                state: .missing, intel: .absent, arm: .absent,
+                dlssOff: "DLSS needs macOS 26; CrossOver keeps it off here.")
         ])
 }
 
@@ -352,7 +368,8 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
 @Test func aBottleKeepsItsFamilyBackendAndIdentity() {
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Games", name: "Games", backend: .dxmt, nvidiaExtension: true, nvidiaExtensionAdded: true,
-        identity: .ownValues(keys: ["dxgi.customDeviceId"]), card: nil, family: .yaagl, arch: .intel,
+        ownFrameGeneration: true, ownFramePacing: false, identity: .ownValues(keys: ["dxgi.customDeviceId"]), card: nil,
+        family: .yaagl, arch: .intel,
         trustsCuveeCa: .missing,
         mirroredDlls: [], restorable: [], dxmtCard: nil, unreadable: nil)
 
@@ -362,14 +379,15 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
                 name: "Games", path: directory("/Bottles/Games"), runner: .yaagl, backend: .dxmt,
                 identity: .ownValues(keys: ["dxgi.customDeviceId"]), gptk: .unknown,
                 mirrorParts: [WinePart("Trusted root", .missing)], dxmt: .unknown, nvidiaExtension: true,
-                nvidiaExtensionAdded: true))
+                nvidiaExtensionAdded: true, ownFrameGeneration: true, ownFramePacing: false))
 }
 
 @Test func aBottleWhoseSettingsCannotBeReadKeepsTheReason() {
     let reason = "could not read or write /Bottles/Broken/cxbottle.conf: Is a directory (os error 21)"
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Broken", name: "Broken", backend: .unset, nvidiaExtension: false,
-        nvidiaExtensionAdded: false, identity: .notApplicable(reason: reason), card: nil, family: .crossOver,
+        nvidiaExtensionAdded: false, ownFrameGeneration: nil, ownFramePacing: nil,
+        identity: .notApplicable(reason: reason), card: nil, family: .crossOver,
         arch: .intel,
         trustsCuveeCa: .missing, mirroredDlls: [], restorable: [], dxmtCard: nil, unreadable: reason)
 
@@ -384,7 +402,8 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     }
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Games", name: "Games", backend: .d3dMetal, nvidiaExtension: false, nvidiaExtensionAdded: false,
-        identity: .set, card: nil, family: .crossOver, arch: .intel, trustsCuveeCa: .patched,
+        ownFrameGeneration: nil, ownFramePacing: nil, identity: .set, card: nil, family: .crossOver, arch: .intel,
+        trustsCuveeCa: .patched,
         mirroredDlls: [
             MirroredDll(
                 file: dll("nvapi64.dll", before: .patched, after: .reverted), copier: .gptk, crossoverPutBack: true),
@@ -1427,7 +1446,7 @@ func theShaderCacheJobReachesTheEngineAsQueued(_ size: ShaderCacheSize?, _ step:
 // MARK: - The ray tracing fix
 
 private func rayTracing(
-    _ summary: PatchSummary, intel: RayTracingCover = .covered, arm: RayTracingCover = .covered
+    _ summary: PatchSummary, intel: CuveeBackend.FrontCover = .covered, arm: CuveeBackend.FrontCover = .covered
 ) -> CuveeKit.RayTracing? {
     var runner = switchRunner(cpu: nil, video: nil)
     runner.rayTracing = CuveeBackend.RayTracing(report: report(summary), intel: intel, arm: arm)
@@ -1437,8 +1456,8 @@ private func rayTracing(
 /// Where a D3DMetal to install is all that is in the way, CrossOver's files
 /// are as it ships them and its build is no less supported; the switch's
 /// line says what to install.
-@Test(arguments: [RayTracingLeftOut.noD3dMetal, .tooOld], [true, false])
-func aD3DMetalToInstallLeavesTheBuildSupported(_ why: RayTracingLeftOut, _ hasArm: Bool) {
+@Test(arguments: [CuveeBackend.FrontLeftOut.noD3dMetal, .tooOld], [true, false])
+func aD3DMetalToInstallLeavesTheBuildSupported(_ why: CuveeBackend.FrontLeftOut, _ hasArm: Bool) {
     let mapped = rayTracing(
         .unsupported(reason: "why"), intel: .leftOut(why: why), arm: hasArm ? .leftOut(why: why) : .absent)
     #expect(mapped?.state == .original)
@@ -1447,10 +1466,10 @@ func aD3DMetalToInstallLeavesTheBuildSupported(_ why: RayTracingLeftOut, _ hasAr
 
 /// A file Cuvee does not know is what its state says, D3DMetal's too.
 @Test(arguments: [
-    RayTracingLeftOut.noRoom, .unknownFile(file: "ntdll.so", reason: "no known code"),
+    CuveeBackend.FrontLeftOut.noRoom, .unknownFile(file: "ntdll.so", reason: "no known code"),
     .unknownD3dMetal(file: "D3DMetal", reason: "it reads no variables"),
 ])
-func anUnknownFileMakesTheFixUnsupported(_ why: RayTracingLeftOut) {
+func anUnknownFileMakesTheFixUnsupported(_ why: CuveeBackend.FrontLeftOut) {
     let mapped = rayTracing(.unsupported(reason: "why"), intel: .leftOut(why: why), arm: .absent)
     #expect(mapped?.unavailable != nil)
     #expect(mapped?.state == mapped?.unavailable.map { .unsupported(reason: $0) })
@@ -1459,7 +1478,7 @@ func anUnknownFileMakesTheFixUnsupported(_ why: RayTracingLeftOut) {
 /// A whole patch stays one where its D3DMetal is gone, so it can be turned
 /// off.
 @Test func aPatchWithoutAD3DMetalStillReadsPatched() {
-    let gone = RayTracingCover.leftOut(why: .noD3dMetal)
+    let gone = FrontCover.leftOut(why: .noD3dMetal)
     #expect(rayTracing(.patched, intel: gone, arm: gone)?.state == .patched)
 }
 
@@ -1469,7 +1488,7 @@ func anUnknownFileMakesTheFixUnsupported(_ why: RayTracingLeftOut) {
 
 /// Each kind of bottle keeps its own reason, not the other's.
 @Test(arguments: [
-    (RayTracingCover.covered, CuveeKit.RayTracing.Cover.covered), (.absent, .absent),
+    (FrontCover.covered, CuveeKit.RayTracing.Cover.covered), (.absent, .absent),
     (.leftOut(why: .noRoom), .leftOut(.noRoom)),
     (
         .leftOut(why: .unknownFile(file: "ntdll.so", reason: "no known code")),
@@ -1481,7 +1500,7 @@ func anUnknownFileMakesTheFixUnsupported(_ why: RayTracingLeftOut) {
         .leftOut(.unknownD3DMetal(file: "D3DMetal", reason: "it reads no variables"))
     ),
 ])
-func whyABottleCannotGetTheFixComesAcross(_ engine: RayTracingCover, _ app: CuveeKit.RayTracing.Cover) {
+func whyABottleCannotGetTheFixComesAcross(_ engine: FrontCover, _ app: CuveeKit.RayTracing.Cover) {
     #expect(
         rayTracing(.original, intel: engine, arm: .absent)
             == CuveeKit.RayTracing(state: .original, intel: app, arm: .absent))
@@ -1579,4 +1598,36 @@ func theVideoJobReachesTheEngineAsQueued(_ on: Bool, _ step: String) async throw
     let (events, error) = await drain(world.engine.run(.setVideoDecoder(runner: world.crossOver, on: true)))
     #expect(error == nil)
     #expect(!events.contains { if case .notes = $0 { true } else { false } })
+}
+
+/// The engine's frame generation switch crosses with how its frames go out,
+/// each kind's cover and why this Mac keeps it from working.
+@Test(arguments: [nil, "made-up reason"])
+func theFrameGenerationSwitchComesAcrossWithItsCoversAndPacing(_ dlssOff: String?) {
+    let found = CuveeBackend.FrameGeneration(
+        report: CuveeBackend.PatchReport(files: [], summary: .patched),
+        unpaced: CuveeBackend.PatchReport(files: [], summary: .partlyPatched), intel: .covered,
+        arm: .leftOut(why: .noRoom), dlssOff: dlssOff)
+    #expect(
+        BackendEngine.frameGeneration(found)
+            == CuveeKit.FrameGeneration(
+                state: .patched, unpaced: .partlyPatched, intel: .covered, arm: .leftOut(.noRoom), dlssOff: dlssOff))
+}
+
+/// As for the ray tracing fix, a D3DMetal to install leaves the build
+/// supported, and a file Cuvee does not know is what the state says.
+@Test func whereFrameGenerationReachesNoBottleItsStateSaysWhy() {
+    func state(_ why: CuveeBackend.FrontLeftOut) -> PatchState {
+        BackendEngine.frameGeneration(
+            CuveeBackend.FrameGeneration(
+                report: CuveeBackend.PatchReport(files: [], summary: .unsupported(reason: "why")),
+                unpaced: CuveeBackend.PatchReport(files: [], summary: .original), intel: .leftOut(why: why),
+                arm: .absent, dlssOff: nil)
+        ).state
+    }
+    #expect(state(.tooOld) == .original)
+    #expect(
+        state(.noRoom)
+            == .unsupported(
+                reason: "ntdll.so: not supported yet, left as shipped. It has no room for the library's load command."))
 }

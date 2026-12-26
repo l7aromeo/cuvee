@@ -1,16 +1,17 @@
 import CuveeIdentifiers
 import XCTest
 
-/// A CrossOver's Game compatibility row sits right below GPU identity, its
+/// A CrossOver's Fixes and features row sits right below GPU identity, its
 /// title alone at the rows' left edge. Each of its switches, which hide
 /// WINELOADER, start launcher apps with the bottle's variables, fill in the
 /// CPU features Rosetta lacks, fix in-game videos, keep more compiled
-/// shaders and fix ray tracing crashes, carries its own name, reads on while
-/// any of its patch is in place, has its own badge saying what the engine
-/// read in each state a sample disk holds, a button beside it where the patch
-/// is not whole or not this version's, and its own line. Why a held switch
+/// shaders, fix ray tracing crashes and turn on multi frame generation,
+/// carries its own name, reads on while any of its patch is in place, has
+/// its own badge saying what the engine read in each state a sample disk
+/// holds, a button beside it where the patch is not whole or not this
+/// version's, and its own line. Why a held switch
 /// cannot be turned comes from the model, whose tests check it.
-final class GameCompatibilityTests: UITestCase {
+final class FixesAndFeaturesTests: UITestCase {
     /// A switch's name, its identifiers and how its queued line reads.
     struct Switch {
         let name: String
@@ -46,15 +47,19 @@ final class GameCompatibilityTests: UITestCase {
         name: "Fix ray tracing crashes", toggle: AccessibilityID.rayTracingSwitch,
         badge: AccessibilityID.rayTracingBadge, line: AccessibilityID.rayTracingLine,
         queued: "Queued to run games without NVIDIA's opacity micromaps.")
+    static let frameGeneration = Switch(
+        name: "Multi frame generation", toggle: AccessibilityID.frameGenerationSwitch,
+        badge: AccessibilityID.frameGenerationBadge, line: AccessibilityID.frameGenerationLine,
+        queued: "Queued to make 3x and 4x frames in D3DMetal bottles with DLSS on.")
     /// Every switch, in the row's order.
-    static let all = [wineloader, launcherEnv, cpuFeatures, videoDecoder, shaderCache, rayTracing]
+    static let all = [wineloader, launcherEnv, cpuFeatures, videoDecoder, shaderCache, rayTracing, frameGeneration]
 
     static let crossOver = "CrossOver"
-    /// The titles of the rows around Game compatibility.
+    /// The titles of the rows around Fixes and features.
     static let gpuIdentity = "GPU identity"
     static let gptk = "Game Porting Toolkit"
     /// The row's own title.
-    static let rowTitle = "Game compatibility"
+    static let rowTitle = "Fixes and features"
     /// How far apart two left edges may be and still count as one: frames
     /// come in fractions of a point.
     static let edgeSlack: CGFloat = 1
@@ -73,7 +78,7 @@ final class GameCompatibilityTests: UITestCase {
         let row = try openRow(of: Self.preview, in: app)
         for item in Self.all {
             let toggle = try expect(item, in: row, of: Self.preview, on: false, badge: "Not patched")
-            XCTAssertTrue(toggle.isEnabled, "\(item.name) cannot be turned where CrossOver ships its files")
+            XCTAssertTrue(toggle.isEnabled, "\(item.name) cannot be turned on where CrossOver ships its files")
         }
         // The switches sit one under another, in the row's order.
         let tops = Self.all.map { row.descendants(matching: .any).identified($0.toggle).frame.minY }
@@ -315,6 +320,7 @@ final class GameCompatibilityTests: UITestCase {
         case cpuFeatures.toggle: AccessibilityID.cpuFeaturesReach
         case videoDecoder.toggle: AccessibilityID.videoDecoderReach
         case shaderCache.toggle: AccessibilityID.shaderCacheReach
+        case frameGeneration.toggle: AccessibilityID.frameGenerationReach
         default: AccessibilityID.rayTracingReach
         }
     }
@@ -407,10 +413,109 @@ final class GameCompatibilityTests: UITestCase {
         try applyOnly(Self.rayTracing)
     }
 
+    /// The frame generation switch's Apply brings its library itself, with
+    /// the ray tracing fix off, and the line about DLSS shows under it.
+    func testFrameGenerationTurnsOnAloneAndSaysWhatItNeeds() throws {
+        let row = try applyOnly(Self.frameGeneration)
+        let dlss = frameGenerationNote(
+            "Each bottle needs DLSS turned on in CrossOver's settings for it. A bottle that sets CUVEE_MFG=0 "
+                + "keeps D3DMetal's own 2x.", in: row)
+        XCTAssertTrue(dlss.waitForExistence(timeout: Self.timeout), "no line about DLSS under the switch")
+    }
+
+    /// The note under the frame generation switch that says `text`, among as
+    /// many as it has.
+    private func frameGenerationNote(_ text: String, in row: XCUIElement) -> XCUIElement {
+        row.descendants(matching: .any).matching(identifier: AccessibilityID.frameGenerationNote).staticTexts
+            .showing(text)
+    }
+
+    /// With both on, turning the ray tracing fix off leaves frame generation
+    /// on, with the library they share.
+    func testTurningRayTracingOffLeavesFrameGenerationOn() throws {
+        let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
+        let row = try openRow(of: Self.preview, in: app)
+        clickInView(row.descendants(matching: .any).identified(Self.rayTracing.toggle), in: app)
+        app.buttons.labeled("Apply").click()
+        let badge = row.descendants(matching: .any).identified(Self.rayTracing.badge)
+        XCTAssertTrue(wait { badge.value as? String == "Not patched" }, "the ray tracing fix is still there")
+        try expect(Self.frameGeneration, in: row, of: Self.preview, on: true, badge: "Patched")
+    }
+
+    /// frameGenerationEarlier has both switches on over an earlier Cuvee's
+    /// library: each reads on as an earlier version's, and frame generation's
+    /// button alone updates it, with ray tracing's badge following. Its
+    /// Epic bottle keeps frame generation off by itself, and is named.
+    func testFrameGenerationReadsAsAnEarlierVersionsUntilItsLibraryIsUpdated() throws {
+        let app = try launchListed(["--sample=frameGenerationEarlier"], runners: [Self.preview])
+        let row = try openRow(of: Self.preview, in: app)
+        let earlier = try expect(Self.frameGeneration, in: row, of: Self.preview, on: true, badge: "Earlier version")
+        XCTAssertTrue(earlier.isEnabled, "frame generation cannot be turned off over an earlier library")
+        XCTAssertTrue(
+            frameGenerationNote(
+                "Stays off in Epic: CUVEE_MFG in a bottle's own cxbottle.conf wins over this switch.", in: row
+            ).waitForExistence(timeout: Self.timeout), "the bottle that keeps it off is not named")
+        clickInView(update("Update", Self.frameGeneration, in: row), in: app)
+        let line = row.descendants(matching: .any).identified(Self.frameGeneration.line)
+        XCTAssertTrue(
+            line.staticTexts.showing("Queued to make 3x and 4x frames with this version of Cuvee's library.")
+                .waitForExistence(timeout: Self.timeout), "frame generation's queued line")
+        app.buttons.labeled("Apply").click()
+        XCTAssertTrue(
+            line.staticTexts.showing(Self.done).waitForExistence(timeout: Self.timeout), "no Done under it")
+        for item in [Self.frameGeneration, Self.rayTracing] {
+            let badge = row.descendants(matching: .any).identified(item.badge)
+            XCTAssertTrue(wait { badge.value as? String == "Patched" }, "\(item.name) does not read as updated")
+        }
+    }
+
+    /// Where frame generation is off, no pacing switch shows under it.
+    func testPacingHidesWhileFrameGenerationIsOff() throws {
+        let app = try launchListed()
+        let row = try openRow(of: Self.preview, in: app)
+        XCTAssertTrue(
+            row.descendants(matching: .any).identified(Self.frameGeneration.toggle)
+                .waitForExistence(timeout: Self.timeout), "no frame generation switch")
+        XCTAssertFalse(
+            row.descendants(matching: .any).identified(AccessibilityID.framePacingSwitch).exists,
+            "the pacing switch shows while frame generation is off")
+    }
+
+    /// Under frame generation turned on, the pacing switch is on by default;
+    /// turned off it says what off means, and one Apply writes its line.
+    /// Frame generation queued off hides it again.
+    func testPacingTurnsOffUnderFrameGeneration() throws {
+        let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
+        let row = try openRow(of: Self.preview, in: app)
+        let toggle = row.descendants(matching: .any).identified(AccessibilityID.framePacingSwitch)
+        XCTAssertTrue(toggle.waitForExistence(timeout: Self.timeout), "no pacing switch under frame generation")
+        XCTAssertEqual(toggle.value as? Int, 1, "pacing is not on by default")
+        let badge = row.descendants(matching: .any).identified(AccessibilityID.framePacingBadge)
+        XCTAssertEqual(badge.value as? String, "Default", "the pacing badge")
+        let generation = row.descendants(matching: .any).identified(Self.frameGeneration.toggle)
+        XCTAssertGreaterThan(toggle.frame.minY, generation.frame.minY, "pacing does not sit under frame generation")
+        XCTAssertGreaterThan(toggle.frame.minX, generation.frame.minX, "pacing is not set in under frame generation")
+        clickInView(toggle, in: app)
+        let line = row.descendants(matching: .any).identified(AccessibilityID.framePacingLine)
+        XCTAssertTrue(
+            line.staticTexts.showing("Queued to show frames as they are made, without pacing.")
+                .waitForExistence(timeout: Self.timeout), "pacing's queued line")
+        XCTAssertTrue(
+            row.descendants(matching: .any).identified(AccessibilityID.framePacingNote)
+                .waitForExistence(timeout: Self.timeout), "no line saying what off means")
+        app.buttons.labeled("Apply").click()
+        XCTAssertTrue(
+            line.staticTexts.showing(Self.done).waitForExistence(timeout: Self.timeout), "no Done under pacing")
+        XCTAssertTrue(wait { badge.value as? String == "Patched" }, "pacing's badge does not read the disk again")
+        clickInView(generation, in: app)
+        XCTAssertTrue(wait { !toggle.exists }, "the pacing switch stays while frame generation is queued off")
+    }
+
     /// Turns `item` alone on CrossOver Preview as it ships and applies:
     /// Done under it and its badge reads Patched; the others keep no line
-    /// and read Not patched.
-    private func applyOnly(_ item: Switch, line: UInt = #line) throws {
+    /// and read Not patched. Returns the row.
+    @discardableResult
+    private func applyOnly(_ item: Switch, line: UInt = #line) throws -> XCUIElement {
         let app = try launchListed()
         let row = try openRow(of: Self.preview, in: app)
         clickInView(row.descendants(matching: .any).identified(item.toggle), in: app)
@@ -431,6 +536,7 @@ final class GameCompatibilityTests: UITestCase {
                 row.descendants(matching: .any).identified(other.badge).value as? String, "Not patched",
                 "\(other.name)'s badge", line: line)
         }
+        return row
     }
 
     // MARK: - Keep more compiled shaders
@@ -578,7 +684,7 @@ final class GameCompatibilityTests: UITestCase {
                 .waitForExistence(timeout: Self.timeout))
     }
 
-    /// Yaagl has no Game compatibility row, so none of its switches either.
+    /// Yaagl has no Fixes and features row, so none of its switches either.
     func testYaaglHasNoneOfTheSwitches() throws {
         let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
         app.buttons.labeled("Yaagl OS").click()
@@ -686,12 +792,24 @@ final class GameCompatibilityTests: UITestCase {
             "it warns though Intel bottles have the fix")
     }
 
-    /// Opens `runner`'s page and returns its Game compatibility row, after
+    /// Turns `item` on and checks its queued line and position.
+    private func expectQueued(_ item: Switch, in row: XCUIElement, app: XCUIApplication, line: UInt = #line) throws {
+        clickInView(row.descendants(matching: .any).identified(item.toggle), in: app)
+        let note = row.descendants(matching: .any).identified(item.line)
+        XCTAssertTrue(
+            note.staticTexts.showing(item.queued).waitForExistence(timeout: Self.timeout),
+            "\(item.name) queues no line", line: line)
+        XCTAssertEqual(
+            row.descendants(matching: .any).identified(item.toggle).value as? Int, 1,
+            "\(item.name) does not show its queued change", line: line)
+    }
+
+    /// Opens `runner`'s page and returns its Fixes and features row, after
     /// checking where the row and its title sit.
     private func openRow(of runner: String, in app: XCUIApplication, line: UInt = #line) throws -> XCUIElement {
         app.buttons.labeled(runner).click()
-        let row = app.descendants(matching: .any).identified(AccessibilityID.gameCompatibilityRow)
-        XCTAssertTrue(row.waitForExistence(timeout: Self.timeout), "no Game compatibility row", line: line)
+        let row = app.descendants(matching: .any).identified(AccessibilityID.fixesAndFeaturesRow)
+        XCTAssertTrue(row.waitForExistence(timeout: Self.timeout), "no Fixes and features row", line: line)
         // Right below GPU identity and above Game Porting Toolkit, where
         // the runner has one, by where each starts on the page. The first
         // checkbox of each name is the runner's: Components comes before
@@ -707,7 +825,7 @@ final class GameCompatibilityTests: UITestCase {
         let title = row.staticTexts.showing(Self.rowTitle)
         XCTAssertEqual(
             title.frame.minX, gpuIdentity.frame.minX, accuracy: Self.edgeSlack,
-            "the Game compatibility title is not at the rows' left edge", line: line)
+            "the Fixes and features title is not at the rows' left edge", line: line)
         return row
     }
 

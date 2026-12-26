@@ -1,11 +1,16 @@
 [package]
 name = "cuvee-d3dmetal"
-description = "What the library in front of Apple's D3DMetal decides: which NVAPI calls it answers and how, as plain safe Rust."
+description = "What the library in front of Apple's D3DMetal decides: which NVAPI calls it answers and how, and when its frame generator runs, as plain safe Rust."
 license.workspace = true
 repository.workspace = true
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[features]
+# A CPU model of the generator's kernels and the synthetic scenes the tests
+# check it on, for the shim's GPU test and `just fg-scenes`. Never in the library.
+testing = []
 
 [lints]
 workspace = true

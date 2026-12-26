@@ -1,6 +1,6 @@
 use super::super::tests::{built, ray_tracing, reach, reaching, runner};
 use super::*;
-use crate::{RayTracingCover as Cover, RayTracingLeftOut as LeftOut, Summary};
+use crate::{FrontCover as Cover, FrontLeftOut as LeftOut, Summary};
 
 #[test]
 fn needs_gptk_is_off_for_want_of_a_d3dmetal_and_of_a_newer_one() {
@@ -59,4 +59,33 @@ fn needs_gptk_reaches_no_bottle_and_names_no_layer() {
             crate::Reach::NOTHING
         );
     }
+}
+
+#[test]
+fn frame_generation_earlier_reads_as_an_earlier_version_s_and_turns_on_to_update() {
+    let (_dir, engine) = built("frameGenerationEarlier");
+    let engine = engine.with_macos_major(Some(crate::engine::METALFX_MACOS));
+    let summaries = || {
+        let runners = engine.runners();
+        let preview = runner(&runners, CROSSOVER_PREVIEW);
+        let line = preview.frame_generation.clone().unwrap();
+        (
+            line.front.report.summary,
+            ray_tracing(preview).report.summary.clone(),
+        )
+    };
+    let earlier = Summary::PatchedEarlierIdentity;
+    assert_eq!(summaries(), (earlier.clone(), earlier));
+    let own: Vec<_> = engine
+        .bottles()
+        .unwrap()
+        .into_iter()
+        .map(|b| (b.name, b.own_frame_generation))
+        .collect();
+    assert_eq!(own, [("Epic".into(), Some(false)), ("Steam".into(), None)]);
+    let path = runner(&engine.runners(), CROSSOVER_PREVIEW).path.clone();
+    let record = Record::default();
+    engine.set_frame_generation(&path, true, &record).unwrap();
+    record.done("updating the library that makes the frames");
+    assert_eq!(summaries(), (Summary::Patched, Summary::Patched));
 }

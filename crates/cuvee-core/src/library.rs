@@ -1,8 +1,8 @@
 //! Cuvee's library beside Wine's `ntdll.so`, and the settings file that
-//! tells it what to do, which three switches share: filling in CPU features
-//! (see `rosetta_cpu`), keeping more compiled shaders (see `shader_cache`)
-//! and fixing ray tracing crashes (see `ray_tracing`), which has a second
-//! library beside them, the one D3DMetal is opened through.
+//! tells it what to do, which every switch that needs either shares: filling
+//! in CPU features (see `rosetta_cpu`), keeping more compiled shaders (see
+//! `shader_cache`), and those with a part in a second library beside them,
+//! the one D3DMetal is opened through (see `front`).
 //!
 //! `ntdll.so` loads the library into every Wine process (see `ntdll`), and
 //! the library reads its settings as it starts (see [`settings`]). Each
@@ -52,7 +52,7 @@ const D3DMETAL_NAME: &str = "@loader_path/cuvee-d3dmetal.dylib";
 const SETTINGS_FILE: &str = "cuvee.conf";
 /// The identifiers ad hoc signing gives the installed copies.
 const IDENTIFIER: &str = "cuvee";
-const D3DMETAL_IDENTIFIER: &str = "cuvee-d3dmetal";
+pub(crate) const D3DMETAL_IDENTIFIER: &str = "cuvee-d3dmetal";
 /// A Mach-O header's file type for a dynamic library (MH_DYLIB).
 const MH_DYLIB: u32 = 6;
 /// Offset of the file type in a Mach-O header.
@@ -144,10 +144,14 @@ impl Seen {
         self.ntdll.cpu_sites || self.settings.settings().cpu_features
     }
 
-    /// Whether the ray tracing switch has anything here of its own: its
-    /// line, or the file D3DMetal is opened through.
-    pub(crate) fn ray_tracing_claims(&self) -> bool {
-        self.settings.settings().ray_tracing.is_some() || installed(&self.d3dmetal)
+    /// Whether the switches with a part in the library D3DMetal is opened
+    /// through have anything here: a line of theirs, or that library.
+    pub(crate) fn front_claims(&self) -> bool {
+        let settings = self.settings.settings();
+        settings.d3dmetal.is_some()
+            || settings.ray_tracing
+            || settings.frame_generation.is_some()
+            || installed(&self.d3dmetal)
     }
 
     /// Whether the shader switch has anything here: its own line, or the
@@ -158,7 +162,7 @@ impl Seen {
     pub(crate) fn shader_claims(&self) -> bool {
         let left = self.ntdll.loads || self.settings != Written::Absent || installed(&self.library);
         self.settings.settings().shader_cache.is_some()
-            || (left && !self.cpu_claims() && !self.ray_tracing_claims())
+            || (left && !self.cpu_claims() && !self.front_claims())
     }
 }
 
@@ -385,8 +389,13 @@ impl Folder {
         [
             self.ntdll.label.clone(),
             library_file(self.arch()).into(),
-            self.label_here(SETTINGS_FILE),
+            self.settings_label(),
         ]
+    }
+
+    /// What people are shown for the settings.
+    pub(crate) fn settings_label(&self) -> String {
+        self.label_here(SETTINGS_FILE)
     }
 
     /// What people are shown for the file D3DMetal is opened through.
@@ -602,7 +611,7 @@ impl Folder {
     }
 
     /// Writes `settings`, unless they are there as Cuvee writes them.
-    fn write_settings(&self, settings: &Settings) -> Outcome {
+    pub(crate) fn write_settings(&self, settings: &Settings) -> Outcome {
         let text = settings.text();
         if fs::read(&self.settings).is_ok_and(|now| now == text.as_bytes()) {
             return Outcome::Unchanged;
@@ -858,6 +867,11 @@ pub(crate) mod testing {
     /// This app's file D3DMetal is opened through, as tests bundle it.
     pub(crate) fn d3dmetal() -> Vec<u8> {
         d3dmetal_of(&[0x55, 0x48, 0x89, 0xe5, 0x5d, 0xc3])
+    }
+
+    /// The file D3DMetal is opened through as an earlier Cuvee installed it.
+    pub(crate) fn earlier_d3dmetal() -> Vec<u8> {
+        d3dmetal_of(&[0x31, 0xc0, 0xc3])
     }
 
     /// A library an earlier version of Cuvee installed: other code.

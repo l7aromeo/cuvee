@@ -32,6 +32,10 @@ const BOTTLE_CONF: &str = r#"[Bottle]
 "CX_GRAPHICS_BACKEND" = "d3dmetal"
 "#;
 
+/// The macOS every test engine runs as: one whose D3DMetal keeps DLSS on,
+/// so no answer depends on the Mac running the tests.
+pub(crate) const MACOS: u32 = 26;
+
 /// How long the local Apple may stall before a read gives up.
 const APPLE_STALL: Duration = Duration::from_secs(5);
 
@@ -111,7 +115,12 @@ impl World {
     }
 
     fn engine_with(&self, keys: Arc<Keys>) -> Arc<CuveeEngine> {
-        CuveeEngine::in_folders(text(&self.home()), vec![text(&self.applications())], keys)
+        CuveeEngine::in_folders(
+            text(&self.home()),
+            vec![text(&self.applications())],
+            keys,
+            MACOS,
+        )
     }
 
     /// An engine for GPTK jobs, whose Apple is `apple`: a local server, so
@@ -245,7 +254,7 @@ fn runners_are_listed_with_what_the_engine_read() {
     assert_eq!(ray_tracing.report.summary, PatchSummary::Missing);
     assert_eq!(
         (&ray_tracing.intel, &ray_tracing.arm),
-        (&RayTracingCover::Absent, &RayTracingCover::Absent)
+        (&FrontCover::Absent, &FrontCover::Absent)
     );
     let nothing = Reach {
         intel: false,
@@ -261,6 +270,7 @@ fn runners_are_listed_with_what_the_engine_read() {
             shader_cache: nothing,
             ray_tracing: nothing,
             video_decoder: nothing,
+            frame_generation: nothing,
         })
     );
     assert_eq!(runner.blockers, []);
@@ -1180,6 +1190,8 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
         backend: core::Backend::D3DMetal,
         nvidia_extension: true,
         nvidia_extension_added: true,
+        own_frame_generation: Some(true),
+        own_frame_pacing: Some(false),
         identity: core::BottleIdentity::Set,
         card: Some(core::Card::Rtx4080),
         family: core::RunnerKind::CrossOver,
@@ -1208,6 +1220,8 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
     assert_eq!(bottle.dxmt_card, Some(Card::Rtx4070));
     assert_eq!(bottle.arch, Arch::Arm);
     assert!(bottle.nvidia_extension_added);
+    assert_eq!(bottle.own_frame_generation, Some(true));
+    assert_eq!(bottle.own_frame_pacing, Some(false));
     assert_eq!(
         bottle.mirrored_dlls,
         vec![MirroredDll {
@@ -2922,48 +2936,48 @@ fn fixing_ray_tracing_in_yaagl_is_refused_before_the_listener_hears_anything() {
 
 #[test]
 fn whom_the_ray_tracing_switch_covers_crosses_as_it_is() {
-    use ::cuvee_core::RayTracingLeftOut as Why;
+    use ::cuvee_core::FrontLeftOut as Why;
     let file = || "D3DMetal".to_owned();
     let reason = || "why".to_owned();
-    let left_out = |why| RayTracingCover::LeftOut { why };
+    let left_out = |why| FrontCover::LeftOut { why };
     let cases = [
-        (core::RayTracingCover::Covered, RayTracingCover::Covered),
-        (core::RayTracingCover::Absent, RayTracingCover::Absent),
+        (core::FrontCover::Covered, FrontCover::Covered),
+        (core::FrontCover::Absent, FrontCover::Absent),
         (
-            core::RayTracingCover::LeftOut(Why::NoRoom),
-            left_out(RayTracingLeftOut::NoRoom),
+            core::FrontCover::LeftOut(Why::NoRoom),
+            left_out(FrontLeftOut::NoRoom),
         ),
         (
-            core::RayTracingCover::LeftOut(Why::UnknownFile {
+            core::FrontCover::LeftOut(Why::UnknownFile {
                 file: file(),
                 reason: reason(),
             }),
-            left_out(RayTracingLeftOut::UnknownFile {
+            left_out(FrontLeftOut::UnknownFile {
                 file: file(),
                 reason: reason(),
             }),
         ),
         (
-            core::RayTracingCover::LeftOut(Why::NoD3dMetal),
-            left_out(RayTracingLeftOut::NoD3dMetal),
+            core::FrontCover::LeftOut(Why::NoD3dMetal),
+            left_out(FrontLeftOut::NoD3dMetal),
         ),
         (
-            core::RayTracingCover::LeftOut(Why::TooOld),
-            left_out(RayTracingLeftOut::TooOld),
+            core::FrontCover::LeftOut(Why::TooOld),
+            left_out(FrontLeftOut::TooOld),
         ),
         (
-            core::RayTracingCover::LeftOut(Why::UnknownD3dMetal {
+            core::FrontCover::LeftOut(Why::UnknownD3dMetal {
                 file: file(),
                 reason: reason(),
             }),
-            left_out(RayTracingLeftOut::UnknownD3dMetal {
+            left_out(FrontLeftOut::UnknownD3dMetal {
                 file: file(),
                 reason: reason(),
             }),
         ),
     ];
     for (cover, crossed) in cases {
-        let view = |intel, arm| core::RayTracingView {
+        let view = |intel, arm| core::FrontView {
             report: core::Report {
                 files: vec![],
                 summary: core::Summary::Patched,
@@ -2971,14 +2985,11 @@ fn whom_the_ray_tracing_switch_covers_crosses_as_it_is() {
             intel,
             arm,
         };
-        let absent = || core::RayTracingCover::Absent;
+        let absent = || core::FrontCover::Absent;
         let fix = RayTracing::from(view(cover.clone(), absent()));
-        assert_eq!(
-            (fix.intel, fix.arm),
-            (crossed.clone(), RayTracingCover::Absent)
-        );
+        assert_eq!((fix.intel, fix.arm), (crossed.clone(), FrontCover::Absent));
         let fix = RayTracing::from(view(absent(), cover));
-        assert_eq!((fix.intel, fix.arm), (RayTracingCover::Absent, crossed));
+        assert_eq!((fix.intel, fix.arm), (FrontCover::Absent, crossed));
         assert_eq!(fix.report.summary, PatchSummary::Patched);
     }
 }
@@ -3144,12 +3155,13 @@ fn a_reach_keeps_each_kind_and_its_layer() {
                 r.shader_cache,
                 r.ray_tracing,
                 r.video_decoder,
+                r.frame_generation,
             ]
         };
         // Each switch keeps its own reach: put in each place in turn, it
         // comes out there and nowhere else.
-        for i in 0..6 {
-            let mut all = [core::Reach::NOTHING; 6];
+        for i in 0..7 {
+            let mut all = [core::Reach::NOTHING; 7];
             all[i] = from;
             let [
                 wineloader,
@@ -3158,6 +3170,7 @@ fn a_reach_keeps_each_kind_and_its_layer() {
                 shader_cache,
                 ray_tracing,
                 video_decoder,
+                frame_generation,
             ] = all;
             let mapped = fields(Reaches::from(core::Reaches {
                 wineloader,
@@ -3166,10 +3179,49 @@ fn a_reach_keeps_each_kind_and_its_layer() {
                 shader_cache,
                 ray_tracing,
                 video_decoder,
+                frame_generation,
             }));
-            let mut want = [nothing; 6];
+            let mut want = [nothing; 7];
             want[i] = to;
             assert_eq!(mapped, want);
         }
+    }
+}
+
+/// Each kind's cover, how the frames go out and why this Mac keeps it from
+/// working cross as they are.
+#[test]
+fn the_frame_generation_switch_crosses_with_its_covers_and_pacing() {
+    let report = |summary| core::Report {
+        files: vec![],
+        summary,
+    };
+    // Each told apart from the others, so a mix-up shows.
+    let (on, unpaced) = (
+        report(core::Summary::PatchedUnsigned),
+        report(core::Summary::Patched),
+    );
+    for dlss_off in [None, Some("made-up reason".to_owned())] {
+        let crossed = FrameGeneration::from(core::FrameGenerationView {
+            front: core::FrontView {
+                report: on.clone(),
+                intel: core::FrontCover::LeftOut(core::FrontLeftOut::TooOld),
+                arm: core::FrontCover::Absent,
+            },
+            unpaced: unpaced.clone(),
+            dlss_off: dlss_off.clone(),
+        });
+        assert_eq!(
+            crossed,
+            FrameGeneration {
+                report: on.clone().into(),
+                unpaced: unpaced.clone().into(),
+                intel: FrontCover::LeftOut {
+                    why: FrontLeftOut::TooOld
+                },
+                arm: FrontCover::Absent,
+                dlss_off,
+            }
+        );
     }
 }

@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 
 use crate::bottle::Backend;
 use crate::error::Blocker;
+use crate::frame_generation::FrameGenerationView;
+use crate::front;
 use crate::gptk::{DllSignature, GptkKind, GptkSource};
 use crate::identity::{
     CROSSOVER_EARLIER, CROSSOVER_IDENTITIES, Card, EarlierIdentity, GpuIdentity, YAAGL_IDENTITIES,
 };
-use crate::ray_tracing::RayTracingView;
 use crate::reach::Reaches;
 use crate::report::Report;
 use crate::shader_cache::ShaderCacheView;
@@ -195,13 +196,16 @@ pub struct Runner {
     /// The same files for each kind of bottle, with the one D3DMetal is
     /// opened through, as they keep ray tracing from stopping games; absent
     /// for Yaagl.
-    pub ray_tracing: Option<RayTracingView>,
+    pub ray_tracing: Option<front::View>,
     /// Each build of Wine's winegstreamer.dll, then Cuvee's WMV and WMA
     /// decoder and its line in `bin/wine`, which together fix in-game
     /// videos; absent for Yaagl. A build Cuvee does not know yet beside the
     /// x86_64 one reads as unrecognised, and the summary leaves it out; so
     /// does the decoder's part where it is left as it is, with a note.
     pub video_decoder: Option<Report>,
+    /// The same files for each kind of bottle, as they make 3x and 4x frame
+    /// generation, and how its frames go out; absent for Yaagl.
+    pub frame_generation: Option<FrameGenerationView>,
     /// The kinds of bottle and the graphics layer each of the switches above
     /// reaches; absent for Yaagl.
     pub reach: Option<Reaches>,

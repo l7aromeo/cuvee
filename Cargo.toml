@@ -35,6 +35,18 @@ opt-level = 3
 [profile.dev.package.rsa]
 opt-level = 3
 
+# The frame generator's GPU tests check every generated phase against the
+# CPU model in cuvee-d3dmetal, and the shim's tests decode and compare each
+# frame; unoptimised, the model's per-pixel loops make one run of the model
+# test take about two hours. Both crates are built optimised in debug and
+# test builds too. Debug assertions and overflow checks stay on, so the
+# tests check as strictly as before, and release builds are unchanged.
+[profile.dev.package.cuvee-d3dmetal]
+opt-level = 3
+
+[profile.dev.package.cuvee-d3dmetal-shim]
+opt-level = 3
+
 # cuvee.dylib runs inside Wine, in front of its signal handlers: a panic there
 # must end the process at once rather than unwind through Wine's frames.
 [profile.shim]

@@ -749,6 +749,10 @@ public actor PreviewEngine: PatchEngine {
         case .setShaderCache(_, nil): ["Bringing macOS's own limit back"]
         case .setRayTracing(_, true): ["Fixing ray tracing crashes"]
         case .setRayTracing(_, false): ["Removing the ray tracing fix"]
+        case .setFrameGeneration(_, true): ["Turning on multi frame generation"]
+        case .setFrameGeneration(_, false): ["Turning off multi frame generation"]
+        case .setFramePacing(_, true): ["Pacing frames to the display"]
+        case .setFramePacing(_, false): ["Showing frames as made"]
         }
     }
 
@@ -809,6 +813,17 @@ public actor PreviewEngine: PatchEngine {
                 runners[index].shaderCache = ShaderCache(state: size == nil ? .original : .patched, size: size)
             case .setRayTracing(_, let on):
                 runners[index].rayTracing = RayTracing(state: on ? .patched : .original)
+            case .setFrameGeneration(_, let on):
+                var line = runners[index].frameGeneration ?? FrameGeneration(state: .original)
+                line.state = on ? .patched : .original
+                // As the engine does, turning it off takes the choice of pacing too.
+                if !on { line.unpaced = .original }
+                runners[index].frameGeneration = line
+            case .setFramePacing(_, let paced):
+                // As the engine does, nothing changes while frame generation is off.
+                guard var line = runners[index].frameGeneration, paced || line.state == .patched else { break }
+                line.unpaced = paced ? .original : .patched
+                runners[index].frameGeneration = line
             }
         }
         if let index = bottles.firstIndex(where: { $0.path == target }) {
@@ -838,7 +853,7 @@ public actor PreviewEngine: PatchEngine {
                     bottles[index].nvidiaExtensionAdded = true
                 }
             case .setWineloaderHidden, .setLauncherEnv, .setCPUFeatures, .setVideoDecoder, .setShaderCache,
-                .setRayTracing:
+                .setRayTracing, .setFrameGeneration, .setFramePacing:
                 break
             case .restoreDXMT:
                 bottles[index].mirrorParts = Sample.dxmtBottleParts(copier: nil)

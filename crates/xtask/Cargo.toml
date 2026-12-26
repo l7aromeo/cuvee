@@ -10,6 +10,11 @@ publish.workspace = true
 [dependencies]
 # The sample disks are built from the engine's made-up builders.
 cuvee-core = { workspace = true, features = ["test-support"] }
+# `xtask fg-scenes` writes the frame generator's synthetic scenes.
+cuvee-d3dmetal = { path = "../cuvee-d3dmetal", features = ["testing"] }
+# `xtask d3dmetal-check` reads the names in Apple's D3DMetal: its exports,
+# imports, selectors and strings, in each slice.
+object = { version = "0.41", default-features = false, features = ["macho", "read_core", "std"] }
 # `xtask mutants check` matches its list as cargo-mutants matches
 # `exclude_re`, and reads that list and cargo-mutants' outcomes.
 regex = "1"

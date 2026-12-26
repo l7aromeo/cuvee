@@ -128,7 +128,7 @@ struct StateBadge: View {
         }
     }
 
-    /// A Game compatibility switch's badge: as ``wine(_:as:)`` says it,
+    /// A Fixes and features switch's badge: as ``wine(_:as:)`` says it,
     /// except that a patch an earlier version of Cuvee wrote reads as that,
     /// since a switch's patch carries no identity.
     /// `size` is the one a whole patch holds, where its switch has sizes.

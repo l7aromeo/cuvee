@@ -144,9 +144,9 @@ A game that asks there finds no NVIDIA card and hides features such as DLSS.
 - In the sidebar, a runner as it shipped keeps a grey dot, "Not changed by
   Cuvee", though its games are told the Apple GPU.
 
-### Game compatibility
+### Fixes and features
 
-CrossOver only. Six switches in the Game compatibility row, below GPU
+CrossOver only. Seven switches in the Fixes and features row, below GPU
 identity, each with its own badge and status line. Each turns on and off on
 its own; turning one off and applying takes only its own changes out, and a
 file no switch changes any more is CrossOver's own again.
@@ -268,6 +268,41 @@ nothing, and a switch Cuvee does not support there shows no chips.
     beside it. No file of D3DMetal changes.
   - It is off on an `ntdll.so` or a D3DMetal Cuvee does not know. Where only
     one kind of bottle can have it, a line names the other.
+- *Multi frame generation.* Games that offer DLSS Frame Generation in a
+  D3DMetal bottle offer only 2x. The switch lets them offer 3x and 4x too,
+  with every frame between two real ones made by Cuvee's library for
+  D3DMetal.
+  - It reaches each D3DMetal bottle of that CrossOver with DLSS turned on in
+    CrossOver's settings for it: D3DMetal makes frames between real ones only
+    with DLSS on. Bottles that use DXMT or Wine's own Direct3D cannot use it.
+  - Games offer 3x and 4x only on an RTX 50 card. With another card picked,
+    a line under the switch says to pick the RTX 5090.
+  - *Pace frames to the display*, a switch under it that shows while it is
+    on, is on by default. On, every frame, made or real, is shown in order
+    on a display refresh of its own, and the game is held back to the
+    display's pace rather than running ahead of what the screen can show.
+    That pace follows the display while the game runs: a refresh rate
+    changed in macOS or on the monitor, and a screen that takes fewer frames
+    than its rate, as a MacBook's 120 Hz screen can in Low Power Mode.
+    Off, each frame is shown as soon as it is made, as V-Sync off would:
+    a little less lag, but motion looks uneven, and since D3DMetal waits
+    for the display, games make fewer real frames. A bottle that sets
+    `CUVEE_MFG_PACING` to `paced` or `uncapped` itself in its
+    `cxbottle.conf` keeps its own choice. Where that goes the other way than
+    the switch, a line under it names the bottle.
+  - It needs macOS 26 and the D3DMetal of the newest Game Porting Toolkit 4,
+    in Intel and Arm bottles alike. As with *Fix ray tracing crashes*, a
+    Game Porting Toolkit install queued in the same Apply lets it turn on.
+  - After an update of Cuvee brings a new library, it reads *Earlier
+    version*: games still use the old one. *Update* puts the new one in
+    place.
+  - The switch puts the same libraries in place as *Fix ray tracing
+    crashes*, but neither needs the other: each has a setting of its own
+    beside them, and the libraries stay while any switch uses them.
+  - A bottle that sets `CUVEE_MFG` itself in its `cxbottle.conf` keeps its
+    own choice: `1` has it on there, and `0` keeps D3DMetal's own 2x. Where
+    that goes the other way than the switch, a line under it names the
+    bottle. Nothing in a bottle changes.
 
 ## What it changes on your Mac
 
@@ -281,10 +316,11 @@ Cuvee changes files inside software you installed. Read this before using it.
 - **CrossOver's `ntdll.so`** gets a load command for Cuvee's own library,
   which goes beside it with its settings file, `cuvee.conf`, so every Wine
   program of the bottle runs it. The Intel one is `cuvee.dylib`; the Arm one,
-  for compiled shaders and ray tracing only, is `cv`.
-- **Ray tracing.** A second library, `cuvee-d3dmetal.dylib`, goes beside
-  those. A game on D3DMetal then runs it between the game and Apple's
-  D3DMetal, whose own files stay as they are.
+  for compiled shaders and D3DMetal only, is `cv`.
+- **D3DMetal.** While *Fix ray tracing crashes* or *Multi frame generation*
+  is on, a second library, `cuvee-d3dmetal.dylib`, goes beside those. A game
+  on D3DMetal then runs it between the game and Apple's D3DMetal, whose own
+  files stay as they are.
 - **The shader cache.** In a running game the library raises how much Metal
   keeps on disk. The cache itself stays Metal's own file.
 - **Metal's cache folder.** While Keep more compiled shaders is on, the

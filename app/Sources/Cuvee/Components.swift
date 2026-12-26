@@ -464,22 +464,24 @@ extension String {
     }
 }
 
-/// A CrossOver's Game compatibility row: fixes for games that CrossOver's
+/// A CrossOver's Fixes and features row: fixes for games that CrossOver's
 /// own files make possible, each a switch. No checkbox: its title starts
 /// where the other rows' checkboxes do, so it reads as their peer, and
 /// stands alone. Each switch sits under it at the other rows' control
 /// indent, as Direct3D 12 sits under DXMT, with its own info, its own badge
 /// saying what the engine read from disk, and its own line under it.
-struct GameCompatibilityRow: View {
+struct FixesAndFeaturesRow: View {
     @Bindable var model: AppModel
     let runner: Runner
 
-    static let title = "Game compatibility"
+    static let title = "Fixes and features"
     static let summary = "What games see of Wine"
 
     /// The switches this runner offers, in order.
     private var sections: [PatchSection] {
-        AppModel.switchSections.filter { model.switchState($0, of: runner) != nil }
+        AppModel.switchSections.filter {
+            model.switchState($0, of: runner) != nil && ($0 != .framePacing || model.framePacingShown(for: runner))
+        }
     }
 
     var body: some View {
@@ -487,13 +489,15 @@ struct GameCompatibilityRow: View {
             Text(Self.title).font(PageType.body).foregroundStyle(Palette.ink)
                 .padding(.vertical, 2)
             ForEach(sections, id: \.self) { section in
-                RunnerSwitch(model: model, runner: runner, section: section).padding(.leading, 22)
+                // Pacing sits under multi frame generation, a step further in.
+                RunnerSwitch(model: model, runner: runner, section: section)
+                    .padding(.leading, section == .framePacing ? 44 : 22)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(AccessibilityID.gameCompatibilityRow)
+        .accessibilityIdentifier(AccessibilityID.fixesAndFeaturesRow)
     }
 }
 
@@ -526,7 +530,7 @@ struct ShaderCacheSizePicker: View {
     }
 }
 
-/// The chips under a Game compatibility switch, which say what it reaches:
+/// The chips under a Fixes and features switch, which say what it reaches:
 /// quiet tags in the tone of the page, never a border.
 private struct ReachChips: View {
     let chips: [String]
@@ -550,7 +554,7 @@ private struct ReachChips: View {
     static let fill = 0.15
 }
 
-/// One switch of the Game compatibility row: what the disk holds until a
+/// One switch of the Fixes and features row: what the disk holds until a
 /// change is queued, then that change; its badge says what the disk holds,
 /// with a button beside it where that is not whole or not this version's,
 /// chips under its title the bottles and layer it reaches, its line under
@@ -565,8 +569,12 @@ struct RunnerSwitch: View {
     private var key: ResultKey { ResultKey(section, runner.path) }
     private var hint: String? { model.switchHint(section, for: runner) }
     private var badge: StateBadge {
-        StateBadge.gameSwitch(
-            model.switchState(section, of: runner) ?? .missing, size: model.switchSizeOnDisk(section, of: runner))
+        let state = model.switchState(section, of: runner) ?? .missing
+        // Paced frames are the default and need no line in bin/wine.
+        if section == .framePacing, state == .original {
+            return StateBadge(text: AppModel.framePacingDefaultBadge, symbol: "checkmark.circle", tint: .secondary)
+        }
+        return StateBadge.gameSwitch(state, size: model.switchSizeOnDisk(section, of: runner))
     }
 
     private var info: String {
@@ -576,6 +584,8 @@ struct RunnerSwitch: View {
         case .videoDecoder: InfoText.videoDecoder
         case .shaderCache: InfoText.shaderCache
         case .rayTracing: InfoText.rayTracing
+        case .frameGeneration: InfoText.frameGeneration
+        case .framePacing: InfoText.framePacing
         case .wineloader, .wine, .gptk, .dxmt: InfoText.wineloader
         }
     }
@@ -606,6 +616,16 @@ struct RunnerSwitch: View {
             (
                 AccessibilityID.rayTracingSwitch, AccessibilityID.rayTracingBadge, AccessibilityID.rayTracingLine,
                 AccessibilityID.rayTracingReach
+            )
+        case .frameGeneration:
+            (
+                AccessibilityID.frameGenerationSwitch, AccessibilityID.frameGenerationBadge,
+                AccessibilityID.frameGenerationLine, AccessibilityID.frameGenerationReach
+            )
+        case .framePacing:
+            (
+                AccessibilityID.framePacingSwitch, AccessibilityID.framePacingBadge,
+                AccessibilityID.framePacingLine, AccessibilityID.framePacingReach
             )
         case .wineloader, .wine, .gptk, .dxmt:
             (
@@ -643,6 +663,20 @@ struct RunnerSwitch: View {
             if section == .shaderCache, let size = model.shaderCacheSizeShown(for: runner) {
                 ShaderCacheSizePicker(model: model, runner: runner, shown: size)
             }
+            if section == .framePacing {
+                ForEach(model.framePacingNotes(for: runner), id: \.self) { note in
+                    Note(text: note, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier(AccessibilityID.framePacingNote)
+                }
+            }
+            if section == .frameGeneration {
+                ForEach(model.frameGenerationNotes(for: runner), id: \.self) { note in
+                    Note(text: note, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier(AccessibilityID.frameGenerationNote)
+                }
+            }
             // A note insets its symbol past a checkbox; here the symbol
             // lines up with the title.
             if let line {
@@ -653,14 +687,22 @@ struct RunnerSwitch: View {
             ForEach(model.switchWarnings(section, for: runner), id: \.self) { warning in
                 Note(text: warning, symbol: "exclamationmark.triangle", tint: .orange).padding(.leading, -22)
                     .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier(
-                        section == .rayTracing ? AccessibilityID.rayTracingWarning : AccessibilityID.shaderCacheWarning)
+                    .accessibilityIdentifier(warningIdentifier)
             }
             ForEach(model.switchLeftAsShipped(section, of: runner), id: \.self) { left in
                 Note(text: left, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(AccessibilityID.switchLeftAsShipped)
             }
+        }
+    }
+
+    /// The identifier of the switch's warnings; only these switches have any.
+    private var warningIdentifier: String {
+        switch section {
+        case .rayTracing: AccessibilityID.rayTracingWarning
+        case .frameGeneration: AccessibilityID.frameGenerationWarning
+        default: AccessibilityID.shaderCacheWarning
         }
     }
 

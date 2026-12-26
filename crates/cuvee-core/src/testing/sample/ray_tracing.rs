@@ -1,5 +1,5 @@
-//! The scenarios of the switch that fixes ray tracing crashes, each with a
-//! CrossOver Preview.
+//! The scenarios of the switches in front of D3DMetal, the one that fixes ray
+//! tracing crashes and multi frame generation, each with a CrossOver Preview.
 
 use super::arm_bottles::d3dmetal_in_arm;
 use super::*;
@@ -35,6 +35,27 @@ pub(super) fn intel_only(disk: &Disk) {
     disk.crossover_bottle("Steam", D3DMETAL_ENV);
     disk.sign_vendor_files();
     fix_ray_tracing(&disk.engine(), &preview);
+}
+
+/// What the bottle that keeps frame generation off by itself sets.
+const OWN_GENERATION_OFF: &str = "\"CUVEE_MFG\" = \"0\"\n";
+
+/// Both on in CrossOver Preview, with the D3DMetal library of an earlier
+/// Cuvee: each reads as an earlier version's until it is updated. One of the
+/// two bottles keeps frame generation off by itself.
+pub(super) fn frame_generation_earlier(disk: &Disk) {
+    let preview = shipped_crossover_with(disk, CROSSOVER_PREVIEW, D3dmetalBuild::V4b4);
+    disk.crossover_bottle("Steam", D3DMETAL_ENV);
+    disk.crossover_bottle("Epic", &format!("{D3DMETAL_ENV}{OWN_GENERATION_OFF}"));
+    disk.sign_vendor_files();
+    fix_ray_tracing(&disk.engine(), &preview);
+    turn_on_frame_generation(disk, &preview);
+    // The app holds the earlier library while the switch is turned on again.
+    let app = disk.root.join(crate::engine::SAMPLE_D3DMETAL_LIBRARY);
+    let current = std::fs::read(&app).unwrap();
+    std::fs::write(&app, unsigned(&library::testing::earlier_d3dmetal())).unwrap();
+    fix_ray_tracing(&disk.engine(), &preview);
+    std::fs::write(&app, current).unwrap();
 }
 
 #[cfg(test)]

@@ -5,14 +5,15 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
-use super::testing::{current, d3dmetal};
+use super::testing::{current, d3dmetal, earlier_d3dmetal};
 use super::{D3DMETAL_FILE, Files, Folder};
+use crate::frame_generation::{self, FrameGenerationView};
+use crate::front::{self, Feature};
 use crate::fsx::fs;
 use crate::ntdll::testing::shipped_for;
 use crate::ntdll::{Ntdll, Part};
 use crate::patch::Signer;
 use crate::patch::testing::FakeSigner;
-use crate::ray_tracing::{self, RayTracingView};
 use crate::runner::Arch;
 use crate::shader_cache::probe::{Declared, Limits};
 use crate::shader_cache::{self, ShaderCacheSize, ShaderCacheView};
@@ -69,7 +70,7 @@ impl Install {
     pub(crate) fn without_arm() -> Install {
         let dir = tempdir();
         let gptk = dir.path().join("app/apple_gptk");
-        ray_tracing::d3dmetal::testing::opening(&gptk);
+        front::d3dmetal::testing::opening(&gptk);
         let bundled_d3dmetal = dir.path().join("Cuvee.app").join(D3DMETAL_FILE);
         put(&bundled_d3dmetal, &d3dmetal());
         let folder = |arch: Arch| {
@@ -105,6 +106,11 @@ impl Install {
         }
     }
 
+    /// The folder everything kept is in.
+    pub(crate) fn kept(&self) -> PathBuf {
+        self.dir.path().join("keep")
+    }
+
     pub(crate) fn folder(&self, arch: Arch) -> &Folder {
         match arch {
             Arch::Intel => &self.files.intel,
@@ -128,21 +134,48 @@ impl Install {
         shader_cache::set(&self.files, size, &Limits::new(&self.mac), &self.signer)
     }
 
-    /// What the ray tracing switch reads and writes.
-    pub(crate) fn ray_tracing_files(&self) -> ray_tracing::Files {
-        ray_tracing::Files {
+    /// What the switches with a part in the library in front of D3DMetal
+    /// read and write.
+    pub(crate) fn front_files(&self) -> front::Files {
+        front::Files {
             wine: self.files.clone(),
             gptk: Some(self.gptk.clone()),
             d3dmetal_in_arm: self.d3dmetal_in_arm,
         }
     }
 
-    pub(crate) fn ray_tracing(&self) -> RayTracingView {
-        ray_tracing::view(&self.ray_tracing_files(), &self.signer)
+    pub(crate) fn ray_tracing(&self) -> front::View {
+        front::view(&self.front_files(), Feature::RayTracing, &self.signer)
     }
 
     pub(crate) fn set_ray_tracing(&self, on: bool) -> Report {
-        ray_tracing::set(&self.ray_tracing_files(), on, &self.signer)
+        front::set(&self.front_files(), Feature::RayTracing, on, &self.signer)
+    }
+
+    pub(crate) fn frame_generation(&self) -> FrameGenerationView {
+        frame_generation::view(&self.front_files(), None, &self.signer)
+    }
+
+    pub(crate) fn set_frame_generation(&self, on: bool) -> Report {
+        frame_generation::set(&self.front_files(), on, None, &self.signer)
+    }
+
+    pub(crate) fn set_pacing(&self, paced: bool) -> Report {
+        frame_generation::set_pacing(&self.front_files(), paced, &self.signer)
+    }
+
+    /// Has D3DMetal opened through an earlier Cuvee's file in the folder of
+    /// `arch`, with settings that name it, as that Cuvee left them with the
+    /// ray tracing switch on.
+    pub(crate) fn put_earlier_d3dmetal(&self, arch: Arch) {
+        let folder = self.folder(arch);
+        let earlier = earlier_d3dmetal();
+        put(&folder.d3dmetal, &earlier);
+        let named = format!(
+            "d3dmetal={}\nray_tracing=on\n",
+            crate::digest::sha256_hex(&earlier)
+        );
+        put(&folder.settings, named.as_bytes());
     }
 
     /// Hides WINELOADER in the folder of `arch`, or shows it again.

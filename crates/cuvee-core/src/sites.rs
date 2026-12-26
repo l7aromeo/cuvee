@@ -421,7 +421,7 @@ pub(crate) fn yaagl_winemac(
 )]
 pub(crate) mod testing {
     use super::*;
-    use crate::ray_tracing::d3dmetal::testing::D3DMETAL_ASKS;
+    use crate::front::d3dmetal::testing::D3DMETAL_ASKS;
 
     /// `__text` with Yaagl's layout: context, branch, epilogue, block, next
     /// prologue; `displacement` fills every masked byte.

@@ -22,10 +22,11 @@
 //! could not open the cache before the shader part is in place, the library
 //! puts it back, after the shader part, whatever the file says.
 //!
-//! The ray tracing part, in both: once Apple's `libd3dshared.dylib` loads,
-//! has it open `cuvee-d3dmetal.dylib` in D3DMetal's place, and D3DMetal keep
-//! its work on the GPU from overlapping. It answers what these two files ask
-//! `getenv`, and leaves the environment as it is.
+//! The front part, in both: once Apple's `libd3dshared.dylib` loads, has it
+//! open `cuvee-d3dmetal.dylib` in D3DMetal's place, and D3DMetal keep its
+//! work on the GPU from overlapping. It answers what these two files ask
+//! `getenv`, and leaves the environment as it is. That library reads the same
+//! file for the parts of its own.
 //!
 //! Every choice is made by `cuvee-cpu`; this crate reads and writes the
 //! process. `unsafe` is allowed here (AGENTS.md); each block says why it is
@@ -35,6 +36,8 @@
 
 #[cfg(target_os = "macos")]
 mod darwin;
+#[cfg(target_os = "macos")]
+mod front;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 mod handler;
 #[cfg(target_os = "macos")]
@@ -49,8 +52,6 @@ mod install;
 mod metal;
 #[cfg(target_os = "macos")]
 mod pointer;
-#[cfg(target_os = "macos")]
-mod ray_tracing;
 #[cfg(target_os = "macos")]
 mod shader_cache;
 #[cfg(target_os = "macos")]

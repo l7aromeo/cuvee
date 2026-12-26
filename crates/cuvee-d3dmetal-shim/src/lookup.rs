@@ -9,13 +9,16 @@ use crate::{apple, geometry, log, micromaps};
 
 windows! {
     /// Gives a game the NVAPI function of an id: the library's own for the
-    /// calls it answers, and D3DMetal's for every other.
+    /// calls it answers or pacing reads, and D3DMetal's for every other.
     ///
     /// # Safety
     ///
     /// None beyond its type: any id may be asked for.
     #[unsafe(no_mangle)]
     pub(crate) fn nvapi_QueryInterface(id: u32) -> *mut c_void {
+        if let Some(function) = crate::pacing::function(id) {
+            return function;
+        }
         match Call::with_id(id) {
             Some(call) if apple::calls().is_some() => {
                 static ASKED: Tallies = Tallies::new();

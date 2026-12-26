@@ -28,12 +28,12 @@ pub use types::{
     BottleResult, Card, Copier, CrossArchitectureFolder, DllSignature, DxmtArmView,
     DxmtBottleResult, DxmtBottles, DxmtBuild, DxmtBuilds, DxmtCommitBuild, DxmtJobReport,
     DxmtRelease, DxmtReleaseAsset, DxmtRunArtifact, DxmtRunnerResult, DxmtSource, DxmtView,
-    FileOutcome, FileReport, FileState, GamesSee, GptkBottleResult, GptkBottles, GptkFolder,
-    GptkInstallResult, GptkJobReport, GptkKind, GptkLicence, GptkRelease, GptkResult, GptkSource,
-    GraphicsLayer, IntelOnlyBuild, JobReport, Layer, LayerReport, LeftHandler, ListingDate,
-    MirroredDll, NamedGame, NvapiIdentity, PatchReport, PatchSummary, Places, QuitOutcome,
-    QuitResult, RayTracing, RayTracingCover, RayTracingLeftOut, Reach, Reaches, Remedy, Runner,
-    RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover,
+    FileOutcome, FileReport, FileState, FrameGeneration, FrontCover, FrontLeftOut, GamesSee,
+    GptkBottleResult, GptkBottles, GptkFolder, GptkInstallResult, GptkJobReport, GptkKind,
+    GptkLicence, GptkRelease, GptkResult, GptkSource, GraphicsLayer, IntelOnlyBuild, JobReport,
+    Layer, LayerReport, LeftHandler, ListingDate, MirroredDll, NamedGame, NvapiIdentity,
+    PatchReport, PatchSummary, Places, QuitOutcome, QuitResult, RayTracing, Reach, Reaches, Remedy,
+    Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover,
     ShaderCacheLeftOut, SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess,
     WithheldBuild, WithheldRelease,
 };
@@ -139,18 +139,23 @@ impl CuveeEngine {
         Ok(CuveeEngine::with(paths, key_store))
     }
 
-    /// An engine that takes `home` as the home folder and looks for apps
-    /// only in `applications`. For tests, which must never see what is
-    /// installed on the machine they run on.
+    /// An engine that takes `home` as the home folder, looks for apps only
+    /// in `applications` and runs as if on macOS `macos_major`. For tests,
+    /// which must never see what is installed on the machine they run on,
+    /// nor which macOS it runs.
     #[uniffi::constructor]
     pub fn in_folders(
         home: String,
         applications: Vec<String>,
         key_store: Arc<dyn KeyStore>,
+        macos_major: u32,
     ) -> Arc<Self> {
         let mut paths = core::Paths::under_home(Path::new(&home));
         paths.applications = path_bufs(applications);
-        CuveeEngine::with(paths, key_store)
+        CuveeEngine::with_engine(
+            core::Engine::new(paths).with_macos_major(Some(macos_major)),
+            key_store,
+        )
     }
 
     /// The engine for the app's sample mode, on a new copy of the made-up
@@ -252,6 +257,36 @@ impl CuveeEngine {
         let report = self
             .engine
             .set_launcher_env(Path::new(&runner), on, &Listening(listener))?;
+        Ok(report.into())
+    }
+
+    /// Has Cuvee's D3DMetal library make 3x and 4x frame generation in every
+    /// D3DMetal bottle of the CrossOver at `runner` where DLSS is on, or
+    /// stop.
+    pub fn set_frame_generation(
+        &self,
+        runner: String,
+        on: bool,
+        listener: Arc<dyn JobListener>,
+    ) -> Result<JobReport, EngineError> {
+        let report =
+            self.engine
+                .set_frame_generation(Path::new(&runner), on, &Listening(listener))?;
+        Ok(report.into())
+    }
+
+    /// Paces multi frame generation's frames to the display in every
+    /// D3DMetal bottle of the CrossOver at `runner` (`paced`, the default),
+    /// or shows them as made.
+    pub fn set_frame_pacing(
+        &self,
+        runner: String,
+        paced: bool,
+        listener: Arc<dyn JobListener>,
+    ) -> Result<JobReport, EngineError> {
+        let report =
+            self.engine
+                .set_frame_pacing(Path::new(&runner), paced, &Listening(listener))?;
         Ok(report.into())
     }
 
@@ -642,7 +677,13 @@ impl CuveeEngine {
 
 impl CuveeEngine {
     fn with(paths: core::Paths, key_store: Arc<dyn KeyStore>) -> Arc<Self> {
-        let engine = core::Engine::new(paths).with_key_store(Box::new(ForeignKeyStore(key_store)));
+        CuveeEngine::with_engine(core::Engine::new(paths), key_store)
+    }
+
+    /// `engine`, keeping its signing key in `key_store` and installing the
+    /// app's own libraries.
+    fn with_engine(engine: core::Engine, key_store: Arc<dyn KeyStore>) -> Arc<Self> {
+        let engine = engine.with_key_store(Box::new(ForeignKeyStore(key_store)));
         Arc::new(CuveeEngine {
             engine: match std::env::current_exe() {
                 Ok(exe) => with_app_files(engine, &exe),

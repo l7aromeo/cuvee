@@ -51,6 +51,12 @@ public enum Job: Sendable, Equatable {
     /// Have games in a CrossOver's bottles run without NVIDIA's opacity
     /// micromaps, which Apple's D3DMetal stops at, or leave them as they are.
     case setRayTracing(runner: URL, on: Bool)
+    /// Have Cuvee's D3DMetal library make 3x and 4x frame generation in
+    /// every D3DMetal bottle of a CrossOver where DLSS is on, or stop.
+    case setFrameGeneration(runner: URL, on: Bool)
+    /// Pace multi frame generation's frames to the display in a
+    /// CrossOver's D3DMetal bottles, the default, or show them as made.
+    case setFramePacing(runner: URL, paced: Bool)
 
     /// Every install and bottle the job writes to, runners first.
     public var targets: [URL] { runners + bottles }
@@ -61,7 +67,7 @@ public enum Job: Sendable, Equatable {
         case .applyWineIdentity(let runner, _, _), .restoreWineIdentity(let runner, _),
             .setWineloaderHidden(let runner, _), .setLauncherEnv(let runner, _),
             .setCPUFeatures(let runner, _), .setVideoDecoder(let runner, _), .setShaderCache(let runner, _),
-            .setRayTracing(let runner, _):
+            .setRayTracing(let runner, _), .setFrameGeneration(let runner, _), .setFramePacing(let runner, _):
             [runner]
         case .installGPTK(_, _, let runners, _, _, _), .restoreGPTK(let runners, _),
             .installDXMT(_, _, let runners, _, _, _), .restoreDXMT(let runners, _):
@@ -76,7 +82,8 @@ public enum Job: Sendable, Equatable {
         case .installGPTK(_, _, _, let bottles, _, _), .restoreGPTK(_, let bottles),
             .installDXMT(_, _, _, let bottles, _, _), .restoreDXMT(_, let bottles):
             bottles
-        case .setWineloaderHidden, .setLauncherEnv, .setCPUFeatures, .setVideoDecoder, .setShaderCache, .setRayTracing:
+        case .setWineloaderHidden, .setLauncherEnv, .setCPUFeatures, .setVideoDecoder, .setShaderCache, .setRayTracing,
+            .setFrameGeneration, .setFramePacing:
             []
         }
     }
@@ -88,7 +95,7 @@ public enum Job: Sendable, Equatable {
         case .installGPTK(_, _, _, _, _, let cards), .installDXMT(_, _, _, _, _, let cards):
             cards[runner] ?? .default
         case .restoreWineIdentity, .restoreGPTK, .restoreDXMT, .setWineloaderHidden, .setLauncherEnv,
-            .setCPUFeatures, .setVideoDecoder, .setShaderCache, .setRayTracing:
+            .setCPUFeatures, .setVideoDecoder, .setShaderCache, .setRayTracing, .setFrameGeneration, .setFramePacing:
             .default
         }
     }
