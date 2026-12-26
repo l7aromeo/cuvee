@@ -2115,6 +2115,10 @@ fn a_held_thread_goes_on_when_it_is_due() {
 /// [`a_signal_does_not_let_a_held_thread_go_early`].
 const SIGNALS: usize = 3;
 
+/// How often that thread is held at most until a signal comes while it is: on
+/// a busy Mac the one that sends them may sleep past the whole hold.
+const HOLDS: usize = 20;
+
 /// A signal that comes while the game is held, as a game's own timers send
 /// them, does not let it go early.
 #[test]
@@ -2133,22 +2137,27 @@ fn a_signal_does_not_let_a_held_thread_go_early() {
             0
         );
     }
-    let (tell, told) = std::sync::mpsc::channel();
     let between = std::time::Duration::from_secs_f64(HELD);
-    let held = std::thread::spawn(move || {
-        // SAFETY: takes nothing; names the calling thread.
-        tell.send(unsafe { libc::pthread_self() } as usize).unwrap();
-        pacing::testing::hold_for(HELD * (SIGNALS + 1) as f64)
-    });
-    let thread = told.recv().unwrap() as libc::pthread_t;
-    for _ in 0..SIGNALS {
-        std::thread::sleep(between);
-        // SAFETY: the thread is not joined yet, so its name still stands.
-        unsafe { libc::pthread_kill(thread, libc::SIGUSR1) };
+    for _ in 0..HOLDS {
+        let (tell, told) = std::sync::mpsc::channel();
+        let held = std::thread::spawn(move || {
+            // SAFETY: takes nothing; names the calling thread.
+            tell.send(unsafe { libc::pthread_self() } as usize).unwrap();
+            pacing::testing::hold_for(HELD * (SIGNALS + 1) as f64)
+        });
+        let thread = told.recv().unwrap() as libc::pthread_t;
+        for _ in 0..SIGNALS {
+            std::thread::sleep(between);
+            // SAFETY: the thread is not joined yet, so its name still stands.
+            unsafe { libc::pthread_kill(thread, libc::SIGUSR1) };
+        }
+        let late = held.join().unwrap();
+        assert!(late >= 0.0, "let go {:.3} ms early", late * -1e3);
+        if TAKEN.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            return;
+        }
     }
-    let late = held.join().unwrap();
-    assert!(TAKEN.load(std::sync::atomic::Ordering::Relaxed) > 0);
-    assert!(late >= 0.0, "let go {:.3} ms early", late * -1e3);
+    panic!("no signal came while the thread was held");
 }
 
 /// A game with no file descriptor left for the timer is held all the same,
