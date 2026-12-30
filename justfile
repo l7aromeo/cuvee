@@ -1101,8 +1101,10 @@ check-bundle-paths app="build/Cuvee.app":
     set -euo pipefail
     found=0
     while IFS= read -r -d '' file; do
-        # grep finding nothing is the good case, not a failure.
-        count="$({ LC_ALL=C grep -a -o -F -e "$HOME" -e /Users/ "$file" || true; } | wc -l | tr -d ' ')"
+        # grep finding nothing is the good case, not a failure. Its language is
+        # set by env: with `LC_ALL=C grep`, bash changes its own and then puts
+        # it back, where Homebrew's can crash in the copy that $( ) makes.
+        count="$({ env LC_ALL=C grep -a -o -F -e "$HOME" -e /Users/ "$file" || true; } | wc -l | tr -d ' ')"
         if [ "$count" != 0 ]; then
             echo "${file#"{{app}}"/} names a home folder $count times" >&2
             found=1
