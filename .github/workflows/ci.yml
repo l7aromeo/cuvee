@@ -108,7 +108,9 @@ jobs:
   dmg:
     name: DMG
     runs-on: xcode-27
-    timeout-minutes: 45
+    # The UI tests alone take 31 minutes, and building takes 14 where no
+    # cache is there yet, as after a change of the packages.
+    timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
