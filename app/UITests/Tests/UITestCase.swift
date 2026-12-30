@@ -86,16 +86,44 @@ extension UITestCase {
         element.click()
     }
 
-    /// Waits until `condition` holds, checking it again every tenth of a
-    /// second, for what XCUITest has no wait of its own for, such as a
-    /// frame or a value.
+    /// Waits until `condition` holds, for what no wait of an element covers,
+    /// such as a frame or a value.
     func wait(until condition: () -> Bool, timeout: TimeInterval = UITestCase.timeout) -> Bool {
+        Self.poll(for: timeout, until: condition)
+    }
+
+    /// Whether `condition` holds within `timeout`: looks at once, then again
+    /// every tenth of a second.
+    static func poll(for timeout: TimeInterval, until condition: () -> Bool) -> Bool {
         let end = Date.now.addingTimeInterval(timeout)
         while Date.now < end {
             if condition() { return true }
             RunLoop.current.run(until: Date.now.addingTimeInterval(0.1))
         }
         return condition()
+    }
+}
+
+/// XCTest's own waits of these names look for the first time after a second.
+/// Most of what a test waits for is there by then, so they took half of a
+/// run's time. These look at once, and stand in for them in every test.
+@MainActor
+extension XCUIElement {
+    /// Waits until the element is there and stands still: two looks in a row
+    /// find it in one place. A click aimed at an element that a sheet or a
+    /// growing list still moves lands beside it.
+    func waitForExistence(timeout: TimeInterval) -> Bool {
+        var last: CGRect?
+        return UITestCase.poll(for: timeout) {
+            let now = exists ? (try? snapshot().frame) : nil
+            defer { last = now }
+            return now != nil && now == last
+        }
+    }
+
+    /// Waits until the element is gone.
+    func waitForNonExistence(timeout: TimeInterval) -> Bool {
+        UITestCase.poll(for: timeout) { !exists }
     }
 }
 
