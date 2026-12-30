@@ -510,7 +510,8 @@ d3dmetal-library:
     pinned() { awk -v name="$1" '$1 == name { print $2 }' "{{d3dmetal_library}}/built-from"; }
     version="$(pinned version)"
     sha256="$(pinned sha256)"
-    if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha256" =~ ^[0-9a-f]{64}$ ]]; then
+    # A version still being worked on is a pre-release, as 0.5.0-beta.1.
+    if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ && "$sha256" =~ ^[0-9a-f]{64}$ ]]; then
         echo "{{d3dmetal_library}}/built-from pins no version or no SHA-256" >&2
         exit 1
     fi
@@ -555,7 +556,9 @@ take-d3dmetal-library folder:
 
 # Makes the pinned library public, as a release that builds download it from.
 # For the maintainer, once a version, before the pull request that pins it: CI
-# cannot build that one without it. Its tag starts no release of Cuvee, and a
+# cannot build that one without it. A version still being worked on has a
+# pre-release's number, as 0.5.0-beta.1, so that 0.5.0 stays free for the
+# finished one. Its tag starts no release of Cuvee, and a
 # pre-release is never the "latest", by which installed copies and the README
 # find Cuvee.
 [doc("Publishes the pinned library in front of D3DMetal for builds to download.")]
