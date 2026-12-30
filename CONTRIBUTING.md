@@ -278,7 +278,10 @@ SwiftPM from `tools/generate-xcodeproj`, and builds them without running
 them. The project is not committed.
 
 `just ui-test` builds the app and runs them. They take over the mouse and
-keyboard until they end, so leave the Mac alone meanwhile. macOS asks for
+keyboard until they end, so leave the Mac alone meanwhile. A test that takes
+longer than three minutes is ended. Where the Mac itself stopped a test, by
+hanging or by not opening the app, that test runs once more, and a warning
+names it; one that fails by itself does not. macOS asks for
 your password the first time, to turn on Automation Mode for UI testing.
 Whether it asks again is your choice:
 `sudo automationmodetool enable-automationmode-without-authentication` lets

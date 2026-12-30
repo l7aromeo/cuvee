@@ -753,6 +753,10 @@ ui_test_build := "build/ui-tests"
 # Apple silicon, the only Macs Cuvee runs on; a Mac lists itself for both
 # architectures, and xcodebuild would otherwise pick one and warn.
 ui_test_destination := "platform=macOS,arch=arm64"
+# How long one UI test may take, in seconds; xcodebuild counts whole minutes.
+# The longest takes about one on CI's Macs, and one that hangs would hold the
+# others up until CI ends the whole job.
+ui_test_limit := "180"
 
 # Builds the UI tests without running them, so a change that breaks them
 # shows without driving the window. Writes the Xcode project first with
@@ -795,11 +799,41 @@ ui-test *names: bundle ui-test-build sample-disks
         done
         ((unknown == 0)) || exit 1
     fi
-    rm -rf {{ui_test_build}}/results.xcresult
-    # xcodebuild passes TEST_RUNNER_ variables to the tests, without the
-    # prefix. bash 3.2, macOS's own, calls an empty array unbound under
-    # set -u, hence the ${only[@]+…} form.
-    TEST_RUNNER_CUVEE_APP="$PWD/build/Cuvee.app" xcodebuild test-without-building -project {{ui_test_project}} -scheme CuveeUITests -destination '{{ui_test_destination}}' -derivedDataPath {{ui_test_build}} -resultBundlePath {{ui_test_build}}/results.xcresult ${only[@]+"${only[@]}"}
+    # Runs the tests the options after the first name, or all, and keeps what
+    # they saw in the result bundle named first. xcodebuild passes
+    # TEST_RUNNER_ variables to the tests, without the prefix.
+    run() {
+        rm -rf "$1"
+        TEST_RUNNER_CUVEE_APP="$PWD/build/Cuvee.app" xcodebuild test-without-building -project {{ui_test_project}} -scheme CuveeUITests -destination '{{ui_test_destination}}' -derivedDataPath {{ui_test_build}} -test-timeouts-enabled YES -default-test-execution-time-allowance {{ui_test_limit}} -maximum-test-execution-time-allowance {{ui_test_limit}} -resultBundlePath "$@"
+    }
+    # bash 3.2, macOS's own, calls an empty array unbound under set -u, hence
+    # the ${only[@]+…} form.
+    if run {{ui_test_build}}/results.xcresult ${only[@]+"${only[@]}"}; then exit 0; fi
+    # A test the Mac itself stopped says nothing of Cuvee, so it gets one more
+    # go, and a warning names it. Any other failure stands.
+    stopped="$(just _ui-tests-the-mac-stopped {{ui_test_build}}/results.xcresult)"
+    again=()
+    while read -r name; do
+        echo "${GITHUB_ACTIONS:+::warning::}The Mac stopped the UI test $name; it runs once more." >&2
+        again+=("-only-testing:CuveeUITests/$name")
+    done <<< "$stopped"
+    run {{ui_test_build}}/results-again.xcresult "${again[@]}"
+
+# Prints the UI tests in a result bundle that the Mac itself stopped, a name
+# a line: one that hung past `ui_test_limit`, such as in a click macOS never
+# carried out, and one whose app macOS did not open. Fails, saying so, where
+# another test failed or no failed test is there.
+_ui-tests-the-mac-stopped results:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    xcrun xcresulttool get test-results tests --path "{{results}}" --compact | jq -r '
+        def why: [.. | objects | select(.nodeType? == "Failure Message") | .name];
+        def by_the_mac: test("^Test exceeded execution time allowance|^Application .* does not have a process ID$");
+        [.. | objects | select(.nodeType? == "Test Case" and .result == "Failed")] as $failed
+        | [$failed[] | select((why | length) == 0 or (why | all(by_the_mac) | not)) | .nodeIdentifier] as $own
+        | if $failed == [] then error("no failed test is in {{results}}")
+          elif $own != [] then error("failed by themselves: " + ($own | join(", ")))
+          else $failed[].nodeIdentifier | rtrimstr("()") end'
 
 # Redraws Cuvee's artwork into assets/brand with meo-canvas: the app icon's
 # Icon Composer document, the animated icon and the README banners.
