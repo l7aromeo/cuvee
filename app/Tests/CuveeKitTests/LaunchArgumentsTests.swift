@@ -96,6 +96,11 @@ func everyUpdateAnswerIsAccepted(_ answer: SampleUpdater.Answer) throws {
     #expect(try !parse("--sample").savedRunsUnreadable)
 }
 
+@Test func theSampleMayStartBeforeTheTermsAreAgreedTo() throws {
+    #expect(try parse("--sample", "--sample-terms").startsBeforeTerms)
+    #expect(try !parse("--sample").startsBeforeTerms)
+}
+
 @Test func theSignInOpensReachableOrNot() throws {
     let reachable = try parse("--sample", "--sample-sign-in")
     #expect(reachable.showSignIn && !reachable.signInUnreachable)
@@ -156,6 +161,7 @@ func anUnknownOptionIsNamedWithEveryOption(_ argument: String) {
               --sample-no-app-management
               --sample-live
               --sample-saved-runs-unreadable
+              --sample-terms
               --sample-window=minimum
               --appearance=light|dark
               --glass-tint=a number from 0 to 1
@@ -196,7 +202,7 @@ func anOptionMissingItsValueIsRefused(_ argument: String) {
 @Test(arguments: [
     "--sample-apply=yes", "--sample-hand-picked=1", "--sample-signed-in=no", "--sample-session-ends=now",
     "--sample-slow-download=2", "--sample-no-app-management=yes", "--sample-live=fast", "--sample-licence=on",
-    "--sample-saved-runs-unreadable=yes",
+    "--sample-saved-runs-unreadable=yes", "--sample-terms=agreed",
 ])
 func aValueForAnOptionThatTakesNoneIsRefused(_ argument: String) {
     #expect(refusal("--sample", argument)?.contains(" accepts no value.") == true)
@@ -235,7 +241,7 @@ func aGlassTintOutsideZeroToOneIsRefused(_ tint: String) {
 @Test(arguments: [
     "--sample-apply", "--sample-sign-in", "--sample-update=found", "--sample-recheck=fails", "--sample-signed-in",
     "--sample-session-ends", "--sample-slow-download", "--sample-no-app-management", "--sample-live",
-    "--sample-saved-runs-unreadable", "--sample-window=minimum", "--sample-licence",
+    "--sample-saved-runs-unreadable", "--sample-window=minimum", "--sample-licence", "--sample-terms",
 ])
 func aSampleOptionWithoutSampleIsRefused(_ argument: String) {
     #expect(refusal(argument) == "\(argument) works only with --sample.")

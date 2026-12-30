@@ -50,6 +50,10 @@ use d3dmetal::D3dMetal;
 /// run, so the D3DMetal judged here may be one just installed.
 pub(crate) const INSTALL_GPTK: &str = "Install the newest Game Porting Toolkit 4 to use this.";
 
+/// The library's own terms, as they came with the build this one carries.
+/// The rest of Cuvee is open source.
+pub const LIBRARY_TERMS: &str = include_str!("../../../sidecar/cuvee-d3dmetal/LICENSE");
+
 /// A switch with a part in the library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Feature {

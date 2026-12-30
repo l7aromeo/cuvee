@@ -749,6 +749,7 @@ extension LaunchArguments {
         AppModel(
             engine: world,
             sessionStore: MemorySessionStore(startsSignedIn ? SampleWorld.madeUpSession : nil),
+            termsStore: MemoryTermsStore(agreed: startsBeforeTerms ? 0 : CuveeTerms.version),
             runStore: MemoryRunStore(sampleSavedRuns),
             settings: SampleSettings(engine: world),
             isSampleData: true)

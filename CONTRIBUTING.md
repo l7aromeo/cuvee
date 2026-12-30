@@ -93,9 +93,10 @@ runners and bottles when you apply. Its engine is built unoptimised, which
 makes reading runners and bottles many times slower than in a release; `just run-release` builds `build/Cuvee.app`
 as `just bundle` does, without the update key, and opens it on the real
 engine. Use `just run` while working on a change, and `just run-release` to
-judge how fast it is. Both keep their settings, such as the accepted GPTK
-terms and the picked cards, in the app's own defaults domain; sample data
-keeps none, nor the window's size or layout. Two things reach that domain
+judge how fast it is. Both keep their settings, such as the terms agreed to
+and the picked cards, in the app's own defaults domain; sample data keeps
+none, nor the window's size or layout, and starts with the terms agreed to
+unless `--sample-terms` asks for the first start. Two things reach that domain
 still: an open panel (Add runner, Choose Bottle) browses your Mac, and
 AppKit may keep where it was; `--sample-update=sparkle` runs Sparkle,
 which writes its caches and last check time for the app.
