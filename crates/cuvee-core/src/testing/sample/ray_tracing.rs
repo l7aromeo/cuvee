@@ -50,12 +50,18 @@ pub(super) fn frame_generation_earlier(disk: &Disk) {
     disk.sign_vendor_files();
     fix_ray_tracing(&disk.engine(), &preview);
     turn_on_frame_generation(disk, &preview);
-    // The app holds the earlier library while the switch is turned on again.
-    let app = disk.root.join(crate::engine::SAMPLE_D3DMETAL_LIBRARY);
-    let current = std::fs::read(&app).unwrap();
-    std::fs::write(&app, unsigned(&library::testing::earlier_d3dmetal())).unwrap();
-    fix_ray_tracing(&disk.engine(), &preview);
-    std::fs::write(&app, current).unwrap();
+    put_earlier_library(disk, &preview);
+}
+
+/// Puts an earlier Cuvee's D3DMetal library into the CrossOver at `app`,
+/// which has the current one: the disk's app holds it while the switch is
+/// turned on again.
+pub(super) fn put_earlier_library(disk: &Disk, app: &Path) {
+    let library = disk.root.join(crate::engine::SAMPLE_D3DMETAL_LIBRARY);
+    let current = std::fs::read(&library).unwrap();
+    std::fs::write(&library, unsigned(&library::testing::earlier_d3dmetal())).unwrap();
+    fix_ray_tracing(&disk.engine(), app);
+    std::fs::write(&library, current).unwrap();
 }
 
 /// Both on in CrossOver Preview, where the D3DMetal library finds no released

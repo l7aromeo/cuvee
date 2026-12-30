@@ -41,6 +41,29 @@ final class EverythingSwitchTests: UITestCase {
         expect(toggle, on: false, line: Self.off, footer: "2 changed", in: app)
     }
 
+    /// everythingOn has every switch of CrossOver Preview on over an earlier
+    /// Cuvee's libraries, so the page's switch is off until it updates them.
+    /// CrossOver 26.3 has all it can have: its D3DMetal is too old for two.
+    func testTheSwitchUpdatesWhatAnEarlierVersionLeft() throws {
+        let (crossOver, preview) = ("CrossOver", "CrossOver Preview")
+        let app = try launchListed(["--sample=everythingOn"], runners: [crossOver, preview])
+        app.buttons.labeled(crossOver).click()
+        let toggle = app.switches.identified(AccessibilityID.everythingSwitch)
+        XCTAssertTrue(toggle.waitForExistence(timeout: Self.timeout), "the page has no switch for everything")
+        expect(
+            toggle, on: true, line: "Everything else is on and up to date. 2 can't be turned on; each says why.",
+            footer: "No changes queued", in: app)
+        app.buttons.labeled(preview).click()
+        expect(toggle, on: false, line: "Needs an update: 4 switches.", footer: "No changes queued", in: app)
+        clickInView(toggle, in: app)
+        expect(
+            toggle, on: true, line: "Queued: 4 switches. Apply makes the changes.",
+            footer: "4 changes queued for \(preview)", in: app)
+        app.buttons.labeled("Apply").click()
+        // Two switches share each library, so the second finds it current.
+        expect(toggle, on: true, line: Self.on, footer: "2 changed, 2 already done", in: app)
+    }
+
     /// Waits until the switch, its line and the footer read as given.
     private func expect(
         _ toggle: XCUIElement, on: Bool, line words: String, footer: String, in app: XCUIApplication,
