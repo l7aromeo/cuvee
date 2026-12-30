@@ -2,9 +2,10 @@ import CuveeIdentifiers
 import CuveeKit
 import SwiftUI
 
-/// Everything about one runner on one page: its header, its components
-/// (GPU identity, Fixes and features, GPTK, DXMT) and its family's bottles, with its notes at
-/// the panel's foot, below the page's scrolling content.
+/// Everything about one runner on one page: its header, the switch that turns
+/// everything on, its components (GPU identity, Fixes and features, GPTK,
+/// DXMT) and its family's bottles, with its notes at the panel's foot, below
+/// the page's scrolling content.
 struct RunnerPage: View {
     @Bindable var model: AppModel
     let runner: Runner
@@ -14,6 +15,7 @@ struct RunnerPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
+                EverythingCard(model: model, runner: runner)
                 GamesSeeCard(model: model, runner: runner, seen: model.gamesSee[runner.path])
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(AccessibilityID.runnerGamesSee)
@@ -175,7 +177,7 @@ private struct ComponentRow: View {
                 resultNotes: model.rowNotes(at: ResultKey(section, runner.path)),
                 note: note,
                 details: details,
-                hidesReason: model.unavailableReason(section) != nil || !runner.blockers.isEmpty,
+                hidesReason: model.unavailableReason(section) != nil || model.pageSaysWhy(of: runner),
                 restore: { Task { await model.restore(runner.path, in: section) } }
             )
             extras
@@ -400,13 +402,14 @@ private struct BottleRow: View {
                         set: { model.setSelected($0, bottle.path, in: section, on: runner.path) }),
                     canRestore: model.canRestore(bottle: bottle, in: section),
                     restoreDoes: AppModel.restoreDoesInBottle,
+                    restoreWaits: model.waitsForPutBack(on: runner),
                     isBusy: model.run.isRunning,
                     queued: model.queuedNote(of: bottle.path, in: section, on: runner.path),
                     result: model.results[key(section)],
                     resultNotes: model.rowNotes(at: key(section)),
                     note: notes(section).first,
                     details: notes(section).dropFirst() + bottle.details(of: Self.copier(section)),
-                    hidesReason: model.unavailableReason(section) != nil,
+                    hidesReason: model.unavailableReason(section) != nil || model.isPutBackQueued(on: runner),
                     restore: { Task { await model.restore(bottle.path, in: section, on: runner.path) } }
                 )
                 if downloadRow == key(section), let download = model.download {

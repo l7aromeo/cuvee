@@ -107,7 +107,7 @@ extension AppModel {
                 return runner.blockers.first?.message
             }
         }
-        return nil
+        return runners.filter(isPutBackQueued(on:)).compactMap(\.blockers.first?.message).first
     }
 
     // MARK: - The network and the lists

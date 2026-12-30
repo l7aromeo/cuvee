@@ -36,11 +36,11 @@ extension AppModel {
     /// Why the remedy's row cannot be ticked, in the words its line shows:
     /// a runner's blocker briefly, since the page says its whole sentence
     /// once at the top, and any other reason in full. Nil when it can be,
-    /// while a run goes, which the page also says once at the top, and when
-    /// the reason is a part left as shipped, which the card says once in
-    /// its plain line.
+    /// while a run goes or the page is queued to be put back, which it also
+    /// says once at the top, and when the reason is a part left as shipped,
+    /// which the card says once in its plain line.
     public func hold(of remedy: Remedy, on runner: Runner) -> String? {
-        guard !run.isRunning, case .unavailable(let reason)? = eligibility(of: remedy, on: runner) else {
+        guard pageWaits(of: runner) == nil, case .unavailable(let reason)? = eligibility(of: remedy, on: runner) else {
             return nil
         }
         if let row = row(of: remedy, on: runner), row.target == runner.path,

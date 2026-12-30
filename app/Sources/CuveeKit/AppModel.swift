@@ -352,6 +352,12 @@ public final class AppModel {
     /// they stood before it: picks that go back there, or to what is on
     /// disk, untick it. A tick the user makes or takes away is theirs.
     var pickTicks: [ResultKey: PickState] = [:]
+    /// The pages whose switch for everything was turned on, until a row of
+    /// theirs is taken back by hand or Apply runs. See EverythingSwitch.swift.
+    @ObservationIgnored var pagesTurnedOn: Set<URL> = []
+    /// The pages queued to have everything Cuvee changed put back. See
+    /// PutBack.swift.
+    var pagesPutBack: Set<URL> = []
 
     /// The kept session once the Keychain has given it back; nil before
     /// then, as when signed out. ``sessionCheck`` tells the two apart.
@@ -653,6 +659,7 @@ public final class AppModel {
         guard load == gamesSeeLoads else { return }
         gamesSee = read
         bottleGamesSee = bottleRead
+        queueWhatBecamePossible()
         logUnsupported()
         logNamedGames()
     }
@@ -1117,6 +1124,7 @@ public final class AppModel {
     func eligibility(of runner: Runner, in section: PatchSection, to choice: SwitchChoice) -> Eligibility {
         if let reason = unavailableReason(section) { return .unavailable(reason) }
         if let blocker = runner.blockers.first { return .unavailable(blocker.message) }
+        if let waits = waitsForPutBack(on: runner) { return .unavailable(waits) }
         switch section {
         case .wine:
             switch runner.wine {
@@ -1168,6 +1176,7 @@ public final class AppModel {
     public func eligibility(of bottle: Bottle, in section: PatchSection, on page: Runner?) -> Eligibility {
         if let reason = unavailableReason(section) { return .unavailable(reason) }
         if let note = bottle.unreadableNote { return .unavailable(note) }
+        if let waits = page.flatMap(waitsForPutBack(on:)) { return .unavailable(waits) }
         switch section {
         case .wineloader: return .unavailable(Self.wineloaderNoBottles)
         case .launcherEnv: return .unavailable(Self.launcherEnvNoBottles)
@@ -1273,13 +1282,14 @@ public final class AppModel {
     /// True when Restore can run on the row now: it has something to put
     /// back and nothing holds the runner.
     public func canRestore(runner: Runner, in section: PatchSection) -> Bool {
-        runner.blockers.isEmpty && hasRestore(runner: runner, in: section)
+        restoreWaits(runner: runner) == nil && hasRestore(runner: runner, in: section)
     }
 
-    /// Why Restore waits on the runner, which the row says beside its
-    /// Restore button; nil when nothing holds it.
+    /// Why Restore waits on the runner, or on its page that is queued to go
+    /// back whole, which the row says beside its Restore button; nil when
+    /// nothing holds it.
     public func restoreWaits(runner: Runner) -> String? {
-        runner.blockers.first?.message
+        runner.blockers.first?.message ?? waitsForPutBack(on: runner)
     }
 
     /// True when the row has something Restore can put back, whether or not
@@ -1323,10 +1333,12 @@ public final class AppModel {
     // MARK: - Selection
 
     public func isSelected(_ target: URL, in section: PatchSection) -> Bool {
-        selection[section, default: []].contains(target)
+        selection[section, default: []].contains(target) || AlsoTicked.rows.contains(ResultKey(section, target))
     }
 
     public func setSelected(_ selected: Bool, _ target: URL, in section: PatchSection) {
+        // A page queued to go back whole takes no tick beside that.
+        guard !selected || !pagesPutBack.contains(target) else { return }
         ticksChangedSinceRun = true
         // The user's own tick, or their own untick, outlasts any pick.
         pickTicks[ResultKey(section, target)] = nil
@@ -1340,6 +1352,9 @@ public final class AppModel {
                 queueDXMTForIdentity(of: runner)
             }
         } else {
+            // A row taken back ends what its page's switch for everything
+            // asked for.
+            pagesTurnedOn.subtract([target, page(of: target, in: section)?.path].compactMap { $0 })
             selection[section, default: []].remove(target)
             // A row that needed this one, as a bottle's GPTK needs a
             // CrossOver's, loses its tick with it, and so do the DXMT rows
@@ -1356,8 +1371,8 @@ public final class AppModel {
     private func sayWhatWasDropped(namedAs names: [URL: String]) {
         let listed = Set(runners.map(\.path) + bottles.map(\.path))
         var seen = Set<URL>()
-        let dropped = PatchSection.allCases.flatMap { selection[$0, default: []].sorted { $0.path < $1.path } }
-            .filter { !listed.contains($0) }
+        let queued = PatchSection.allCases.map { selection[$0, default: []] } + [pagesPutBack]
+        let dropped = queued.flatMap { $0.sorted { $0.path < $1.path } }.filter { !listed.contains($0) }
         let gone = dropped.filter { seen.insert($0).inserted }
         guard !gone.isEmpty else { return }
         let named = gone.map { names[$0] ?? $0.lastPathComponent }.formatted(.list(type: .and))
@@ -1375,6 +1390,8 @@ public final class AppModel {
         pruneSelection()
         forgetD3D12ChoiceUnlessQueued()
         settlePickTicks()
+        settlePutBacks()
+        queueWhatBecamePossible()
     }
 
     /// Drops ticks on rows that can no longer be patched, so Apply never acts
@@ -1392,11 +1409,11 @@ public final class AppModel {
         }
     }
 
-    /// The jobs Apply would run for the ticked rows: GPTK's and DXMT's
-    /// installs, then the GPU identity. The identity is applied to what the
-    /// installs leave, so its outcome still holds when the run ends: a
-    /// D3DMetal GPTK installs, a DXMT bottle whose NVIDIA extension the DXMT
-    /// job turns on.
+    /// The jobs Apply would run: each page put back first, then for the
+    /// ticked rows GPTK's and DXMT's installs, then the GPU identity. The
+    /// identity is applied to what the installs leave, so its outcome still
+    /// holds when the run ends: a D3DMetal GPTK installs, a DXMT bottle whose
+    /// NVIDIA extension the DXMT job turns on.
     public func plannedJobs() -> [Job] {
         let wine = selection[.wine, default: []]
         let identity = runners.filter { wine.contains($0.path) }.map { runner in
@@ -1406,17 +1423,14 @@ public final class AppModel {
             let queued = selection[section, default: []]
             return runners(in: section).filter { queued.contains($0.path) }.compactMap { switchJob(section, of: $0) }
         }
-        return plannedGPTKJobs + plannedDXMTJobs + identity + switches
+        return plannedPutBacks.map(\.job) + plannedGPTKJobs + plannedDXMTJobs + identity + switches
     }
 
     /// The GPTK version Apply would install into `runner`, as Apple's
     /// listing writes it; nil where it installs none, as while signed out.
     func gptkInstalled(into runner: Runner) -> String? {
-        for case .installGPTK(let version?, _, let runners, _, _, _) in plannedGPTKJobs
-        where runners.contains(runner.path) {
-            return version.version
-        }
-        return nil
+        guard isSelected(runner.path, in: .gptk), appleSession != nil else { return nil }
+        return chosenGPTKVersion(for: runner)?.version
     }
 
     /// One GPTK install per version the ticked runners get, in the order
@@ -1499,7 +1513,7 @@ public final class AppModel {
     /// ticked, or every ticked row is one that cannot go now.
     public var applyBlockedReason: String? {
         if run.isRunning { return "Working…" }
-        if selection.values.allSatisfy(\.isEmpty) { return "Tick what you want to patch." }
+        if tickedCount == 0 { return "Tick what you want to patch." }
         if let held = heldReason { return held }
         guard plannedJobs().isEmpty else { return nil }
         if let gptk = gptkBlockedReason { return gptk }
@@ -1669,9 +1683,10 @@ public final class AppModel {
         letGoOfLastRun()
     }
 
-    /// Number of rows ticked across all sections.
+    /// Number of rows ticked across all sections, and of pages put back,
+    /// each of which is one change.
     public var tickedCount: Int {
-        selection.values.reduce(0) { $0 + $1.count }
+        selection.values.reduce(pagesPutBack.count) { $0 + $1.count }
     }
 
     /// How many changes are queued and for which runners, so a page that
@@ -1680,7 +1695,7 @@ public final class AppModel {
     public var queuedSummary: String {
         let count = tickedCount
         guard count > 0 else { return "No changes queued" }
-        let ticked = Set(selection.values.joined())
+        let ticked = Set(selection.values.joined()).union(pagesPutBack)
         var owners = runners.filter { ticked.contains($0.path) }.map(\.name)
         let bottles = ticked.filter { target in !runners.contains { $0.path == target } }
         // A bottle's GPTK or DXMT change says whose build it copies, in
@@ -1813,6 +1828,7 @@ public final class AppModel {
         gptkVersions = .idle
         gptkPicks = [:]
         selection[.gptk] = []
+        pagesTurnedOn = []
         appendLog("Signed out of Apple Developer")
     }
 
@@ -1842,6 +1858,7 @@ public final class AppModel {
             gptkVersions = .loaded(try reply.result.get())
             settleGPTKPicks(listedBefore: before)
             settlePickTicks()
+            queueWhatBecamePossible()
             await loadKeptGPTK()
         } catch EngineError.appleSessionExpired(let message) {
             sessionEnded(message, retry: asksForSignIn ? .listing : nil)
@@ -2248,6 +2265,7 @@ public final class AppModel {
         }
         settleDXMTPicks(listedBefore: before)
         settlePickTicks()
+        queueWhatBecamePossible()
         await loadKeptDXMT()
     }
 
@@ -2313,11 +2331,15 @@ public final class AppModel {
         }
         if dxmtLeftOutReason != nil { leftOut[.dxmt] = selection[.dxmt] }
         let ticked = selection
+        let putBacks = plannedPutBacks
+        // Whatever this run leaves is the user's to queue again.
+        pagesTurnedOn = []
         awaitingLicence = []
         // Settled as soon as the jobs end, before the check of the disk that
         // follows, so the footer never shows a run's outcome beside the
         // changes it just made as still queued.
-        await perform(jobs, labels: jobs.map(Self.section(of:)), asksForSignIn: true) { [self] in
+        let pageOf = { (job: Job) in putBacks.first { $0.job == job }?.page }
+        await perform(jobs, labels: jobs.map(Self.section(of:)), asksForSignIn: true, pageOf: pageOf) { [self] in
             // A change the cancel or a missing App Management kept from
             // running is still to do, picks and all. Only rows the user
             // ticked stay ticked: a Wine job's bottles follow its row.
@@ -2328,6 +2350,13 @@ public final class AppModel {
                 leftOut[key.section, default: []].insert(key.target)
             }
             selection = leftOut
+            // A page put back only in part is still to be put back.
+            let stopped = putBacks.filter { page, job in
+                job.targets.contains { target in
+                    results[rowKey(Self.section(of: job), target, of: job, restoredOn: page)].map(Self.leftToDo) == true
+                }
+            }
+            pagesPutBack = Set(stopped.map(\.page))
             pickTicks = pickTicks.filter { isSelected($0.key.target, in: $0.key.section) }
             forgetD3D12ChoiceUnlessQueued()
         }
@@ -2397,27 +2426,34 @@ public final class AppModel {
 
     /// Puts back one row's original.
     public func restore(_ target: URL, in section: PatchSection) async {
-        guard !run.isRunning, let job = restoreJob(target, in: section) else { return }
+        guard !run.isRunning, !pagesPutBack.contains(target), let job = restoreJob(target, in: section) else { return }
         await perform([job], labels: [section], asksForSignIn: true)
     }
 
     /// Puts back what `bottle`'s row in `section` changed, from the page of
     /// the CrossOver at `page`, whose row then tells how it went.
     public func restore(_ bottle: URL, in section: PatchSection, on page: URL) async {
-        guard !run.isRunning, let job = restoreJob(bottle, in: section) else { return }
-        await perform([job], labels: [section], asksForSignIn: true, page: page)
+        guard !run.isRunning, !pagesPutBack.contains(page), let job = restoreJob(bottle, in: section) else { return }
+        await perform([job], labels: [section], asksForSignIn: true, pageOf: { _ in page })
     }
 
     /// Puts back every component of a runner that Restore can, as one run:
     /// Cancel ends all of it, and the outcome counts every component.
     public func restoreAll(of runner: Runner) async {
-        guard !run.isRunning else { return }
-        var sections = sections(of: runner).filter { canRestore(runner: runner, in: $0) }
-        // Turning multi frame generation off takes the pacing line out too.
-        if sections.contains(.frameGeneration) { sections.removeAll { $0 == .framePacing } }
+        guard !run.isRunning, restoreWaits(runner: runner) == nil else { return }
+        let sections = restorableSections(of: runner)
         let jobs = sections.compactMap { restoreJob(runner.path, in: $0) }
         guard jobs.count == sections.count else { return }
         await perform(jobs, labels: sections, asksForSignIn: true)
+    }
+
+    /// The runner's own rows with something to put back, whether or not
+    /// something holds the runner now.
+    func restorableSections(of runner: Runner) -> [PatchSection] {
+        var sections = sections(of: runner).filter { hasRestore(runner: runner, in: $0) }
+        // Turning multi frame generation off takes the pacing line out too.
+        if sections.contains(.frameGeneration) { sections.removeAll { $0 == .framePacing } }
+        return sections
     }
 
     private func restoreJob(_ target: URL, in section: PatchSection) -> Job? {
@@ -2493,13 +2529,14 @@ public final class AppModel {
     /// run this one finishes; a row reported again counts once, as it ended.
     /// `beforeCheck` runs once the jobs have ended, before the check of the
     /// disk.
-    /// `page` is the CrossOver page a Restore of a bottle ran from.
+    /// `pageOf` names the CrossOver page a Restore of bottles ran from.
     private func perform(
-        _ jobs: [Job], labels: [PatchSection], asksForSignIn: Bool, continuing: [ResultKey] = [], page: URL? = nil,
-        beforeCheck: () -> Void = {}
+        _ jobs: [Job], labels: [PatchSection], asksForSignIn: Bool, continuing: [ResultKey] = [],
+        pageOf: (Job) -> URL? = { _ in nil }, beforeCheck: () -> Void = {}
     ) async {
         guard !jobs.isEmpty else { return }
         for (job, section) in zip(jobs, labels) {
+            let page = pageOf(job)
             dropBottlesLeftOut(of: job)
             for key in job.targets.map({ rowKey(section, $0, of: job, restoredOn: page) }) {
                 results[key] = nil
@@ -2522,6 +2559,7 @@ public final class AppModel {
         var reportedRows = continuing
 
         for (index, (job, section)) in zip(jobs, labels).enumerated() {
+            let page = pageOf(job)
             let keys = job.targets.map { rowKey(section, $0, of: job, restoredOn: page) }
             // However the job ends, its rows are counted on its line.
             defer { runJobs[index].state = .finished(tally(of: keys)) }

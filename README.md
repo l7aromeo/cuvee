@@ -68,6 +68,26 @@ see [Build from source](#build-from-source).
 
 ## How each part works
 
+### Turning everything on
+
+The switch at the top of a runner's page turns on everything below it: GPU
+identity, the Fixes and features switches, the Game Porting Toolkit, DXMT
+and the bottles. A line under it names the parts.
+
+- It queues what you could tick by hand, so nothing changes until Apply.
+  What is there from an earlier version is updated.
+- It never changes the card, a version or a setting you picked, and never
+  goes back to an older version. What is greyed out stays as it is.
+- It reads on once nothing that can be on is off or from an earlier version.
+- Signed out of Apple, it says that the Game Porting Toolkit needs a sign-in.
+  What signing in makes possible, such as multi frame generation, is then
+  queued too.
+- Turning it off takes back what is queued on the page. With everything
+  applied, it queues *Put everything back* instead, one change for the next
+  Apply. Review names what that takes out, and nothing else on the page can
+  be changed until then. A bottle keeps its files while another CrossOver has
+  Cuvee's GPTK or DXMT.
+
 ### GPU identity
 
 D3DMetal and DXMT present the Apple GPU to a game as an NVIDIA card, but
@@ -353,15 +373,16 @@ Cuvee changes files inside software you installed. Read this before using it.
   `DXMT_ENABLE_NVEXT`), adds Cuvee's root certificate to `user.reg`, and puts
   DLLs into `system32`. Restore Original takes out only what Cuvee added.
 - **Restore.** *Restore Original* on a row, and *Restore Originals* for
-  the whole runner, run at once; they are not queued for Apply. They put
-  back what the vendor ships, never an earlier patch, however often you
-  applied since, and each row then says what is back. A row's own button
-  leaves the other rows as they are: with CrossOver's own GPTK back, for
-  one, GPU identity is no longer in its D3DMetal, and What games are told
-  lists that as left to do. Cuvee keeps an
-  original once, before its first change, and takes a file for one only
-  when it knows it as the vendor's: a file Cuvee or another tool changed is
-  never kept. An original goes back only onto the build it came from.
+  the whole runner, run at once; they are not queued for Apply. Only *Put
+  everything back*, which the switch at the top of a page queues, waits for
+  it. All put back what the vendor ships, never an earlier patch, however
+  often you applied since, and each row then says what is back. A row's own
+  button leaves the other rows as they are: with CrossOver's own GPTK back,
+  for one, GPU identity is no longer in its D3DMetal, and What games are
+  told lists that as left to do. Cuvee keeps an original once, before its
+  first change, and takes a file for one only when it knows it as the
+  vendor's: a file Cuvee or another tool changed is never kept. An original
+  goes back only onto the build it came from.
 - **Signing.** Those DLLs are signed by Cuvee's own certificate chain. Its
   key is made on this Mac when first needed and kept in Cuvee's secrets
   file, sealed with a key that only your Keychain holds, never synced.
