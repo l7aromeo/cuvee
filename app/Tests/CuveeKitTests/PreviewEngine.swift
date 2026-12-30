@@ -831,9 +831,11 @@ public actor PreviewEngine: PatchEngine {
             case .applyWineIdentity(_, _, let card):
                 bottles[index].identity = .set
                 bottles[index].card = card
+                bottles[index].identityRestorable = true
             case .restoreWineIdentity:
                 bottles[index].identity = .notSet
                 bottles[index].card = nil
+                bottles[index].identityRestorable = false
             case .installGPTK(_, _, _, _, let source, _):
                 // Bottles take the version of the CrossOver they copy from.
                 if let installed = cuveesGPTKVersion(in: source) {

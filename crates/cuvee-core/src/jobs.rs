@@ -26,7 +26,8 @@
 //! 4. Restore does the runner first, then the bottles. A bottle loses the
 //!    identity only if no CrossOver install the engine knows of (the
 //!    defaults found, and the job's runner) still reports it in Wine; a
-//!    second install sharing the bottles keeps them consistent. Doing the
+//!    second install sharing the bottles keeps them consistent. It loses
+//!    what was written for a backend it no longer uses too. Doing the
 //!    bottles first would strip them even when the runner's restore is then
 //!    refused, leaving Wine and DXGI disagreeing. On Yaagl, restore puts all
 //!    four parts back.
@@ -367,14 +368,20 @@ pub(crate) fn the_bottle(name: &str) -> String {
     format!("the bottle “{name}”")
 }
 
+/// The log line of the bottle `name`, left alone for `reason`. The window
+/// says it too, of a bottle it leaves out of a job.
+pub fn bottle_left_alone(name: &str, reason: &str) -> String {
+    format!("{}left alone: {reason}", bottle_prefix(name))
+}
+
 /// The log lines for a bottle, from what set or unset did: which settings
 /// were set, which removed, which the bottle keeps as its own, and why
 /// nothing was done when something stopped it.
 pub(crate) fn bottle_log(name: &str, change: &crate::error::Result<BottleChange>) -> Vec<String> {
-    let name = bottle_prefix(name);
+    let prefix = bottle_prefix(name);
     let change = match change {
         Ok(change) => change,
-        Err(e) => return vec![format!("{name}failed: {e}")],
+        Err(e) => return vec![format!("{prefix}failed: {e}")],
     };
     let mut lines = Vec::new();
     for (keys, what) in [
@@ -383,14 +390,14 @@ pub(crate) fn bottle_log(name: &str, change: &crate::error::Result<BottleChange>
         (&change.kept_own, "kept its own"),
     ] {
         if !keys.is_empty() {
-            lines.push(format!("{name}{what} {}", keys.join(", ")));
+            lines.push(format!("{prefix}{what} {}", keys.join(", ")));
         }
     }
     if let Some(reason) = &change.skipped {
-        lines.push(format!("{name}left alone: {reason}"));
+        lines.push(bottle_left_alone(name, reason));
     }
     if lines.is_empty() {
-        lines.push(format!("{name}unchanged"));
+        lines.push(format!("{prefix}unchanged"));
     }
     lines
 }

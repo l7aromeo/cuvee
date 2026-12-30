@@ -61,7 +61,7 @@ private func applyToCrossOver(_ model: AppModel) async {
 @Test @MainActor func aRefusedJobCountsEveryRowLeftAlone() async throws {
     let (model, _) = await loaded()
     let runner = try #require(model.runners.first { $0.path == preview })
-    let rows = 1 + model.familyBottles(of: runner).count
+    let rows = 1 + model.identityBottles(of: runner).count
     await applyToCrossOver(model)
     #expect(model.run == .finished(Tally(runners: Count(refused: 1), bottles: Count(refused: rows - 1))))
 }

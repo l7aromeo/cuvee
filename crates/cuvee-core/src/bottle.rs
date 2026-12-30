@@ -5,9 +5,10 @@
 //! its options from DXMT_CONFIG, `key=value` pieces joined by `;`; it
 //! reports NVIDIA by itself once its NVIDIA extension is on, so only the
 //! device id and name are set. Values a bottle sets itself always win, and
-//! unset removes only values that are exactly what set would write. A
-//! bottle holds one card: set first takes out what it wrote for any other
-//! card, and a bottle reads as the card whose every setting it holds.
+//! unset removes only values that are exactly what set would write, for
+//! either backend, whichever the bottle uses by then. A bottle holds one
+//! card: set first takes out what it wrote for any other card, and a bottle
+//! reads as the card whose every setting it holds.
 
 use crate::fsx::fs;
 use std::path::{Path, PathBuf};
@@ -133,6 +134,10 @@ pub struct Bottle {
     pub identity: BottleIdentity,
     /// The card whose every identity setting the bottle holds.
     pub card: Option<Card>,
+    /// Whether the GPU identity's Restore has something to take out of the
+    /// bottle: a setting set wrote, for the backend the bottle uses now or
+    /// for one it used before.
+    pub identity_restorable: bool,
     /// The runner family the bottle belongs to: jobs on a runner take the
     /// bottles of its family.
     pub family: RunnerKind,
@@ -273,6 +278,7 @@ fn unreadable(dir: &Path, error: &Error) -> Bottle {
             reason: reason.clone(),
         },
         card: None,
+        identity_restorable: false,
         family: RunnerKind::CrossOver,
         arch: Arch::Intel,
         trusts_cuvee_ca: FileState::Missing,
@@ -307,6 +313,7 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
                 reason: format!("{CONFIG_FILE} has no {ENV_SECTION} section"),
             },
             card: None,
+            identity_restorable: false,
             family: RunnerKind::CrossOver,
             arch: conf.arch(),
             trusts_cuvee_ca: FileState::Missing,
@@ -361,6 +368,7 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
             })
     });
     let identity = judged(&family[closest.index()]);
+    let identity_restorable = take_out(&mut conf.clone(), family).changed;
     Ok(Bottle {
         dir: dir.to_path_buf(),
         name,
@@ -371,6 +379,7 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
         own_frame_pacing,
         identity,
         card,
+        identity_restorable,
         family: RunnerKind::CrossOver,
         arch: conf.arch(),
         trusts_cuvee_ca: FileState::Missing,
@@ -382,25 +391,12 @@ pub(crate) fn inspect(dir: &Path, family: &[GpuIdentity; 4]) -> Result<Bottle> {
 }
 
 /// Gives the bottle `identity`, first taking out what set wrote for any
-/// other identity of its `family`.
+/// other identity of its `family`. Only the backend the bottle uses now is
+/// served: with none set, CrossOver may still run a game with the backend
+/// an earlier set wrote for, which then reads it.
 pub(crate) fn set(
     bottle: &Bottle,
     identity: &GpuIdentity,
-    family: &[GpuIdentity],
-) -> Result<BottleChange> {
-    edit(bottle, Some(identity), family)
-}
-
-/// Takes out what set wrote for any identity of the bottle's `family`.
-pub(crate) fn unset(bottle: &Bottle, family: &[GpuIdentity]) -> Result<BottleChange> {
-    edit(bottle, None, family)
-}
-
-/// Takes out the settings set writes for every identity of `family` but
-/// `target`, then writes `target`'s.
-fn edit(
-    bottle: &Bottle,
-    target: Option<&GpuIdentity>,
     family: &[GpuIdentity],
 ) -> Result<BottleChange> {
     let mut conf = Conf::read(&bottle.dir)?;
@@ -409,15 +405,10 @@ fn edit(
             "{CONFIG_FILE} has no {ENV_SECTION} section, so it was left untouched"
         )));
     };
-    let backend = env.value(BACKEND_KEY).map(str::to_owned);
     let nvidia_extension = env.value(DXMT_NVIDIA_SWITCH.0) == Some(DXMT_NVIDIA_SWITCH.1);
-    let others: Vec<&GpuIdentity> = family.iter().filter(|i| Some(*i) != target).collect();
-    let (wanted, remove, add): (fn(&GpuIdentity) -> Wanted, Edit, Edit) = match backend.as_deref() {
-        Some("d3dmetal") => (d3dmetal_wanted, Conf::remove_env_entries, Conf::add_env_entries),
-        // Unset also cleans a DXMT bottle whose extension was switched off.
-        Some("dxmt") if nvidia_extension || target.is_none() => {
-            (dxmt_wanted, Conf::remove_dxmt_options, Conf::add_dxmt_options)
-        }
+    let settings = match env.value(BACKEND_KEY) {
+        Some("d3dmetal") => IdentitySettings::D3DMETAL,
+        Some("dxmt") if nvidia_extension => IdentitySettings::DXMT,
         Some("dxmt") => return Ok(skipped("DXMT without its NVIDIA extension (DXMT_ENABLE_NVEXT=1) presents no NVIDIA card, so it was left as is".into())),
         Some(other) => {
             return Ok(skipped(format!(
@@ -427,34 +418,84 @@ fn edit(
         }
         None => return Ok(skipped("the bottle sets no graphics backend".into())),
     };
-    let removals: Vec<BottleChange> = others
-        .iter()
-        .filter_map(|other| {
-            conf.env()
-                .map(|env| remove(&mut conf, &env, &wanted(other)))
-        })
-        .collect();
-    let mut change = BottleChange {
-        changed: removals.iter().any(|r| r.changed),
-        removed: removals.iter().flat_map(|r| r.removed.clone()).collect(),
-        ..BottleChange::default()
-    };
-    match (target, conf.env()) {
-        (Some(target), Some(env)) => {
-            let added = add(&mut conf, &env, &wanted(target));
-            change.changed |= added.changed;
-            change.added = added.added;
-            change.kept_own = added.kept_own;
-        }
-        // A setting is the bottle's own only when it is no card's value;
-        // what one card's removal keeps may be another's.
-        (None, _) => change.kept_own = kept_by_all(&removals),
-        (Some(_), None) => {}
+    let mut change = settings.take_out(&mut conf, family.iter().filter(|i| *i != identity));
+    if let Some(env) = conf.env() {
+        let added = (settings.add)(&mut conf, &env, &(settings.wanted)(identity));
+        change.changed |= added.changed;
+        change.added = added.added;
+        // What is no other card's may be this one's.
+        change.kept_own = added.kept_own;
     }
     if change.changed {
         conf.write()?;
     }
     Ok(change)
+}
+
+/// Takes out what set wrote for any identity of the bottle's `family`, for
+/// whichever backend: the bottle may have used another one then.
+pub(crate) fn unset(bottle: &Bottle, family: &[GpuIdentity]) -> Result<BottleChange> {
+    let mut conf = Conf::read(&bottle.dir)?;
+    let change = take_out(&mut conf, family);
+    if change.changed {
+        conf.write()?;
+    }
+    Ok(change)
+}
+
+/// Takes what set writes for any identity of `family` out of `conf`, for
+/// either backend. A file without an environment section holds none of it.
+fn take_out(conf: &mut Conf, family: &[GpuIdentity]) -> BottleChange {
+    let mut change = IdentitySettings::D3DMETAL.take_out(conf, family);
+    let dxmt = IdentitySettings::DXMT.take_out(conf, family);
+    change.changed |= dxmt.changed;
+    change.removed.extend(dxmt.removed);
+    change.kept_own.extend(dxmt.kept_own);
+    change
+}
+
+/// How a backend takes the identity from a bottle's settings: what it reads
+/// there, and how that goes into the file and out of it.
+struct IdentitySettings {
+    wanted: fn(&GpuIdentity) -> Wanted,
+    add: Edit,
+    remove: Edit,
+}
+
+impl IdentitySettings {
+    const D3DMETAL: IdentitySettings = IdentitySettings {
+        wanted: d3dmetal_wanted,
+        add: Conf::add_env_entries,
+        remove: Conf::remove_env_entries,
+    };
+    const DXMT: IdentitySettings = IdentitySettings {
+        wanted: dxmt_wanted,
+        add: Conf::add_dxmt_options,
+        remove: Conf::remove_dxmt_options,
+    };
+
+    /// Takes the settings of every one of `identities` out of `conf`. One
+    /// is kept as the bottle's own only when it is none of theirs: what one
+    /// identity's removal keeps may be another's.
+    fn take_out<'a>(
+        &self,
+        conf: &mut Conf,
+        identities: impl IntoIterator<Item = &'a GpuIdentity>,
+    ) -> BottleChange {
+        let removals: Vec<BottleChange> = identities
+            .into_iter()
+            .filter_map(|identity| {
+                conf.env()
+                    .map(|env| (self.remove)(conf, &env, &(self.wanted)(identity)))
+            })
+            .collect();
+        BottleChange {
+            changed: removals.iter().any(|r| r.changed),
+            removed: removals.iter().flat_map(|r| r.removed.clone()).collect(),
+            kept_own: kept_by_all(&removals),
+            ..BottleChange::default()
+        }
+    }
 }
 
 /// The settings every one of `removals` kept as the bottle's own.
@@ -539,6 +580,7 @@ fn compare(wanted: &Wanted, present: &[(String, String)]) -> BottleIdentity {
 }
 
 /// cxbottle.conf as lines, each with its line ending.
+#[derive(Clone)]
 struct Conf {
     path: PathBuf,
     lines: Vec<String>,

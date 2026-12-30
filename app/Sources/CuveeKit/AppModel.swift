@@ -1012,6 +1012,18 @@ public final class AppModel {
         }
     }
 
+    /// Forgets how an earlier GPU identity job on the runner of `job` ended
+    /// in the bottles `job` leaves out: the runner's row tells of its last
+    /// job alone.
+    private func dropBottlesLeftOut(of job: Job) {
+        guard Self.section(of: job) == .wine else { return }
+        let runner = Set(job.runners)
+        for (key, ran) in resultRunners
+        where key.section == .wine && ran == runner && !job.bottles.contains(key.target) {
+            dropOutcome(key)
+        }
+    }
+
     /// Forgets a row's outcome and everything kept beside it.
     private func dropOutcome(_ key: ResultKey) {
         results[key] = nil
@@ -1049,7 +1061,7 @@ public final class AppModel {
                 case .gptk: .gptk
                 case .dxmt: .dxmt
                 }
-            guard let copier else { return [bottle.identity] }
+            guard let copier else { return [bottle.identity, bottle.identityRestorable] }
             // The trusted root has no copier: either copy changes it.
             let parts = bottle.mirrorParts.filter { $0.copier == copier || $0.copier == nil }
             return copier == .gptk
@@ -1292,23 +1304,14 @@ public final class AppModel {
     public func canRestore(bottle: Bottle, in section: PatchSection) -> Bool {
         guard unavailableReason(section) == nil, bottle.unreadable == nil else { return false }
         switch section {
-        case .wine: return Self.carriesIdentity(bottle)
-        // The engine judges it by what each mirror's Restore does, so the
-        // window never offers one that would change nothing.
+        // The engine judges each by what its Restore does, so the window
+        // never offers one that would change nothing.
+        case .wine: return bottle.identityRestorable
         case .gptk: return bottle.restorable.contains(.gptk)
         case .dxmt: return bottle.restorable.contains(.dxmt)
         case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
             .framePacing:
             return false
-        }
-    }
-
-    /// True when some of the identity may be in the bottle, so unsetting it
-    /// has something to remove. The engine keeps the bottle's own values.
-    static func carriesIdentity(_ bottle: Bottle) -> Bool {
-        switch bottle.identity {
-        case .set, .partial, .ownValues: true
-        case .notSet, .notApplicable: false
         }
     }
 
@@ -2422,7 +2425,7 @@ public final class AppModel {
         switch section {
         case .wine:
             guard let runner = runners.first(where: { $0.path == target }) else { return nil }
-            return .restoreWineIdentity(runner: target, bottles: familyBottles(of: runner))
+            return .restoreWineIdentity(runner: target, bottles: identityRestoreBottles(of: runner))
         case .gptk:
             return .restoreGPTK(runners: isRunner ? [target] : [], bottles: isRunner ? [] : [target])
         case .dxmt:
@@ -2455,16 +2458,16 @@ public final class AppModel {
         RunnerKind.allCases.filter { kind in kind.hasBottles && bottles.contains { $0.runner == kind } }
     }
 
-    /// Every bottle of a runner's family, for a Wine job on it. The engine
-    /// decides which of them it changes (for example, it keeps the identity
-    /// in bottles while another install still reports it) and says why for
-    /// each one it leaves alone. A family that runs its games inside the
-    /// runner has none to give.
-    func familyBottles(of runner: Runner) -> [URL] {
-        guard runner.kind.hasBottles else { return [] }
+    /// The bottles of a runner family, for a GPU identity job on one of its
+    /// runners, which names those it concerns. The engine decides which of
+    /// them it changes (for example, it keeps the identity in bottles while
+    /// another install still reports it) and says why for each one it leaves
+    /// alone. A family that runs its games inside the runner has none.
+    func familyBottles(of kind: RunnerKind) -> [Bottle] {
+        guard kind.hasBottles else { return [] }
         // A bottle whose settings cannot be read would fail the whole job;
         // it is left as it is until they can be.
-        return bottles.filter { $0.runner == runner.kind && $0.unreadable == nil }.map(\.path)
+        return bottles.filter { $0.runner == kind && $0.unreadable == nil }
     }
 
     static func section(of job: Job) -> PatchSection {
@@ -2497,6 +2500,7 @@ public final class AppModel {
     ) async {
         guard !jobs.isEmpty else { return }
         for (job, section) in zip(jobs, labels) {
+            dropBottlesLeftOut(of: job)
             for key in job.targets.map({ rowKey(section, $0, of: job, restoredOn: page) }) {
                 results[key] = nil
                 resultNotes[key] = nil
@@ -2544,6 +2548,7 @@ public final class AppModel {
             // What the job does and why, while the rows still say it: the
             // check after the run reads them again.
             appendLog(jobHeader(job, in: section))
+            for line in leftOutLines(of: job) { appendLog(line) }
             var reported = Set<URL>()
             var job = job
             if case .installGPTK(let version?, _, let runners, let bottles, let source, let cards) = job {

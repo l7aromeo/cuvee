@@ -375,7 +375,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Games", name: "Games", backend: .dxmt, nvidiaExtension: true, nvidiaExtensionAdded: true,
         ownFrameGeneration: true, ownFramePacing: false, identity: .ownValues(keys: ["dxgi.customDeviceId"]), card: nil,
-        family: .yaagl, arch: .intel,
+        identityRestorable: true, family: .yaagl, arch: .intel,
         trustsCuveeCa: .missing,
         mirroredDlls: [], restorable: [], dxmtCard: nil, unreadable: nil)
 
@@ -383,7 +383,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
         BackendEngine.bottle(bottle)
             == CuveeKit.Bottle(
                 name: "Games", path: directory("/Bottles/Games"), runner: .yaagl, backend: .dxmt,
-                identity: .ownValues(keys: ["dxgi.customDeviceId"]), gptk: .unknown,
+                identity: .ownValues(keys: ["dxgi.customDeviceId"]), identityRestorable: true, gptk: .unknown,
                 mirrorParts: [WinePart("Trusted root", .missing)], dxmt: .unknown, nvidiaExtension: true,
                 nvidiaExtensionAdded: true, ownFrameGeneration: true, ownFramePacing: false))
 }
@@ -393,7 +393,7 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Broken", name: "Broken", backend: .unset, nvidiaExtension: false,
         nvidiaExtensionAdded: false, ownFrameGeneration: nil, ownFramePacing: nil,
-        identity: .notApplicable(reason: reason), card: nil, family: .crossOver,
+        identity: .notApplicable(reason: reason), card: nil, identityRestorable: false, family: .crossOver,
         arch: .intel,
         trustsCuveeCa: .missing, mirroredDlls: [], restorable: [], dxmtCard: nil, unreadable: reason)
 
@@ -408,7 +408,8 @@ private func report(_ summary: PatchSummary, files: [FileReport] = []) -> PatchR
     }
     let bottle = CuveeBackend.Bottle(
         path: "/Bottles/Games", name: "Games", backend: .d3dMetal, nvidiaExtension: false, nvidiaExtensionAdded: false,
-        ownFrameGeneration: nil, ownFramePacing: nil, identity: .set, card: nil, family: .crossOver, arch: .intel,
+        ownFrameGeneration: nil, ownFramePacing: nil, identity: .set, card: nil, identityRestorable: true,
+        family: .crossOver, arch: .intel,
         trustsCuveeCa: .patched,
         mirroredDlls: [
             MirroredDll(

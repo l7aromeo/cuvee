@@ -48,7 +48,7 @@ private func steps(of job: Job) async throws -> [String] {
     model.setSelected(true, zzz, in: .wine)
     model.setSelected(true, preview, in: .wine)
     await model.apply()
-    let bottles = model.familyBottles(of: page).count
+    let bottles = model.identityBottles(of: page).count
     // In the order the runners are listed.
     #expect(
         model.runJobs.map(\.state) == [

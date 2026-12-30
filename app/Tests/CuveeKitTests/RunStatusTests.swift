@@ -189,7 +189,7 @@ private let longFailure =
 @Test @MainActor func theOutcomeCountsRunnersAndBottlesApart() async throws {
     let (model, _) = await loaded()
     let runner = try #require(model.runners.first { $0.path == preview })
-    let bottles = model.familyBottles(of: runner).count
+    let bottles = model.identityBottles(of: runner).count
     #expect(bottles > 0)
     model.setSelected(true, preview, in: .wine)
     await model.apply()

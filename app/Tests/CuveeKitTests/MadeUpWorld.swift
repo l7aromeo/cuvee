@@ -86,6 +86,12 @@ final class MadeUpWorld: Sendable {
         try write(Self.bottleConf + Self.identityLines, toBottle: name)
     }
 
+    /// Adds a bottle on CrossOver's Auto, which writes no backend, that got
+    /// the same two settings while it ran D3DMetal.
+    func addBottleMovedToAuto(_ name: String) throws {
+        try write(Self.bottleConf.replacing(Self.backendLine, with: "") + Self.identityLines, toBottle: name)
+    }
+
     private func write(_ conf: String, toBottle name: String) throws {
         try FileManager.default.createDirectory(at: bottle(name), withIntermediateDirectories: true)
         try conf.write(to: bottle(name).appending(path: "cxbottle.conf"), atomically: true, encoding: .utf8)
@@ -138,8 +144,11 @@ final class MadeUpWorld: Sendable {
         "WineArch" = "win64"
 
         [EnvironmentVariables]
-        "CX_GRAPHICS_BACKEND" = "d3dmetal"
+        \(backendLine)
 
+        """
+    static let backendLine = """
+        "CX_GRAPHICS_BACKEND" = "d3dmetal"
         """
 
     /// Appended to the [EnvironmentVariables] section above: the RTX 5090's

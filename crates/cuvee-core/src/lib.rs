@@ -93,7 +93,7 @@ pub use identity::{Card, GpuIdentity};
 pub use jobs::{
     BottleResult, CancelToken, DxmtBottleResult, DxmtBottles, DxmtJobReport, DxmtRunnerResult,
     GptkBottleResult, GptkBottles, GptkInstallResult, GptkJobReport, GptkResult, JobReport,
-    JobSink, RunnerResult, TargetOutcome,
+    JobSink, RunnerResult, TargetOutcome, bottle_left_alone,
 };
 pub use paths::{Paths, sample_disk};
 pub use reach::{GraphicsLayer, Reach, Reaches};

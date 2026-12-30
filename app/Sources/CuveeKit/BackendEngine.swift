@@ -996,6 +996,7 @@ extension BackendEngine {
             backend: backend(bottle.backend),
             identity: identity(bottle.identity),
             card: bottle.card.map(card),
+            identityRestorable: bottle.identityRestorable,
             gptk: .unknown,
             mirrorParts: [WinePart(trustedRoot, part(bottle.trustsCuveeCa))]
                 + bottle.mirroredDlls.map { dll in

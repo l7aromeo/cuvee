@@ -597,6 +597,15 @@ public enum GraphicsBackend: Sendable, Hashable {
         case .unset: "No backend set"
         }
     }
+
+    /// Whether a bottle on this backend takes the GPU identity from its
+    /// settings. One on CrossOver's Auto names no backend and takes none.
+    var takesIdentity: Bool {
+        switch self {
+        case .d3dmetal, .dxmt: true
+        case .other, .unset: false
+        }
+    }
 }
 
 /// Whether a bottle reports the same NVIDIA card as its Wine.
@@ -650,6 +659,10 @@ public struct Bottle: Identifiable, Sendable, Hashable {
     public var identity: BottleIdentity
     /// The card whose every identity setting the bottle holds.
     public var card: Card?
+    /// Whether the GPU identity's Restore has something to take out of the
+    /// bottle, as the engine judged it: written for the backend the bottle
+    /// uses now or for one it used before.
+    public var identityRestorable: Bool
     public var gptk: ComponentState
     /// What GPTK and DXMT put in the bottle, file by file, as the engine
     /// read it: whether the bottle trusts Cuvee's signing root first, then
@@ -687,6 +700,7 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         backend: GraphicsBackend,
         identity: BottleIdentity,
         card: Card? = nil,
+        identityRestorable: Bool = false,
         gptk: ComponentState = .absent,
         mirrorParts: [WinePart] = [],
         dxmt: ComponentState = .absent,
@@ -706,6 +720,7 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         self.backend = backend
         self.identity = identity
         self.card = card
+        self.identityRestorable = identityRestorable
         self.gptk = gptk
         self.mirrorParts = mirrorParts
         self.dxmt = dxmt
