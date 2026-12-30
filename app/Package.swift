@@ -12,7 +12,7 @@ let package = Package(
     dependencies: [
         // Cuvee updates itself at launch; the release pipeline embeds and
         // signs the framework. Pinned, so a build always carries the same.
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1")
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.2")
     ],
     targets: [
         // The Rust engine as a static library with its C header, written by

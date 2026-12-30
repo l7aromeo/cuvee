@@ -15,6 +15,16 @@ updates:
     groups:
       rust:
         update-types: [minor, patch]
+    # x509-cert 0.3 has to wait for cms 0.3 and an authenticode that takes it:
+    # both still ask for 0.2, and their types would not fit together. The next
+    # version of either is the sign to move them all and drop this.
+    ignore:
+      - dependency-name: x509-cert
+        versions: ['>=0.3']
+
+  # The app's own package, which pins Sparkle, is missing here on purpose:
+  # Dependabot cannot read it in a checkout where the engine is not built.
+  # CONTRIBUTING.md's "Releasing" looks at Sparkle by hand.
 
   # XcodeGen, which writes the UI tests' Xcode project. Pinned exactly; a bump
   # changes Package.swift and Package.resolved there.

@@ -1,9 +1,9 @@
-Sparkle 2.10.1
+Sparkle 2.11.2
 https://github.com/sparkle-project/Sparkle
 
 Its LICENSE file, unchanged, from the release's
 Sparkle-for-Swift-Package-Manager.zip (sha256
-4c2e48a3e50ebcc2c88a58a4c7264a1a99c3c31857ce754357afb9cdb323022a):
+0510ce38ba0f7404ea1898c90eb6126990f995fca74e6d0e6145651e5896fa68):
 
 Copyright (c) 2006-2013 Andy Matuschak.
 Copyright (c) 2009-2013 Elgato Systems GmbH.

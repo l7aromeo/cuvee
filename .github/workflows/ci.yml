@@ -108,13 +108,15 @@ jobs:
   dmg:
     name: DMG
     runs-on: xcode-27
-    timeout-minutes: 45
+    # The UI tests alone take 31 minutes, and building takes 14 where no
+    # cache is there yet, as after a change of the packages.
+    timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: just
       # Before anything makes a disk image or wakes CoreSimulator.
@@ -183,7 +185,7 @@ jobs:
         with:
           # The base branch is needed to tell which lines changed.
           fetch-depth: 0
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-mutants
       - name: Count the mutants of the changed Rust lines
@@ -262,7 +264,7 @@ jobs:
       - if: steps.label.outputs.skip != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: steps.label.outputs.skip != 'true'
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: just,cargo-mutants,cargo-nextest
       - name: Mutate the changed Rust lines
