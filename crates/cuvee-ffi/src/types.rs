@@ -979,6 +979,9 @@ pub struct Bottle {
     pub identity: BottleIdentity,
     /// The card whose every identity setting the bottle holds.
     pub card: Option<Card>,
+    /// Whether the GPU identity's Restore has something to take out of the
+    /// bottle, written for the backend it uses now or for an earlier one.
+    pub identity_restorable: bool,
     /// The runner family whose jobs take this bottle.
     pub family: RunnerKind,
     /// The processor the bottle's Wine runs on.
@@ -1011,6 +1014,7 @@ impl From<core::Bottle> for Bottle {
             own_frame_pacing: bottle.own_frame_pacing,
             identity: bottle.identity.into(),
             card: bottle.card.map(Into::into),
+            identity_restorable: bottle.identity_restorable,
             family: bottle.family.into(),
             arch: bottle.arch.into(),
             trusts_cuvee_ca: bottle.trusts_cuvee_ca.into(),

@@ -75,8 +75,12 @@ only through DXGI and NVAPI. Wine still says the GPU is Apple's: in the
 device list, in `EnumDisplayDevices` and in WMI (`Win32_VideoController`).
 A game that asks there finds no NVIDIA card and hides features such as DLSS.
 
-- Cuvee patches Wine (`winemac.so`, `win32u.so`) and each bottle's settings,
-  so every layer reports the card picked on the runner's page, driver 999.99.
+- Cuvee patches Wine (`winemac.so`, `win32u.so`) and the settings of each
+  bottle that uses D3DMetal or DXMT, so every layer reports the card picked
+  on the runner's page, driver 999.99.
+- A bottle whose graphics backend is Auto, DXVK or WineD3D takes no card from
+  its settings, and a CrossOver without Arm Wine can't run an Arm bottle.
+  Cuvee leaves both out, and the Log says so.
 - The card is the GeForce RTX 4090 unless the RTX 5090, 4070 or 4080 is
   picked. A runner with no pick whose Wine already reports one of them, from
   Cuvee or an earlier tool Cuvee recognises, keeps it.

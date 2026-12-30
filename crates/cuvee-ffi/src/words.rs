@@ -1,7 +1,8 @@
 //! The engine's own words, for sample mode: its made-up GPTK install and
 //! its made-up Apple say what the engine would, without running a job or
 //! asking Apple. Each export copies one of core's, so a rewording there
-//! reaches the sample too. The window also reads one to word a note.
+//! reaches the sample too. The window also reads two: one to word a note,
+//! one to say in the Log which bottles it leaves out of a job.
 
 use std::path::PathBuf;
 
@@ -77,6 +78,13 @@ pub fn gptk_bottle_line(bottle: String, line: String) -> String {
 #[uniffi::export]
 pub fn gptk_left_alone(reason: String) -> String {
     words::left_alone(&reason)
+}
+
+/// The Log's line of the bottle `name`, left alone for `reason`, as a GPU
+/// identity job says it.
+#[uniffi::export]
+pub fn bottle_left_alone(name: String, reason: String) -> String {
+    core::bottle_left_alone(&name, &reason)
 }
 
 /// The sentence of a GPTK install of `version` that stopped because the

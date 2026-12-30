@@ -192,7 +192,7 @@ private struct ComponentRow: View {
         case .wine:
             VStack(alignment: .leading, spacing: 10) {
                 CardPicker(model: model, runner: runner)
-                if let conflict = model.cardConflictNote(of: runner.kind) {
+                if let conflict = model.cardConflictNote(on: runner) {
                     Note(text: conflict, symbol: "square.stack.3d.up.trianglebadge.exclamationmark", tint: .orange)
                         .padding(.leading, -22)
                 }

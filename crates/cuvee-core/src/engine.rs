@@ -1018,7 +1018,7 @@ impl Engine {
     }
 
     /// Removes the settings set would write for any of CrossOver's cards,
-    /// leaving the bottle's own.
+    /// whichever backend the bottle uses now, leaving the bottle's own.
     pub fn unset_bottle_identity(&self, bottle: &Bottle) -> Result<BottleChange> {
         bottle::unset(bottle, RunnerKind::CrossOver.identities())
     }

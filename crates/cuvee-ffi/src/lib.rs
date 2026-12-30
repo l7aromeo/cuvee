@@ -40,9 +40,10 @@ pub use types::{
 
 pub use words::{
     AppleSentences, GptkWords, apple_listing_not_json_sentence, apple_listing_with_file_sentence,
-    apple_sentences, backend_title, gptk_bottle_line, gptk_crossover_line, gptk_install_into_first,
-    gptk_installing_into, gptk_left_alone, gptk_licence_not_agreed_sentence, gptk_putting_back_in,
-    gptk_putting_back_into, gptk_putting_into, gptk_reusing_kept, gptk_words, io_failure_sentence,
+    apple_sentences, backend_title, bottle_left_alone, gptk_bottle_line, gptk_crossover_line,
+    gptk_install_into_first, gptk_installing_into, gptk_left_alone,
+    gptk_licence_not_agreed_sentence, gptk_putting_back_in, gptk_putting_back_into,
+    gptk_putting_into, gptk_reusing_kept, gptk_words, io_failure_sentence,
     needs_app_management_sentence, nvapi_as_shipped_why,
 };
 

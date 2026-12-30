@@ -9,9 +9,9 @@ enum InfoText {
             """
             Changes two of CrossOver's Wine libraries (winemac.so and win32u.so) inside the app, and \
             D3DMetal in each of its GPTK folders whose build Cuvee knows, so every bottle reports the \
-            NVIDIA GeForce card picked below, with driver 999.99. Each CrossOver bottle gets the \
-            matching card name too, once Wine reports it. Every CrossOver shares the bottles, so they \
-            get it only while every CrossOver picks the same card.
+            NVIDIA GeForce card picked below, with driver 999.99. Each CrossOver bottle that uses \
+            D3DMetal or DXMT gets the matching card name too, once Wine reports it. Every CrossOver \
+            shares the bottles, so they get it only while every CrossOver picks the same card.
 
             \(cardPick)
 

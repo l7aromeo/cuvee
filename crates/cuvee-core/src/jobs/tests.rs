@@ -589,6 +589,41 @@ fn a_bottle_left_alone_is_logged_with_the_reason() {
     );
 }
 
+/// Rule 4 on bottles moved to CrossOver's Auto, which writes no backend: the
+/// one given the card before loses it with the rest, and the one that never
+/// had it is as it was, not left alone.
+#[test]
+fn a_restore_cleans_a_bottle_moved_to_another_backend_since() {
+    let job = Job::known();
+    let engine = job.engine(vec![]);
+    engine
+        .apply_identity(
+            &job.app,
+            &job.bottles[..1],
+            crate::Card::Rtx4080,
+            &Heard::default(),
+        )
+        .unwrap();
+    let on_auto = |conf: &str| conf.replace("\"CX_GRAPHICS_BACKEND\" = \"d3dmetal\"\n", "");
+    for (bottle, conf) in job.bottles.iter().zip(job.confs()) {
+        fs::write(bottle.join("cxbottle.conf"), on_auto(&conf)).unwrap();
+    }
+    let heard = Heard::default();
+    let report = engine
+        .restore_identity(&job.app, &job.bottles, &heard)
+        .unwrap();
+    let outcomes: Vec<_> = report.bottles.iter().map(|b| b.outcome.clone()).collect();
+    assert_eq!(outcomes, [TargetOutcome::Done, TargetOutcome::Unchanged]);
+    assert_eq!(job.confs(), [on_auto(CONF), on_auto(CONF)]);
+    assert_eq!(
+        heard.logs.borrow()[2..],
+        [
+            "Bottle One: removed D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION",
+            "Bottle Two: unchanged",
+        ]
+    );
+}
+
 /// Rule 4 with an install picked by hand beside a default one: its Wine
 /// still reports the identity after a refused restore, so the bottles keep
 /// it, although the default install reports nothing.

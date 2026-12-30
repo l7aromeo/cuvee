@@ -411,7 +411,7 @@ private func commit(x64: UInt64, x86: UInt64, arm64: UInt64? = nil) -> DxmtCommi
     let page = try runner(model, preview)
     model.setSelected(true, preview, in: .wine)
     let item = try #require(model.reviewItems.first)
-    let bottles = model.familyBottles(of: page).count
+    let bottles = model.identityBottles(of: page).count
     #expect(item.does == "Makes it report the RTX 4090.")
     #expect(item.downloads == nil)
     #expect(bottles > 1)

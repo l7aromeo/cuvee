@@ -143,9 +143,10 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
     #expect(model.run == .finished(Tally(runners: Count(changed: 1), bottles: Count(refused: 3))))
 }
 
-/// Every bottle of the family but "Broken", whose settings cannot be read:
-/// the job would fail on it, so it is left as it is.
-@Test @MainActor func applyTakesTheWholeFamily() async throws {
+/// Every bottle of the family but "Old Games", whose WineD3D takes no
+/// identity, and "Broken", whose settings cannot be read: the job would fail
+/// on it, so it is left as it is.
+@Test @MainActor func applyTakesTheFamilysBottlesThatTakeAnIdentity() async throws {
     let model = await loaded(.allStates)
     // CrossOver holds the earlier scripts' RTX 5090; with Preview on it
     // too, every CrossOver reports one card.
@@ -156,7 +157,7 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
         Issue.record("ticking a runner must plan a Wine job")
         return
     }
-    #expect(bottles.map(\.lastPathComponent) == ["D3DMetal", "Locked", "DXMT", "Old Games"])
+    #expect(bottles.map(\.lastPathComponent) == ["D3DMetal", "Locked", "DXMT"])
 }
 
 // MARK: - Yaagl in Wine jobs

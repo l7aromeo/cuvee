@@ -279,6 +279,166 @@ fn missing_section_is_reported_and_untouched() {
     assert_eq!(b.conf(), conf);
 }
 
+/// Every backend a bottle may be on, by the key it writes: the two that take
+/// the identity, two CrossOver knows besides, one it does not, and `None`
+/// for CrossOver's Auto, which writes no key.
+const BACKENDS: [Option<&str>; 6] = [
+    Some("d3dmetal"),
+    Some("dxmt"),
+    Some("dxvk"),
+    Some("wined3d"),
+    Some("made-up"),
+    None,
+];
+
+/// The line that puts a bottle on `backend`.
+fn backend_line(backend: Option<&str>) -> String {
+    backend
+        .map(|key| format!("\"{BACKEND_KEY}\" = \"{key}\"\n"))
+        .unwrap_or_default()
+}
+
+/// A bottle's settings with `backend`, then `lines` of its environment.
+fn on_backend(backend: Option<&str>, lines: &str) -> String {
+    let backend = backend_line(backend);
+    format!("{BOTTLE_SECTION}\n\n{ENV_SECTION}\n{backend}{lines}\n[ManagedUpdatePolicy]\n")
+}
+
+/// DXMT's NVIDIA extension on, without which set gives a DXMT bottle no
+/// card.
+const EXTENSION_ON: &str = "\"DXMT_ENABLE_NVEXT\" = \"1\"\n";
+
+/// The user's own device id for either backend.
+const OWN_IDS: &str =
+    "\"D3DM_DEVICE_ID\" = \"0x1234\"\n\"DXMT_CONFIG\" = \"dxgi.customDeviceId=1234\"\n";
+
+/// A bottle may be on another backend by the time it is restored than when
+/// it was given the card: what set wrote goes all the same, whichever card
+/// it was, and nothing else does.
+#[test]
+fn unset_takes_out_what_set_wrote_whichever_backend_the_bottle_uses_now() {
+    let every_card_then_auto = Card::ALL.map(|card| (card, None));
+    let a_card_then_every_backend = BACKENDS.map(|now| (Card::Rtx4080, now));
+    for (then, keys) in [
+        ("d3dmetal", [D3DMETAL_ID_KEY, D3DMETAL_NAME_KEY]),
+        ("dxmt", [DXMT_ID_OPTION, DXMT_NAME_OPTION]),
+    ] {
+        for (card, now) in every_card_then_auto
+            .into_iter()
+            .chain(a_card_then_every_backend)
+        {
+            let case = format!("{card:?} for {then}, then {now:?}");
+            let b = B::new(&on_backend(Some(then), EXTENSION_ON));
+            set(&b.bottle(), &FAMILY[card.index()], &FAMILY).unwrap();
+            let moved = b
+                .conf()
+                .replace(&backend_line(Some(then)), &backend_line(now));
+            fs::write(b.dir.path().join(CONFIG_FILE), moved).unwrap();
+            let change = b.unset();
+            assert_eq!(change.skipped, None, "{case}");
+            assert_eq!(change.removed, keys, "{case}");
+            assert_eq!(b.conf(), on_backend(now, EXTENSION_ON), "{case}");
+        }
+    }
+}
+
+/// Half a card for each backend beside the user's own values: the halves
+/// go, of whichever card, and the user's own stay, said as kept.
+#[test]
+fn unset_leaves_the_user_s_own_values_beside_what_set_wrote_for_either_backend() {
+    let own_id = "\"D3DM_DEVICE_ID\" = \"0x1234\"\n";
+    let our_name = "\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4080\"\n";
+    let own_options =
+        "d3d11.preferredMaxFrameRate=60;dxgi.customDeviceDesc=\\\"A card of my own\\\"";
+    let options = |value: &str| format!("\"{DXMT_CONFIG_KEY}\" = \"{value}\"\n");
+    let halves = options(&format!("dxgi.customDeviceId=2B85;{own_options}"));
+    for backend in BACKENDS {
+        let b = B::new(&on_backend(backend, &format!("{own_id}{our_name}{halves}")));
+        assert_eq!(
+            b.unset(),
+            BottleChange {
+                changed: true,
+                removed: vec![D3DMETAL_NAME_KEY.into(), DXMT_ID_OPTION.into()],
+                kept_own: vec![D3DMETAL_ID_KEY.into(), DXMT_NAME_OPTION.into()],
+                ..BottleChange::default()
+            },
+            "{backend:?}"
+        );
+        let left = format!("{own_id}{}", options(own_options));
+        assert_eq!(b.conf(), on_backend(backend, &left), "{backend:?}");
+    }
+}
+
+/// Nothing to take out is nothing to do, not a bottle left alone: no card
+/// ever written, the user's own values, or no environment section at all.
+#[test]
+fn unset_has_nothing_to_do_where_nothing_set_wrote_stands() {
+    let no_section = D3DMETAL_CONF.replace("[EnvironmentVariables]\n", "");
+    let mut cases = vec![(no_section, vec![])];
+    for backend in BACKENDS {
+        cases.push((on_backend(backend, ""), vec![]));
+        cases.push((
+            on_backend(backend, OWN_IDS),
+            vec![D3DMETAL_ID_KEY.to_owned(), DXMT_ID_OPTION.to_owned()],
+        ));
+    }
+    for (conf, kept_own) in cases {
+        let b = B::new(&conf);
+        let nothing = BottleChange {
+            kept_own,
+            ..BottleChange::default()
+        };
+        assert_eq!(b.unset(), nothing, "{conf}");
+        assert_eq!(b.conf(), conf);
+    }
+}
+
+/// A Restore names a bottle on another backend by what the bottle says, so
+/// it says it of every card, whole or in part, and of nothing else.
+#[test]
+fn a_bottle_says_whether_unset_has_something_to_take_out() {
+    let d3dmetal = "\"D3DM_DEVICE_ID\" = \"0x2684\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4090\"\n";
+    let dxmt = "\"DXMT_CONFIG\" = \"dxgi.customDeviceId=2704;dxgi.customDeviceDesc=\\\"NVIDIA GeForce RTX 4080\\\"\"\n";
+    let name_beside_own_id = "\"D3DM_DEVICE_ID\" = \"0x1234\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 5090\"\n";
+    let id_beside_own_option =
+        "\"DXMT_CONFIG\" = \"d3d11.preferredMaxFrameRate=60;dxgi.customDeviceId=2786\"\n";
+    for (lines, says) in [
+        ("", false),
+        (OWN_IDS, false),
+        (d3dmetal, true),
+        (dxmt, true),
+        (name_beside_own_id, true),
+        (id_beside_own_option, true),
+    ] {
+        for backend in BACKENDS {
+            let b = B::new(&on_backend(backend, lines));
+            assert_eq!(b.bottle().identity_restorable, says, "{backend:?}: {lines}");
+            assert_eq!(b.unset().changed, says, "{backend:?}: {lines}");
+            assert!(!b.bottle().identity_restorable, "{backend:?}: {lines}");
+        }
+    }
+    let no_section = D3DMETAL_CONF.replace("[EnvironmentVariables]\n", "");
+    assert!(!B::new(&no_section).bottle().identity_restorable);
+}
+
+/// On Auto, CrossOver may still run a game with D3DMetal, which reads what
+/// an earlier set wrote, so another card's set leaves it. On D3DMetal, it
+/// writes D3DMetal's settings alone.
+#[test]
+fn set_leaves_what_it_wrote_for_a_backend_the_bottle_does_not_use_now() {
+    let d3dmetal = "\"D3DM_DEVICE_ID\" = \"0x2684\"\n";
+    let dxmt = "\"DXMT_CONFIG\" = \"dxgi.customDeviceId=2684\"\n";
+    for backend in [Some("dxvk"), Some("wined3d"), Some("made-up"), None] {
+        let conf = on_backend(backend, &format!("{d3dmetal}{dxmt}"));
+        let b = B::new(&conf);
+        assert!(b.set().skipped.is_some(), "{backend:?}");
+        assert_eq!(b.conf(), conf, "{backend:?}");
+    }
+    let b = B::new(&on_backend(Some("d3dmetal"), dxmt));
+    assert_eq!(b.set().removed, Vec::<String>::new());
+    assert!(b.conf().contains(dxmt), "{}", b.conf());
+}
+
 #[test]
 fn folder_without_cxbottle_conf_is_not_a_bottle() {
     let dir = tempdir();
@@ -360,6 +520,7 @@ fn broken_reason(root: &Path) -> String {
     assert_eq!(broken.dir, root.join("Broken"));
     assert_eq!(broken.backend, Backend::Unset);
     assert!(!broken.nvidia_extension);
+    assert!(!broken.identity_restorable);
     assert_eq!(
         broken.identity,
         BottleIdentity::NotApplicable {

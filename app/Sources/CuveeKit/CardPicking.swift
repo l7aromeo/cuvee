@@ -1,3 +1,4 @@
+import CuveeBackend
 import Foundation
 
 extension AppModel {
@@ -77,27 +78,68 @@ extension AppModel {
         return Set(family.map(\.card)).count > 1 ? family : nil
     }
 
-    /// The bottles a GPU identity job on `runner` gives the identity: every
-    /// bottle of its family, or none while the family's runners pick
-    /// different cards.
-    func identityBottles(of runner: Runner) -> [URL] {
-        cardConflict(of: runner.kind) == nil ? familyBottles(of: runner) : []
+    /// Whether `bottle` takes the GPU identity from `runner`: its backend
+    /// takes one and `runner`'s page shows it. A bottle on another backend, as
+    /// on CrossOver's Auto, or an Arm bottle `runner` cannot run has no switch
+    /// there, so a job that named it would warn of a bottle left alone that
+    /// nobody can turn on.
+    private func takesIdentity(_ bottle: Bottle, from runner: Runner) -> Bool {
+        bottle.backend.takesIdentity && runner.runs(bottle)
     }
 
-    /// The sentence each page of the family shows while its runners pick
+    /// The bottles a GPU identity job on `runner` gives the identity, none
+    /// while the family's runners pick different cards.
+    func identityBottles(of runner: Runner) -> [URL] {
+        cardConflict(of: runner.kind) == nil
+            ? familyBottles(of: runner.kind).filter { takesIdentity($0, from: runner) }.map(\.path) : []
+    }
+
+    /// What the Log says as `job` starts of the bottles an Apply of the GPU
+    /// identity leaves out: each once, with why its runner cannot run it, or
+    /// the engine's reason why its backend takes none. Nothing while the
+    /// family's runners pick different cards, since the job then leaves every
+    /// bottle as it is.
+    func leftOutLines(of job: Job) -> [String] {
+        guard case .applyWineIdentity(let path, _, _) = job,
+            let runner = runners.first(where: { $0.path == path }), cardConflict(of: runner.kind) == nil
+        else { return [] }
+        return familyBottles(of: runner.kind).compactMap { bottle in
+            guard runner.runs(bottle) else {
+                return bottleLeftAlone(name: bottle.name, reason: runner.cannotRunArmBottles)
+            }
+            guard !bottle.backend.takesIdentity, case .notApplicable(let reason) = bottle.identity else { return nil }
+            return bottleLeftAlone(name: bottle.name, reason: reason)
+        }
+    }
+
+    /// The bottles a GPU identity Restore of `runner` concerns: those its
+    /// Apply would name, and any other that holds some of the identity, as
+    /// from a backend it used before. Bottles keep it while Wine of another
+    /// CrossOver reports it, so the others are named only once none does:
+    /// before, the job could only say that it left them alone.
+    func identityRestoreBottles(of runner: Runner) -> [URL] {
+        let stillReported = runners.contains {
+            $0.kind == runner.kind && $0.path != runner.path && hasRestore(runner: $0, in: .wine)
+        }
+        return familyBottles(of: runner.kind).filter {
+            takesIdentity($0, from: runner) || ($0.identityRestorable && !stillReported)
+        }.map(\.path)
+    }
+
+    /// The sentence `runner`'s page shows while its family's runners pick
     /// different cards: who picks which, or with no pick, what its Wine is
-    /// patched as, and what the bottles hold, as read from disk. A bottle
-    /// whose settings cannot be read holds nothing known and says so on its
-    /// own row.
-    public func cardConflictNote(of kind: RunnerKind) -> String? {
-        guard let conflict = cardConflict(of: kind) else { return nil }
+    /// patched as, and what the bottles on the page hold, as read from disk.
+    /// A bottle whose settings cannot be read holds nothing known and says so
+    /// on its own row; one whose backend takes no identity holds no card.
+    public func cardConflictNote(on runner: Runner) -> String? {
+        guard let conflict = cardConflict(of: runner.kind) else { return nil }
         let picked = conflict.map { runner, card in
             picks[runner.path] == nil && heldCard(of: runner) == card
                 ? "\(runner.name) is patched as the \(card.title)" : "\(runner.name) picks the \(card.title)"
         }
-        return "Bottles are shared by every \(kind.title) and hold one card. "
+        return "Bottles are shared by every \(runner.kind.title) and hold one card. "
             + Self.sentenceList(picked) + ", so Apply leaves the bottles' identity as it is. "
-            + Self.holding(bottles.filter { $0.runner == kind && $0.unreadable == nil }.map(\.card))
+            + Self.holding(familyBottles(of: runner.kind).filter { takesIdentity($0, from: runner) }.map(\.card))
     }
 
     /// What bottles holding `cards` hold, in one sentence; nil is a bottle

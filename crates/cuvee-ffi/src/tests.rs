@@ -1194,6 +1194,7 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
         own_frame_pacing: Some(false),
         identity: core::BottleIdentity::Set,
         card: Some(core::Card::Rtx4080),
+        identity_restorable: true,
         family: core::RunnerKind::CrossOver,
         arch: core::Arch::Arm,
         trusts_cuvee_ca: core::FileState::Patched,
@@ -1217,6 +1218,7 @@ fn a_bottle_carries_its_trust_its_switch_and_whose_copy_each_dll_is() {
     assert_eq!(bottle.unreadable.as_deref(), Some("made-up reason"));
     assert_eq!(bottle.trusts_cuvee_ca, FileState::Patched);
     assert_eq!(bottle.card, Some(Card::Rtx4080));
+    assert!(bottle.identity_restorable);
     assert_eq!(bottle.dxmt_card, Some(Card::Rtx4070));
     assert_eq!(bottle.arch, Arch::Arm);
     assert!(bottle.nvidia_extension_added);
@@ -2757,6 +2759,15 @@ fn gptk_s_words_are_the_engine_s() {
 #[test]
 fn dxmt_s_nvapi_as_shipped_is_said_with_the_engine_s_reason() {
     assert_eq!(crate::nvapi_as_shipped_why(), cuvee_core::NVAPI_AS_SHIPPED);
+}
+
+/// What the engine logs of a bottle its GPU identity job left alone.
+#[test]
+fn a_bottle_left_out_is_logged_in_the_engine_s_words() {
+    assert_eq!(
+        crate::bottle_left_alone("Games".into(), "DXVK has no GPU identity setting".into()),
+        "Bottle Games: left alone: DXVK has no GPU identity setting"
+    );
 }
 
 #[test]
