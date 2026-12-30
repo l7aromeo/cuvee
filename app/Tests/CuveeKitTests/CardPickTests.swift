@@ -261,10 +261,15 @@ import Testing
 
 // MARK: - Bottles every CrossOver shares
 
+/// The note on the first CrossOver's page.
+@MainActor private func conflictNote(_ model: AppModel) -> String? {
+    model.runners.first { $0.kind == .crossover }.flatMap(model.cardConflictNote(on:))
+}
+
 @Test @MainActor func bottlesGetTheIdentityWhileEveryCrossOverPicksTheSameCard() async throws {
     let model = await loaded(.twoCrossOvers, picks: [Sample.crossOver: .rtx5090, Sample.crossOverPreview: .rtx5090])
     #expect(model.cardConflict(of: .crossover) == nil)
-    #expect(model.cardConflictNote(of: .crossover) == nil)
+    #expect(conflictNote(model) == nil)
     model.setSelected(true, Sample.crossOver, in: .wine)
     guard case .applyWineIdentity(_, let bottles, let card) = model.plannedJobs().first else {
         Issue.record("a ticked GPU identity must plan its job")
@@ -280,7 +285,7 @@ import Testing
     #expect(model.plannedJobs() == [.applyWineIdentity(runner: Sample.crossOver, bottles: [], card: .rtx4090)])
     // Every bottle in the sample holds the RTX 5090, as read from disk.
     #expect(
-        model.cardConflictNote(of: .crossover)
+        conflictNote(model)
             == "Bottles are shared by every CrossOver and hold one card. CrossOver picks the RTX 4090 and "
             + "CrossOver Preview picks the RTX 5090, so Apply leaves the bottles' identity as it is. "
             + "They hold the RTX 5090.")
@@ -292,7 +297,7 @@ import Testing
     // of Cuvee's whole.
     let model = await loaded(.allStates, picks: [Sample.crossOver: .rtx4090, Sample.crossOverPreview: .rtx4080])
     #expect(
-        model.cardConflictNote(of: .crossover)
+        conflictNote(model)
             == "Bottles are shared by every CrossOver and hold one card. CrossOver picks the RTX 4090 and "
             + "CrossOver Preview picks the RTX 4080, so Apply leaves the bottles' identity as it is. "
             + "They hold no card of Cuvee's.")
@@ -302,7 +307,7 @@ import Testing
     // allStates: CrossOver holds the earlier scripts' RTX 5090, unpicked.
     let model = await loaded(.allStates, picks: [Sample.crossOverPreview: .rtx4080])
     #expect(
-        model.cardConflictNote(of: .crossover)
+        conflictNote(model)
             == "Bottles are shared by every CrossOver and hold one card. CrossOver is patched as the RTX 5090 and "
             + "CrossOver Preview picks the RTX 4080, so Apply leaves the bottles' identity as it is. "
             + "They hold no card of Cuvee's.")
@@ -316,7 +321,7 @@ import Testing
         cardStore: MemoryCardStore([Sample.crossOverPreview: .rtx5090]), isSampleData: true)
     await model.refresh()
     #expect(model.bottles.contains { $0.unreadable != nil })
-    #expect(model.cardConflictNote(of: .crossover)?.hasSuffix("They hold the RTX 5090.") == true)
+    #expect(conflictNote(model)?.hasSuffix("They hold the RTX 5090.") == true)
 }
 
 extension PreviewEngine {

@@ -1025,6 +1025,9 @@ extension Runner {
         bottle.runner == kind && (bottle.arch != .arm || armBottles)
     }
 
+    /// Why it leaves out an Arm bottle of its family, as a clause.
+    var cannotRunArmBottles: String { "\(nameWithRelease) can't run Arm bottles" }
+
     /// What lib/apple_crossarchitecture holds, for the GPTK row's details.
     public var gptkCrossArchitectureNote: String? {
         guard let cross = gptkCrossArchitecture else { return nil }

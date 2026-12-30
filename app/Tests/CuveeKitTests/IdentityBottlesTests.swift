@@ -3,10 +3,10 @@ import Testing
 
 @testable import CuveeKit
 
-// Which bottles a GPU identity job names. A bottle whose backend takes no
-// identity, as on CrossOver's Auto, has no switch and mostly no row: an Apply
-// leaves it out and the Log says why, and a Restore names it only while
-// something Cuvee wrote for an earlier backend still stands in it.
+// Which bottles a GPU identity job names: those the runner's page shows whose
+// backend takes the identity. An Apply leaves out the rest, such as one on
+// CrossOver's Auto or an Arm bottle the CrossOver cannot run, and the Log says
+// why. A Restore names one of those only to take out what Cuvee wrote in it.
 
 /// Runners and bottles the test sets, and identity jobs that end as the
 /// engine ends them: a bottle whose backend takes no identity is left alone
@@ -77,18 +77,25 @@ private let crossOver = Runner(
 private let preview = Runner(
     kind: .crossover, name: "CrossOver Preview", path: Sample.crossOverPreview, version: nil, wine: .patched,
     card: .rtx5090)
+/// The same with its own Wine, which runs Arm bottles too.
+private let previewWithArmWine = Runner(
+    kind: .crossover, name: "CrossOver Preview", path: Sample.crossOverPreview, version: nil, wine: .original,
+    armBottles: true)
 
 private func bottle(
     _ name: String, _ backend: GraphicsBackend, _ identity: BottleIdentity = .notSet, card: Card? = nil,
-    restorable: Bool = false
+    restorable: Bool = false, arch: BottleArch = .intel
 ) -> Bottle {
     Bottle(
-        name: name, path: Sample.bottleRoot.appending(path: name), runner: .crossover, backend: backend,
+        name: name, path: Sample.bottleRoot.appending(path: name), runner: .crossover, arch: arch, backend: backend,
         identity: identity, card: card, identityRestorable: restorable)
 }
 
 /// The engine's reason for a bottle on CrossOver's Auto.
 private let noBackend = "the bottle sets no graphics backend"
+
+/// The engine's reason for a bottle on DXMT with its NVIDIA extension off.
+private let noExtension = "DXMT without its NVIDIA extension (DXMT_ENABLE_NVEXT=1) presents no NVIDIA card"
 
 /// A bottle on CrossOver's Auto; `restorable` when it still holds what
 /// Cuvee wrote for an earlier backend.
@@ -142,14 +149,13 @@ private func applyIdentity(_ model: AppModel, to runner: Runner = crossOver) asy
 /// The page shows a DXMT bottle, and the user can turn its extension on, so
 /// it goes on being named and told of.
 @Test @MainActor func aDXMTBottleWithoutItsExtensionIsStillNamedAndToldOf() async {
-    let why = "DXMT without its NVIDIA extension (DXMT_ENABLE_NVEXT=1) presents no NVIDIA card"
-    let dxmt = bottle("DXMT", .dxmt, .notApplicable(reason: why))
+    let dxmt = bottle("DXMT", .dxmt, .notApplicable(reason: noExtension))
     let shelf = Shelf(bottles: [dxmt])
     let model = await loaded(shelf)
     await applyIdentity(model)
     #expect(shelf.jobs == [.applyWineIdentity(runner: crossOver.path, bottles: [dxmt.path], card: .rtx5090)])
     #expect(model.run == .finished(Tally(runners: Count(changed: 1), bottles: Count(refused: 1))))
-    #expect(model.identityBottleProblems(of: crossOver) == ["DXMT: left alone: \(why)"])
+    #expect(model.identityBottleProblems(of: crossOver) == ["DXMT: left alone: \(noExtension)"])
     // Its line in the Log is the engine's to write, and this engine writes
     // none.
     #expect(!model.log.contains { $0.text.contains("left alone:") })
@@ -164,6 +170,31 @@ private func applyIdentity(_ model: AppModel, to runner: Runner = crossOver) asy
     await applyIdentity(model)
     #expect(shelf.jobs == [.applyWineIdentity(runner: crossOver.path, bottles: [], card: .rtx5090)])
     #expect(model.run == .finished(Tally(changed: 1)))
+}
+
+/// The page of a CrossOver without Arm Wine shows no Arm bottle, whether it
+/// could take the identity or not; a CrossOver that runs them names them.
+@Test @MainActor func anApplyNamesAnArmBottleOnlyOnACrossOverThatRunsIt() async throws {
+    let games = bottle("Games", .d3dmetal)
+    let armD3DMetal = bottle("Arm D3DMetal", .d3dmetal, arch: .arm)
+    let armDXMT = bottle("Arm DXMT", .dxmt, .notApplicable(reason: noExtension), arch: .arm)
+    let shelf = Shelf(runners: [crossOver, previewWithArmWine], bottles: [games, armD3DMetal, armDXMT])
+    let model = await loaded(shelf, picks: [previewWithArmWine.path: .rtx5090])
+    await applyIdentity(model)
+    #expect(shelf.jobs == [.applyWineIdentity(runner: crossOver.path, bottles: [games.path], card: .rtx5090)])
+    #expect(model.run == .finished(Tally(runners: Count(changed: 1), bottles: Count(changed: 1))))
+    #expect(model.identityBottleProblems(of: crossOver).isEmpty)
+    let cannotRunIt = "left alone: CrossOver can't run Arm bottles"
+    #expect(
+        try #require(model.history.last).lines.dropFirst().map(\.text) == [
+            "Bottle Arm D3DMetal: \(cannotRunIt)", "Bottle Arm DXMT: \(cannotRunIt)",
+            "Finished: 1 changed; bottles: 1 changed",
+        ])
+    await applyIdentity(model, to: previewWithArmWine)
+    let all = [games.path, armD3DMetal.path, armDXMT.path]
+    #expect(shelf.jobs.last == .applyWineIdentity(runner: previewWithArmWine.path, bottles: all, card: .rtx5090))
+    #expect(model.run == .finished(Tally(runners: Count(changed: 1), bottles: Count(changed: 2, refused: 1))))
+    #expect(model.identityBottleProblems(of: previewWithArmWine) == ["Arm DXMT: left alone: \(noExtension)"])
 }
 
 // MARK: - The Log
@@ -215,29 +246,48 @@ private func applyIdentity(_ model: AppModel, to runner: Runner = crossOver) asy
     #expect(!model.log.contains { $0.text.contains("Clean") })
 }
 
+/// A bottle the page does not show is named to have what Cuvee wrote taken
+/// out, never to be told that it keeps it because another CrossOver still
+/// reports the identity: the last Restore takes it out.
+@Test(arguments: [PatchState.patched, .patchedUnsigned, .partlyPatched, .patchedEarlierIdentity, .original])
+@MainActor func aRestoreNamesABottleThePageLeavesOutOnceNoOtherCrossOverReportsTheIdentity(_ other: PatchState) async {
+    var preview = previewWithArmWine
+    preview.wine = other
+    let shown = bottle("Shown", .d3dmetal, .set, card: .rtx5090, restorable: true)
+    let arm = bottle("Arm", .d3dmetal, .set, card: .rtx5090, restorable: true, arch: .arm)
+    let left = onAuto("Left", restorable: true)
+    let shelf = Shelf(
+        runners: [crossOver, preview], bottles: [shown, arm, bottle("Clean Arm", .dxmt, arch: .arm), left])
+    let model = await loaded(shelf)
+    await model.restore(crossOver.path, in: .wine)
+    let named = other == .original ? [shown.path, arm.path, left.path] : [shown.path]
+    #expect(shelf.jobs == [.restoreWineIdentity(runner: crossOver.path, bottles: named)])
+}
+
+/// Why the engine leaves a bottle alone where a CrossOver was patched since
+/// Cuvee last looked.
 private let stillReported = "Left alone, because Wine of CrossOver Preview still reports the identity."
 
-/// The bottle keeps the identity while another CrossOver reports it, and
-/// the row says so. Once the runner is patched again there is nothing to
-/// tell: the Apply leaves the bottle out.
+/// The row says why a bottle was left alone. Once the runner is patched
+/// again there is nothing to tell: the Apply leaves the bottle out.
 @Test @MainActor func whatARestoreSaidOfABottleGoesOnceAnApplyLeavesItOut() async {
     let left = onAuto("Left", restorable: true)
-    let shelf = Shelf(runners: [crossOver, preview], bottles: [left])
-    let model = await loaded(shelf)
+    let shelf = Shelf(runners: [crossOver, previewWithArmWine], bottles: [left])
+    let model = await loaded(shelf, picks: [previewWithArmWine.path: .rtx5090])
     shelf.refusal = stillReported
     await model.restore(crossOver.path, in: .wine)
     #expect(model.run == .finished(Tally(runners: Count(changed: 1), bottles: Count(refused: 1))))
     #expect(model.identityBottleProblems(of: crossOver) == ["Left: left alone: \(stillReported)"])
     // Neither a job of another section nor another runner's speaks for it.
     await model.restore(crossOver.path, in: .dxmt)
-    await applyIdentity(model, to: preview)
+    await applyIdentity(model, to: previewWithArmWine)
     #expect(model.identityBottleProblems(of: crossOver) == ["Left: left alone: \(stillReported)"])
     await applyIdentity(model)
     #expect(model.identityBottleProblems(of: crossOver).isEmpty)
 }
 
 @Test @MainActor func whatARestoreSaidOfABottleGoesOnceACheckFindsTheIdentityGone() async {
-    let shelf = Shelf(runners: [crossOver, preview], bottles: [onAuto("Left", restorable: true)])
+    let shelf = Shelf(bottles: [onAuto("Left", restorable: true)])
     let model = await loaded(shelf)
     shelf.refusal = stillReported
     await model.restore(crossOver.path, in: .wine)
@@ -281,5 +331,15 @@ private let stillReported = "Left alone, because Wine of CrossOver Preview still
         runners: [crossOver, preview],
         bottles: [bottle("D3DMetal", .d3dmetal, .set, card: .rtx5090), onAuto("Steam")])
     let model = await loaded(shelf, picks: [preview.path: .rtx4080])
-    #expect(model.cardConflictNote(of: .crossover)?.hasSuffix("They hold the RTX 5090.") == true)
+    #expect(model.cardConflictNote(on: crossOver)?.hasSuffix("They hold the RTX 5090.") == true)
+}
+
+/// Nor does an Arm bottle, on the page of a CrossOver that cannot run it.
+@Test @MainActor func anArmBottleCountsTowardWhatTheBottlesHoldOnlyWhereItIsShown() async {
+    let shelf = Shelf(
+        runners: [crossOver, previewWithArmWine],
+        bottles: [bottle("D3DMetal", .d3dmetal, .set, card: .rtx5090), bottle("Arm", .dxmt, arch: .arm)])
+    let model = await loaded(shelf, picks: [previewWithArmWine.path: .rtx4080])
+    #expect(model.cardConflictNote(on: crossOver)?.hasSuffix("They hold the RTX 5090.") == true)
+    #expect(model.cardConflictNote(on: previewWithArmWine)?.hasSuffix("Each keeps the card it holds.") == true)
 }

@@ -2205,7 +2205,7 @@ public final class AppModel {
     /// when none is left off.
     public func hiddenArmBottlesNote(on runner: Runner) -> String? {
         let hidden = hiddenArmBottles(on: runner).map(\.name)
-        let why = "\(runner.nameWithRelease) can't run Arm bottles."
+        let why = "\(runner.cannotRunArmBottles)."
         switch hidden.count {
         case 0: return nil
         case 1: return "\(hidden[0]) is not shown: \(why)"
