@@ -12,7 +12,9 @@ publish = false
 [workspace.dependencies]
 cuvee-core = { path = "crates/cuvee-core" }
 thiserror = "2"
-uniffi = "0.33"
+# Without its defaults: they read Cargo's metadata, which only the generator
+# needs, and would come along into the app.
+uniffi = { version = "0.33", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
