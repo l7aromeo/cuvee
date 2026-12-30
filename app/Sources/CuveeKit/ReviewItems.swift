@@ -87,6 +87,8 @@ extension AppModel {
                 does: fixes ? Self.rayTracingFixes : Self.rayTracingLeaves, downloads: nil,
                 replaces: fixes ? Self.rayTracingChanges : Self.rayTracingPutsBack,
                 keeps: fixes ? Self.switchKeeps : nil, cannotKeep: nil)
+        case .frameGeneration: return frameGenerationReviewItem(key, of: runner)
+        case .framePacing: return framePacingReviewItem(key, of: runner)
         }
     }
 

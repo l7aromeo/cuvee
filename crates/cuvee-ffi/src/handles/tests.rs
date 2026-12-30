@@ -26,6 +26,7 @@ fn an_engine_says_whether_it_keeps_a_signing_chain() {
         home.to_string_lossy().into_owned(),
         Vec::new(),
         Arc::new(NoKey),
+        crate::tests::MACOS,
     );
     assert!(!engine.has_signing_chain());
     keep_signing_chain(&home);

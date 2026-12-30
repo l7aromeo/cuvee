@@ -48,10 +48,16 @@ private final class World: Sendable {
     /// The made-up Yaagl folder's name for its Wine build.
     static let yaaglWineTag = "1.0-made-up"
 
+    /// The macOS the engine runs as, one whose D3DMetal keeps DLSS on, so
+    /// no answer depends on the Mac running the tests.
+    static let macOSMajor: UInt32 = 26
+
     var engine: CuveeEngine { engine(keys: Keys()) }
 
     func engine(keys: Keys) -> CuveeEngine {
-        CuveeEngine.inFolders(home: Self.path(home), applications: [Self.path(applications)], keyStore: keys)
+        CuveeEngine.inFolders(
+            home: Self.path(home), applications: [Self.path(applications)], keyStore: keys,
+            macosMajor: Self.macOSMajor)
     }
 
     deinit {

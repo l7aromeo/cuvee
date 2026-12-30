@@ -8,11 +8,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cuvee_cpu::ray_tracing::FILE;
+use cuvee_cpu::front::FILE;
 use cuvee_cpu::settings::{self, Settings};
 use mach2::loader::mach_header_64;
 
-use crate::{held_cache, ray_tracing, shader_cache};
+use crate::{front, held_cache, shader_cache};
 
 /// `CUVEE_TRACE` set: each part says what it did.
 static TRACE: AtomicBool = AtomicBool::new(false);
@@ -53,8 +53,8 @@ extern "C" fn constructor() {
     if let Some(place) = held {
         held_cache::put_back(&place);
     }
-    if let (Some(digest), Some(library)) = (settings.ray_tracing, library()) {
-        ray_tracing::open_first(&library.with_file_name(FILE), digest);
+    if let (Some(digest), Some(library)) = (settings.d3dmetal, library()) {
+        front::open_first(&library.with_file_name(FILE), digest);
     }
 }
 

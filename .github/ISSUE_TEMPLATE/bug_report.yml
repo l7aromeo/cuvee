@@ -50,6 +50,7 @@ body:
         - Patch DXMT
         - DXMT in bottles
         - What games see
+        - A switch in Fixes and features, such as Multi frame generation
         - Running Wine processes and Force Quit
         - Cuvee updating itself
         - Restore

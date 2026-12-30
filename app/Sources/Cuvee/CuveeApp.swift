@@ -157,7 +157,7 @@ extension LaunchArguments {
     @MainActor
     static func tickEverything(in model: AppModel) async {
         await model.sessionLoaded()
-        // The Game compatibility switches only turn on, or put right what is
+        // The Fixes and features switches only turn on, or put right what is
         // in place: off would undo a change.
         for section in AppModel.switchSections {
             for runner in model.runners(in: section) {

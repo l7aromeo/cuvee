@@ -12,8 +12,8 @@
 //!   Software Developer's Manual, combined volumes.
 //! - The shader part, [`shader_cache`], raises the limit of what Metal keeps
 //!   of a program's compiled shaders.
-//! - The ray tracing part, [`ray_tracing`], puts Cuvee's own library in front
-//!   of Apple's D3DMetal.
+//! - The front part, [`front`], has Apple's D3DMetal opened through Cuvee's
+//!   second library, which reads the same file for the parts of its own.
 //!
 //! Every choice is made here, by pure functions over plain values; the shim,
 //! `cuvee-cpu-shim`, only reads and writes the process.
@@ -23,10 +23,10 @@
 pub mod cpuid;
 pub mod debug;
 pub mod fault;
+pub mod front;
 pub mod held_cache;
 pub mod insn;
 pub mod memory;
-pub mod ray_tracing;
 pub mod service;
 pub mod settings;
 pub mod shader_cache;

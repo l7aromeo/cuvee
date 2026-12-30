@@ -23,7 +23,7 @@ public struct JobProgress: Sendable, Equatable, Identifiable {
     public internal(set) var steps: [String] = []
     public internal(set) var state: State = .waiting
 
-    /// "Restore DXMT", "Game Porting Toolkit"; a Game compatibility
+    /// "Restore DXMT", "Game Porting Toolkit"; a Fixes and features
     /// switch's undo says what it does.
     public var title: String {
         switch (section, isRestore) {
@@ -33,6 +33,8 @@ public struct JobProgress: Sendable, Equatable, Identifiable {
         case (.videoDecoder, true): Self.videoDecoderAsShipped
         case (.shaderCache, true): Self.shaderCacheOff
         case (.rayTracing, true): Self.rayTracingOff
+        case (.frameGeneration, true): Self.frameGenerationOff
+        case (.framePacing, true): Self.framePacingOn
         case (_, true): "Restore \(section.title)"
         case (_, false): section.title
         }
@@ -44,6 +46,8 @@ public struct JobProgress: Sendable, Equatable, Identifiable {
     static let videoDecoderAsShipped = "Put CrossOver's video decoder back"
     static let shaderCacheOff = "Keep macOS's own 1 GB of compiled shaders"
     static let rayTracingOff = "Stop fixing ray tracing crashes"
+    static let frameGenerationOff = "Turn off multi frame generation"
+    static let framePacingOn = "Pace frames to the display again"
 }
 
 /// One finished run, as Activity lists it, with the log lines written
@@ -113,8 +117,10 @@ extension AppModel {
         case .applyWineIdentity, .installGPTK, .installDXMT: false
         case .setWineloaderHidden(_, let hidden): !hidden
         case .setLauncherEnv(_, let on), .setCPUFeatures(_, let on), .setVideoDecoder(_, let on),
-            .setRayTracing(_, let on):
+            .setRayTracing(_, let on), .setFrameGeneration(_, let on):
             !on
+        // Restoring puts the default, paced frames, back.
+        case .setFramePacing(_, let paced): paced
         case .setShaderCache(_, let size): size == nil
         }
     }

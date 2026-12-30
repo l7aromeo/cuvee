@@ -198,6 +198,18 @@ pub(crate) fn codesign_verify_apple(path: &Path) -> io::Result<Program> {
     Ok(Program(command))
 }
 
+/// `codesign` checking that the program of the app at `path` is as it was
+/// signed and meets `requirement`, the app's other files left aside; it only
+/// reads.
+pub(crate) fn codesign_verify_program(path: &Path, requirement: &str) -> io::Result<Program> {
+    let mut command = Command::new(CODESIGN);
+    command
+        .args(["--verify", "--ignore-resources"])
+        .arg(format!("-R={requirement}"))
+        .arg(whole(path)?);
+    Ok(Program(command))
+}
+
 /// `perl -c` compiling the script at `path` without running it, to check
 /// a changed copy before it replaces the original. It writes nothing,
 /// though compiling runs the script's `BEGIN` blocks and loads the modules

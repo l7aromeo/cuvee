@@ -1,4 +1,4 @@
-//! What each switch of the Game compatibility row reaches on one runner: the
+//! What each switch of the Fixes and features row reaches on one runner: the
 //! kinds of bottle it changes something for, and the graphics layer where it
 //! works with one alone.
 //!
@@ -67,7 +67,7 @@ impl Reach {
     }
 }
 
-/// What every switch of the Game compatibility row reaches on one
+/// What every switch of the Fixes and features row reaches on one
 /// CrossOver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reaches {
@@ -77,6 +77,7 @@ pub struct Reaches {
     pub shader_cache: Reach,
     pub ray_tracing: Reach,
     pub video_decoder: Reach,
+    pub frame_generation: Reach,
 }
 
 #[cfg(test)]

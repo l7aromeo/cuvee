@@ -286,7 +286,11 @@ fn a_program_that_changes_a_path_off_the_disk_is_refused() {
     for (program, result) in programs(&out, &inside) {
         assert!(result.is_ok(), "{program}: {result:?}");
     }
-    for verify in [codesign_verify(&out), codesign_verify_apple(&out)] {
+    for verify in [
+        codesign_verify(&out),
+        codesign_verify_apple(&out),
+        codesign_verify_program(&out, "anchor apple"),
+    ] {
         verify.unwrap();
     }
 }
@@ -303,8 +307,12 @@ fn a_program_is_handed_only_full_paths() {
     }));
     results.push(("codesign_verify", codesign_verify(option)));
     results.push(("codesign_verify_apple", codesign_verify_apple(option)));
+    results.push((
+        "codesign_verify_program",
+        codesign_verify_program(option, "anchor apple"),
+    ));
     results.push(("diskutil_info", diskutil_info(option)));
-    assert_eq!(results.len(), 14);
+    assert_eq!(results.len(), 15);
     for (program, result) in results {
         let error = result.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{program}");

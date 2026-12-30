@@ -115,10 +115,10 @@ const NO_ROOT: &str = "Cuvee's signing root could not be read, so it was left as
 /// DLSS setting checks Python's mac_ver against 16, which is macOS 26
 /// under SYSTEM_VERSION_COMPAT; below it CrossOver keeps D3DMetal's DLSS
 /// off, and so does Cuvee.
-pub(super) const METALFX_MACOS: u32 = 26;
+pub(crate) const METALFX_MACOS: u32 = 26;
 /// Why a bottle step leaves D3DMetal's DLSS switches alone below
 /// [`METALFX_MACOS`].
-pub(super) const DLSS_NEEDS_MACOS: &str = "DLSS needs macOS 26; CrossOver keeps it off here.";
+pub(crate) const DLSS_NEEDS_MACOS: &str = "DLSS needs macOS 26; CrossOver keeps it off here.";
 /// Why a bottle step leaves them alone when the version cannot be read.
 const DLSS_MACOS_UNKNOWN: &str =
     "DLSS needs macOS 26, and this Mac's version could not be read, so it was left off.";
@@ -888,7 +888,7 @@ impl Engine {
     }
 
     /// Why DLSS stays off on this Mac, if it does.
-    fn dlss_unavailable(&self) -> Option<&'static str> {
+    pub(super) fn dlss_unavailable(&self) -> Option<&'static str> {
         match self.macos_major {
             Some(major) if major >= METALFX_MACOS => None,
             Some(_) => Some(DLSS_NEEDS_MACOS),

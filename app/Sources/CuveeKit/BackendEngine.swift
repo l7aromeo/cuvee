@@ -143,6 +143,13 @@ public struct BackendEngine: PatchEngine {
         }
     }
 
+    public func libraryHold() async -> LibraryHold? {
+        // A missing engine reads nothing; the full check reports it.
+        try? await call { engine in
+            LibraryHold(libraryWorks: engine.d3dmetalLibraryWorks(), kind: .ofThisProcess())
+        }
+    }
+
     public func checkPick(_ url: URL) async throws {
         let path = Self.path(of: url)
         try await call { engine in try engine.checkPick(path: path) }
@@ -435,6 +442,18 @@ public struct BackendEngine: PatchEngine {
                     report.runner.wine.files.removeAll {
                         if case .unrecognised = $0.after { true } else { false }
                     }
+                    Self.yieldNotes(of: report, to: continuation)
+                }
+            case .setFrameGeneration(let runner, let on):
+                let runner = Self.path(of: runner)
+                work = {
+                    let report = try engine.setFrameGeneration(runner: runner, on: on, listener: listener)
+                    Self.yieldNotes(of: report, to: continuation)
+                }
+            case .setFramePacing(let runner, let paced):
+                let runner = Self.path(of: runner)
+                work = {
+                    let report = try engine.setFramePacing(runner: runner, paced: paced, listener: listener)
                     Self.yieldNotes(of: report, to: continuation)
                 }
             case .setRayTracing(let runner, let on):
@@ -797,6 +816,7 @@ extension BackendEngine {
                 ?? [],
             unknownSwitchFiles: [runner.wineloader, runner.launcherEnv].flatMap { unknownFiles($0?.files ?? []) },
             shaderCache: runner.shaderCache.map(shaderCache), rayTracing: runner.rayTracing.map(rayTracing),
+            frameGeneration: runner.frameGeneration.map(frameGeneration),
             switchReach: runner.reach.map(switchReach) ?? [:],
             blockers: runner.blockers.map(blocker)
         )
@@ -987,6 +1007,8 @@ extension BackendEngine {
             dxmtCard: bottle.dxmtCard.map(card),
             nvidiaExtension: bottle.nvidiaExtension,
             nvidiaExtensionAdded: bottle.nvidiaExtensionAdded,
+            ownFrameGeneration: bottle.ownFrameGeneration,
+            ownFramePacing: bottle.ownFramePacing,
             restorable: Set(bottle.restorable.map(copier)),
             unreadable: bottle.unreadable
         )
@@ -1119,6 +1141,7 @@ extension BackendEngine {
             .wineloader: switchReach(found.wineloader), .launcherEnv: switchReach(found.launcherEnv),
             .cpuFeatures: switchReach(found.cpuFeatures), .videoDecoder: switchReach(found.videoDecoder),
             .shaderCache: switchReach(found.shaderCache), .rayTracing: switchReach(found.rayTracing),
+            .frameGeneration: switchReach(found.frameGeneration),
         ]
     }
 
@@ -1132,18 +1155,29 @@ extension BackendEngine {
         return SwitchReach(intel: found.intel, arm: found.arm, layer: layer)
     }
 
-    /// The ray tracing fix. Where no bottle can get it, its state reads as
-    /// the one line that says why; where all it needs is another D3DMetal,
-    /// CrossOver's files are still its own.
+    static func frameGeneration(_ found: CuveeBackend.FrameGeneration) -> FrameGeneration {
+        var found = FrameGeneration(
+            state: state(found.report.summary), unpaced: state(found.unpaced.summary), intel: cover(found.intel),
+            arm: cover(found.arm), dlssOff: found.dlssOff)
+        found.state = frontState(of: found)
+        return found
+    }
+
     static func rayTracing(_ found: CuveeBackend.RayTracing) -> RayTracing {
         var fix = RayTracing(state: state(found.report.summary), intel: cover(found.intel), arm: cover(found.arm))
-        if case .unsupported = fix.state, let why = fix.unavailable {
-            fix.state = fix.onlyNeedsD3DMetal ? .original : .unsupported(reason: why)
-        }
+        fix.state = frontState(of: fix)
         return fix
     }
 
-    private static func cover(_ cover: RayTracingCover) -> RayTracing.Cover {
+    /// The state of a switch in front of D3DMetal. Where no bottle can get
+    /// it, it reads as the one line that says why; where all it needs is
+    /// another D3DMetal, CrossOver's files are still its own.
+    private static func frontState(of found: some FrontSwitch) -> PatchState {
+        guard case .unsupported = found.state, let why = found.unavailable else { return found.state }
+        return found.onlyNeedsD3DMetal ? .original : .unsupported(reason: why)
+    }
+
+    private static func cover(_ cover: CuveeBackend.FrontCover) -> BottleCover<CuveeKit.FrontLeftOut> {
         switch cover {
         case .covered: .covered
         case .absent: .absent

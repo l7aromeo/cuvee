@@ -325,6 +325,10 @@ public enum Card: String, Sendable, Hashable, CaseIterable, Codable {
 
     /// The name Wine's device list and DXGI give it.
     public var fullName: String { "NVIDIA GeForce \(title)" }
+
+    /// Games offer DLSS Multi Frame Generation, 3x and 4x, only on an RTX
+    /// 50 card.
+    public var offersMultiFrameGeneration: Bool { self == .rtx5090 }
 }
 
 /// A GPTK folder inside a runner, as the engine found it: CrossOver 27 has
@@ -468,7 +472,10 @@ public struct Runner: Identifiable, Sendable, Hashable {
     /// The ray tracing fix, as the engine found it. Nil where Cuvee offers
     /// no such patch: Yaagl.
     public var rayTracing: RayTracing?
-    /// What each Game compatibility switch reaches, by its section, as the
+    /// The switch for multi frame generation, as the engine found it. Nil
+    /// where Cuvee offers no such patch: Yaagl.
+    public var frameGeneration: FrameGeneration?
+    /// What each Fixes and features switch reaches, by its section, as the
     /// engine read it. Empty where Cuvee offers no such switches: Yaagl.
     public var switchReach: [PatchSection: SwitchReach]
     /// Reasons it cannot be written to right now. Empty when it can.
@@ -507,6 +514,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         videoDecoderParts: [WinePart] = [],
         unknownSwitchFiles: [WinePart] = [],
         shaderCache: ShaderCache? = nil, rayTracing: RayTracing? = nil,
+        frameGeneration: FrameGeneration? = nil,
         switchReach: [PatchSection: SwitchReach] = [:],
         blockers: [Blocker] = [],
         pickedByHand: Bool = false
@@ -542,6 +550,7 @@ public struct Runner: Identifiable, Sendable, Hashable {
         self.unknownSwitchFiles = unknownSwitchFiles
         self.shaderCache = shaderCache
         self.rayTracing = rayTracing
+        self.frameGeneration = frameGeneration
         self.switchReach = switchReach
         self.blockers = blockers
         self.pickedByHand = pickedByHand
@@ -655,6 +664,12 @@ public struct Bottle: Identifiable, Sendable, Hashable {
     public var nvidiaExtension: Bool
     /// DXMT_ENABLE_NVEXT is "1" because Cuvee added it, and still is.
     public var nvidiaExtensionAdded: Bool
+    /// Whether its own CUVEE_MFG turns multi frame generation on, which wins
+    /// over its CrossOver's switch; nil where it sets none or does not run
+    /// D3DMetal.
+    public var ownFrameGeneration: Bool?
+    /// Whether its own CUVEE_MFG_PACING paces those frames, likewise.
+    public var ownFramePacing: Bool?
     /// The mirrors whose Restore has something to put back in the bottle,
     /// as the engine judged it by what that Restore does.
     public var restorable: Set<DLLCopier>
@@ -678,6 +693,8 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         dxmtCard: Card? = nil,
         nvidiaExtension: Bool = false,
         nvidiaExtensionAdded: Bool = false,
+        ownFrameGeneration: Bool? = nil,
+        ownFramePacing: Bool? = nil,
         restorable: Set<DLLCopier> = [],
         pickedByHand: Bool = false,
         unreadable: String? = nil
@@ -695,6 +712,8 @@ public struct Bottle: Identifiable, Sendable, Hashable {
         self.dxmtCard = dxmtCard
         self.nvidiaExtension = nvidiaExtension
         self.nvidiaExtensionAdded = nvidiaExtensionAdded
+        self.ownFrameGeneration = ownFrameGeneration
+        self.ownFramePacing = ownFramePacing
         self.restorable = restorable
         self.pickedByHand = pickedByHand
         self.unreadable = unreadable

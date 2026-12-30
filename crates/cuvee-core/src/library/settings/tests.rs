@@ -14,7 +14,7 @@ fn settings(cpu_features: bool, shader_cache: Option<ShaderCache>) -> Settings {
     Settings {
         cpu_features,
         shader_cache,
-        ray_tracing: None,
+        ..Settings::default()
     }
 }
 
@@ -46,21 +46,25 @@ fn each_way_cuvee_writes_the_file_reads_back_as_written() {
 }
 
 #[test]
-fn the_ray_tracing_line_comes_last_and_is_kept_as_it_is() {
-    let line = format!("ray_tracing={SHA256}\n");
-    for (cpu, shader, before) in [
-        (false, None, ""),
+fn the_lines_of_the_library_in_front_of_d3dmetal_come_last() {
+    let named = format!("d3dmetal={SHA256}\n");
+    for (ray_tracing, frame_generation, lines) in [
+        (true, None, "ray_tracing=on\n"),
+        (false, Some(Frames::Paced), "frame_generation=paced\n"),
         (
             true,
-            Some(ShaderCache::Size(ShaderCacheSize::Gb5)),
-            "cpu_features=on\nshader_cache_mib=5120\n",
+            Some(Frames::Uncapped),
+            "ray_tracing=on\nframe_generation=uncapped\n",
         ),
     ] {
         let settings = Settings {
-            ray_tracing: Some(SHA256.into()),
-            ..settings(cpu, shader)
+            d3dmetal: Some(SHA256.into()),
+            ray_tracing,
+            frame_generation,
+            ..settings(true, Some(ShaderCache::Size(ShaderCacheSize::Gb5)))
         };
-        assert_eq!(settings.text(), format!("{before}{line}"));
+        let before = "cpu_features=on\nshader_cache_mib=5120\n";
+        assert_eq!(settings.text(), format!("{before}{named}{lines}"));
         assert_eq!(
             read_as(settings.text().as_bytes(), Arch::Arm).settings(),
             Settings {
@@ -73,13 +77,9 @@ fn the_ray_tracing_line_comes_last_and_is_kept_as_it_is() {
             Written::AsCuvee(settings)
         );
     }
-    // Whether the value is a file's SHA-256 is the switch's to say.
-    assert_eq!(
-        read_as(b"ray_tracing=on\n", Arch::Intel)
-            .settings()
-            .ray_tracing,
-        Some("on".into())
-    );
+    // Whether the value is a file's SHA-256 is the switches' to say.
+    let named = read_as(b"d3dmetal=on\n", Arch::Intel).settings();
+    assert_eq!(named.d3dmetal, Some("on".into()));
 }
 
 #[test]
@@ -90,6 +90,8 @@ fn anything_else_is_not_as_cuvee_writes_it_and_keeps_what_it_says() {
         ("", false, None),
         ("a note\n", false, None),
         ("cpu_features=off\n", false, None),
+        ("ray_tracing=1\n", false, None),
+        ("frame_generation=on\n", false, None),
         ("cpu_features=on", true, None),
         ("cpu_features=on\nlog=1\n", true, None),
         (
@@ -157,12 +159,21 @@ fn the_library_reads_what_the_engine_writes() {
             assert_eq!(read.shader_cache, limit, "{written}");
         }
     }
-    let written = Settings {
-        ray_tracing: Some(SHA256.into()),
-        ..Settings::default()
-    };
-    let read = Library::parse(written.text().as_bytes());
-    let digest = cuvee_cpu::ray_tracing::Digest::parse(SHA256.as_bytes());
+    let digest = cuvee_cpu::front::Digest::parse(SHA256.as_bytes());
     assert!(digest.is_some());
-    assert_eq!(read.ray_tracing, digest);
+    for ray_tracing in [true, false] {
+        for frame_generation in Frames::ALL.map(Some).into_iter().chain([None]) {
+            let written = Settings {
+                d3dmetal: Some(SHA256.into()),
+                ray_tracing,
+                frame_generation,
+                ..Settings::default()
+            }
+            .text();
+            let read = Library::parse(written.as_bytes());
+            assert_eq!(read.d3dmetal, digest, "{written}");
+            assert_eq!(read.ray_tracing, ray_tracing, "{written}");
+            assert_eq!(read.frame_generation, frame_generation, "{written}");
+        }
+    }
 }

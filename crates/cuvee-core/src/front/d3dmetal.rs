@@ -34,7 +34,7 @@ pub(crate) enum D3dMetal {
     Opens,
     /// The runner has none.
     Missing,
-    /// It is older than what the fix needs.
+    /// It is older than what the library needs.
     TooOld,
     /// `file` is not built as Cuvee knows it; the reason is a clause.
     Unknown { file: String, reason: String },

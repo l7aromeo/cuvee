@@ -19,6 +19,10 @@
 # `just bundle` and `just dmg`
 /build/
 
+# What a build downloads into `sidecar`: the finished files it pins
+/sidecar/*/*.dylib
+/sidecar/*/*.dylib.part
+
 # Swift
 /app/.build/
 /app/.swiftpm/

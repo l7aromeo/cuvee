@@ -1,4 +1,6 @@
-//! The ray tracing switch, on made-up files in temporary folders.
+//! The library in front of D3DMetal and the switches with a part in it, on
+//! made-up files in temporary folders. What a switch does alone is tested on
+//! the ray tracing one, and what they do to each other on both.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -9,17 +11,12 @@ use super::*;
 use crate::digest::sha256_hex;
 use crate::library::NOT_OURS;
 use crate::library::harness::{Install, RefusesOne, put};
-use crate::library::testing::{d3dmetal, d3dmetal_of, earlier};
+use crate::library::testing::{current, d3dmetal, earlier, earlier_d3dmetal};
 use crate::ntdll::testing::{shipped, shipped_for, with_room};
 use crate::patch::testing::FakeSigner;
 use crate::report::Summary;
 use crate::runner::Arch::{Arm, Intel};
 use crate::shader_cache::ShaderCacheSize;
-
-/// The file D3DMetal is opened through as an earlier Cuvee installed it.
-fn earlier_d3dmetal() -> Vec<u8> {
-    d3dmetal_of(&[0x31, 0xc0, 0xc3])
-}
 
 fn unknown(file: &str, reason: &str) -> Cover {
     Cover::LeftOut(LeftOut::UnknownFile {
@@ -30,6 +27,12 @@ fn unknown(file: &str, reason: &str) -> Cover {
 
 fn states(report: &Report) -> Vec<FileState> {
     report.files.iter().map(|f| f.after.clone()).collect()
+}
+
+/// The settings with the switches' `lines`, naming the file D3DMetal is
+/// opened through that holds `file`.
+fn settings(file: &[u8], lines: &str) -> String {
+    format!("d3dmetal={}\n{lines}", sha256_hex(file))
 }
 
 /// Nothing of the switch, or of any other, is in the folder of `arch`.
@@ -73,7 +76,7 @@ fn turning_on_covers_both_kinds_and_off_takes_everything_out() {
         assert_eq!(install.held_d3dmetal(arch), Some(d3dmetal()));
         assert_eq!(
             install.settings(arch),
-            Some(format!("ray_tracing={}\n", sha256_hex(&d3dmetal())))
+            Some(settings(&d3dmetal(), "ray_tracing=on\n"))
         );
     }
     let again = install.set_ray_tracing(true);
@@ -96,7 +99,7 @@ fn the_settings_name_the_file_as_it_is_once_signed() {
         assert_ne!(held, d3dmetal(), "signing left the file as it was");
         assert_eq!(
             install.settings(arch),
-            Some(format!("ray_tracing={}\n", sha256_hex(&held)))
+            Some(settings(&held, "ray_tracing=on\n"))
         );
     }
 }
@@ -261,15 +264,15 @@ fn with_a_d3dmetal_that_cannot_take_it_the_switch_stays_off_with_the_reason() {
         (
             Some((apple::both(&[], &[]), overlap.clone())),
             LeftOut::TooOld,
-            "this CrossOver's D3DMetal is too old for this fix".into(),
+            "this CrossOver's D3DMetal is too old".into(),
         ),
         (
             Some((twice("D3DMETAL_FRAMEWORK_PATH"), overlap)),
             unknown("libd3dshared.dylib", pointers),
             format!("libd3dshared.dylib: {pointers}"),
         ),
-        // Apple's other file is as known: without this check the fix would
-        // run with the GPU work D3DMetal then overlaps.
+        // Apple's other file is as known: without this check the library
+        // would run with the GPU work D3DMetal then overlaps.
         (
             Some((shared, twice("MPL_ALLOW_ENCODERS_OVERLAP"))),
             unknown("D3DMetal", pointers),
@@ -313,9 +316,9 @@ fn a_runner_with_no_place_for_gptk_has_no_d3dmetal() {
     let install = Install::new();
     let files = Files {
         gptk: None,
-        ..install.ray_tracing_files()
+        ..install.front_files()
     };
-    let view = view(&files, &install.signer);
+    let view = view(&files, Feature::RayTracing, &install.signer);
     assert_eq!(view.intel, Cover::LeftOut(LeftOut::NoD3dMetal));
 }
 
@@ -363,7 +366,7 @@ fn what_is_on_can_be_taken_out_though_d3dmetal_no_longer_takes_it() {
 fn a_file_the_settings_do_not_name_is_put_right() {
     use FileState::{Original, PartlyPatched, Patched, PatchedEarlierIdentity, PatchedUnsigned};
     type Change = fn(&Install, &Folder);
-    let cases: [(&str, Change, [FileState; 2], Summary); 7] = [
+    let cases: [(&str, Change, [FileState; 2], Summary); 8] = [
         (
             "the file gone",
             |_, f| fs::remove_file(&f.d3dmetal).unwrap(),
@@ -383,8 +386,14 @@ fn a_file_the_settings_do_not_name_is_put_right() {
             Summary::PartlyPatched,
         ),
         (
+            "the file's name gone",
+            |_, f| put(&f.settings, b"ray_tracing=on\n"),
+            [Patched, PartlyPatched],
+            Summary::PartlyPatched,
+        ),
+        (
             "another SHA-256",
-            |_, f| put(&f.settings, b"ray_tracing=00\n"),
+            |_, f| put(&f.settings, b"d3dmetal=00\nray_tracing=on\n"),
             [Patched, PartlyPatched],
             Summary::PartlyPatched,
         ),
@@ -434,15 +443,196 @@ fn a_file_the_settings_do_not_name_is_put_right() {
 
     let install = Install::new();
     install.set_ray_tracing(true);
-    put(&install.files.arm.d3dmetal, &earlier_d3dmetal());
-    let named = format!("ray_tracing={}\n", sha256_hex(&earlier_d3dmetal()));
-    put(&install.files.arm.settings, named.as_bytes());
+    install.put_earlier_d3dmetal(Arm);
     let found = install.ray_tracing().report.summary;
     assert_eq!(found, Summary::PatchedEarlierIdentity);
     install.set_ray_tracing(true);
     assert_eq!(install.held_d3dmetal(Arm), Some(d3dmetal()));
     assert_eq!(install.settings(Arm), install.settings(Intel));
     assert_eq!(install.ray_tracing().report.summary, Summary::Patched);
+}
+
+/// Both switches turned on and off from every state: the file is there
+/// while either is on, each reads as it was set, and neither changes the
+/// other's line.
+#[test]
+fn each_switch_turns_on_and_off_with_the_other_as_it_is() {
+    let reads = |on| {
+        if on {
+            Summary::Patched
+        } else {
+            Summary::Original
+        }
+    };
+    for (was, turned, on) in [false, true]
+        .into_iter()
+        .flat_map(|a| [false, true].map(|b| [a, b]))
+        .flat_map(|was| Feature::ALL.map(|feature| (was, feature)))
+        .flat_map(|(was, feature)| [false, true].map(|on| (was, feature, on)))
+    {
+        let name = format!("{was:?}, then {turned:?} {on}");
+        let install = Install::new();
+        let turn = |feature, on| set(&install.front_files(), feature, on, &install.signer);
+        for (feature, on) in Feature::ALL.into_iter().zip(was) {
+            turn(feature, on);
+        }
+        let report = turn(turned, on);
+        assert_eq!(report.summary, reads(on), "{name}: {report:#?}");
+        let [ray_tracing, frame_generation] = match turned {
+            Feature::RayTracing => [on, was[1]],
+            Feature::FrameGeneration => [was[0], on],
+        };
+        assert_eq!(
+            install.ray_tracing().report.summary,
+            reads(ray_tracing),
+            "{name}"
+        );
+        assert_eq!(
+            install.frame_generation().front.report.summary,
+            reads(frame_generation),
+            "{name}"
+        );
+        let mut lines = String::new();
+        if ray_tracing {
+            lines.push_str("ray_tracing=on\n");
+        }
+        if frame_generation {
+            lines.push_str("frame_generation=paced\n");
+        }
+        for arch in [Intel, Arm] {
+            if lines.is_empty() {
+                assert!(is_as_shipped(&install, arch), "{name}");
+                continue;
+            }
+            assert_eq!(install.held_d3dmetal(arch), Some(d3dmetal()), "{name}");
+            assert_eq!(install.held(arch)[1], Some(current(arch)), "{name}");
+            let settings = settings(&d3dmetal(), &lines);
+            assert_eq!(install.settings(arch), Some(settings), "{name}");
+        }
+    }
+}
+
+/// An earlier Cuvee's file is one both switches use, so each reads as an
+/// earlier version's, and turning either on again puts it right for both.
+#[test]
+fn a_file_an_earlier_cuvee_wrote_is_put_right_by_either_switch_for_both() {
+    for feature in Feature::ALL {
+        let install = Install::new();
+        install.set_ray_tracing(true);
+        install.set_frame_generation(true);
+        let current = install.snapshot();
+        for arch in [Intel, Arm] {
+            let folder = install.folder(arch);
+            put(&folder.d3dmetal, &earlier_d3dmetal());
+            install.sign(&folder.d3dmetal);
+            let lines = "ray_tracing=on\nframe_generation=paced\n";
+            let named = settings(&earlier_d3dmetal(), lines);
+            put(&folder.settings, named.as_bytes());
+        }
+        let summaries = || {
+            [
+                install.ray_tracing().report.summary,
+                install.frame_generation().front.report.summary,
+            ]
+        };
+        assert_eq!(summaries(), [const { Summary::PatchedEarlierIdentity }; 2]);
+        set(&install.front_files(), feature, true, &install.signer);
+        assert_eq!(summaries(), [const { Summary::Patched }; 2], "{feature:?}");
+        assert!(install.snapshot() == current, "{feature:?}");
+    }
+}
+
+/// The file with no switch's line, as where the settings went missing: the
+/// ray tracing switch shows it and takes it out, and it stays on where frame
+/// generation is turned on over it.
+#[test]
+fn a_file_no_line_accounts_for_is_the_ray_tracing_switch_s() {
+    let found = || {
+        let install = Install::without_arm();
+        install.set_ray_tracing(true);
+        fs::remove_file(&install.files.intel.settings).unwrap();
+        install
+    };
+    let install = found();
+    let ray_tracing = install.ray_tracing().report.summary;
+    assert_eq!(ray_tracing, Summary::PartlyPatched);
+    let frame_generation = install.frame_generation().front.report.summary;
+    assert_eq!(frame_generation, Summary::Original);
+    install.set_ray_tracing(false);
+    assert!(is_as_shipped(&install, Intel));
+
+    let install = found();
+    install.set_frame_generation(true);
+    let lines = "ray_tracing=on\nframe_generation=paced\n";
+    assert_eq!(install.settings(Intel), Some(settings(&d3dmetal(), lines)));
+    assert_eq!(install.ray_tracing().report.summary, Summary::Patched);
+}
+
+/// Whatever is left of the library and its lines, a switch of its own shows
+/// it and can take it out. The shader switch, which shows what is left of no
+/// other, leaves it to them.
+#[test]
+fn whatever_is_left_in_front_of_d3dmetal_is_shown_by_one_of_its_switches() {
+    let named = settings(&d3dmetal(), "");
+    let parts = ["", &named, "ray_tracing=on\n", "frame_generation=paced\n"];
+    // Each of the file and the three lines, there or not, but for nothing.
+    for left in 1..1 << parts.len() {
+        let has = |part: usize| left & (1 << part) != 0;
+        let lines: String = (1..parts.len())
+            .filter(|part| has(*part))
+            .map(|part| parts[part])
+            .collect();
+        let at = format!("the file {}, {lines:?}", has(0));
+        let install = Install::without_arm();
+        let folder = &install.files.intel;
+        if has(0) {
+            put(&folder.d3dmetal, &d3dmetal());
+            install.sign(&folder.d3dmetal);
+        }
+        if !lines.is_empty() {
+            put(&folder.settings, lines.as_bytes());
+        }
+        let (ray_tracing, frame_generation) = (has(2), has(3));
+        assert_eq!(
+            install.ray_tracing().report.summary != Summary::Original,
+            ray_tracing || !frame_generation,
+            "{at}"
+        );
+        assert_eq!(
+            install.frame_generation().front.report.summary != Summary::Original,
+            frame_generation,
+            "{at}"
+        );
+        assert_eq!(install.shader().report.summary, Summary::Original, "{at}");
+        install.set_ray_tracing(false);
+        install.set_frame_generation(false);
+        assert!(is_as_shipped(&install, Intel), "{at}");
+    }
+}
+
+/// A reason of the switch's own refuses it, on the file its part is in, and
+/// nothing is written.
+#[test]
+fn a_switch_refused_for_a_reason_of_its_own_changes_nothing() {
+    let install = Install::new();
+    let before = install.snapshot();
+    let report = refused(
+        &install.front_files(),
+        Feature::FrameGeneration,
+        "Made up.",
+        &install.signer,
+    );
+    for (at, file) in report.files.iter().enumerate() {
+        let wanted = match at {
+            2 => Outcome::Refused {
+                reason: "Made up. Nothing was changed.".into(),
+            },
+            _ => Outcome::Unchanged,
+        };
+        assert_eq!(file.outcome, wanted, "{file:#?}");
+    }
+    assert_eq!(report.summary, Summary::Original);
+    assert!(install.snapshot() == before);
 }
 
 #[test]
@@ -522,7 +712,7 @@ impl Signer for Unreadable<'_> {
 fn a_file_that_cannot_be_read_back_is_taken_out_and_reported() {
     let install = Install::without_arm();
     let signer = Unreadable(&install.signer);
-    let report = set(&install.ray_tracing_files(), true, &signer);
+    let report = set(&install.front_files(), Feature::RayTracing, true, &signer);
     assert!(
         matches!(&report.files[2].outcome, Outcome::Failed { reason } if reason.starts_with("it could not be read: ") && reason.ends_with("; nothing was changed")),
         "{report:#?}"
@@ -551,7 +741,7 @@ fn a_step_that_fails_puts_the_ones_before_it_back() {
                 inner: &install.signer,
                 refuse,
             };
-            let report = set(&install.ray_tracing_files(), true, &signer);
+            let report = set(&install.front_files(), Feature::RayTracing, true, &signer);
             for (i, file) in report.files.iter().enumerate() {
                 assert_eq!(
                     matches!(file.outcome, Outcome::Failed { .. }),
@@ -568,7 +758,7 @@ fn a_step_that_fails_puts_the_ones_before_it_back() {
 fn the_install_hint_names_the_gptk_that_brings_d3dmetal() {
     assert_eq!(
         INSTALL_GPTK,
-        "Install the newest Game Porting Toolkit 4 to use this fix."
+        "Install the newest Game Porting Toolkit 4 to use this."
     );
 }
 

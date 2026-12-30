@@ -191,7 +191,8 @@ _notices output:
     # What `just cpu-dylib` builds, apart from the engine, ships in the app
     # too, and its own sections come last.
     cargo about generate --locked --fail -c about.toml -m crates/cuvee-cpu-shim/Cargo.toml about-cpu-dylib.hbs | tr -d '\r' >> "{{output}}"
-    cargo about generate --locked --fail -c about.toml -m crates/cuvee-d3dmetal-shim/Cargo.toml about-d3dmetal-dylib.hbs | tr -d '\r' >> "{{output}}"
+    # And those of the library that is not built here, as they come with it.
+    cat "{{d3dmetal_library}}/THIRD_PARTY_NOTICES.txt" >> "{{output}}"
     # Then the GStreamer plugin's, with the versions it is built from and the
     # LGPL's text.
     version() { sed -nE "s/^$1-([0-9.]+)\.tar\.xz .*/\1/p" tools/gst-plugin/sources.txt; }
@@ -282,7 +283,6 @@ arm_dylib_target := "aarch64-apple-darwin"
 cpu_dylib := "target/shim/cuvee.dylib"
 arm_dylib := "target/shim/cuvee-arm64.dylib"
 metal_check := "target/shim/cuvee-metal-check"
-d3dmetal_dylib := "target/shim/cuvee-d3dmetal.dylib"
 
 # Builds what the app carries for CrossOver's Wine:
 # - cuvee.dylib, the library the engine installs beside the x86_64 ntdll.so,
@@ -291,17 +291,17 @@ d3dmetal_dylib := "target/shim/cuvee-d3dmetal.dylib"
 #   loaded as `@loader_path/cv`: that ntdll.so has room for a short name only;
 # - cuvee-metal-check, for both processors, which says whether Metal's shader
 #   cache can be made larger on this Mac;
-# - cuvee-d3dmetal.dylib, for both processors, which the engine installs beside
-#   either of the first two and Apple's libd3dshared opens in D3DMetal's place.
-#   It must pass on every name of D3DMetal's. Rust's own strip does not know
-#   the load command that does this, so Apple's strips the file.
+#
+# cuvee-d3dmetal.dylib, which the engine installs beside either of the first
+# two and Apple's libd3dshared opens in D3DMetal's place, is not built here:
+# `just d3dmetal-library` fetches it into `sidecar`.
 #
 # The build fails when a library names itself otherwise, or, with a hint,
 # when Rust lacks a target. The `shim` profile aborts on a panic, which must
 # not unwind through Wine. They ship in the app, so the paths rustc writes
 # are renamed as in `_build-ffi`.
 [doc("Builds the libraries the engine installs into Wine, and the Metal check.")]
-cpu-dylib:
+cpu-dylib: d3dmetal-library
     #!/usr/bin/env bash
     set -euo pipefail
     remap() { printf -- '--remap-path-prefix=%s=%s' "$1" "$2"; }
@@ -321,7 +321,6 @@ cpu-dylib:
             exit 1
         fi
         CARGO_ENCODED_RUSTFLAGS="$flags" cargo build -p cuvee-cpu-shim --profile shim --target "$1"
-        CARGO_PROFILE_SHIM_STRIP=none CARGO_ENCODED_RUSTFLAGS="$flags" cargo build -p cuvee-d3dmetal-shim --profile shim --target "$1"
         cp "target/$1/shim/libcuvee_cpu_shim.dylib" "$2"
         names "$2" LC_ID_DYLIB "$3"
     }
@@ -329,11 +328,6 @@ cpu-dylib:
     build {{arm_dylib_target}} {{arm_dylib}} @loader_path/cv
     lipo -create -output {{metal_check}} \
         target/{{cpu_dylib_target}}/shim/cuvee-metal-check target/{{arm_dylib_target}}/shim/cuvee-metal-check
-    lipo -create -output {{d3dmetal_dylib}} \
-        target/{{cpu_dylib_target}}/shim/libcuvee_d3dmetal_shim.dylib target/{{arm_dylib_target}}/shim/libcuvee_d3dmetal_shim.dylib
-    strip -x {{d3dmetal_dylib}}
-    names {{d3dmetal_dylib}} LC_ID_DYLIB @loader_path/cuvee-d3dmetal.dylib
-    names {{d3dmetal_dylib}} LC_REEXPORT_DYLIB @rpath/D3DMetal.framework/D3DMetal
 
 # Checks on the built libraries that each part runs only when cuvee.conf names
 # it. Each library is loaded into cuvee-metal-check, beside a cuvee.conf of
@@ -343,9 +337,10 @@ cpu-dylib:
 # without a library, or the Mac cannot run x86_64 code, what that leaves
 # unchecked is said.
 #
-# The ray tracing part is checked with stand-ins that have the names of
-# Apple's two files and ask getenv (crates/cuvee-cpu-shim/check): what each is
-# told, and that the program and its environment never see it.
+# The part that has D3DMetal opened through cuvee-d3dmetal.dylib is checked
+# with stand-ins that have the names of Apple's two files and ask getenv
+# (crates/cuvee-cpu-shim/check): what each is told, and that the program and
+# its environment never see it.
 #
 # A launcher app's cache folder is checked in a made-up cache folder: with
 # Metal's folder set aside and its place held by an empty file or nothing,
@@ -389,11 +384,11 @@ check-cpu-dylib: cpu-dylib
             "$folder/ask" "${paths[@]}" 2> "$folder/err")" || told="exit $?"
         told="${told//"$folder"/.}"
         if [ "$told" != "$wanted" ]; then
-            echo "$processor, ray tracing, $case: $told, not $wanted" >&2
+            echo "$processor, D3DMetal, $case: $told, not $wanted" >&2
             cat "$folder/err" >&2
             problems=1
         else
-            echo "$processor, ray tracing, $case: $told"
+            echo "$processor, D3DMetal, $case: $told"
         fi
     }
     # Runs the check program as processor $1 beside a cuvee.conf that says
@@ -469,7 +464,7 @@ check-cpu-dylib: cpu-dylib
         cp {{d3dmetal_dylib}} "$front"
         rm "$folder/cuvee.conf"
         asked "$processor" "no cuvee.conf" "shared d3dmetal other" "$nobody"
-        echo "ray_tracing=$digest" > "$folder/cuvee.conf"
+        echo "d3dmetal=$digest" > "$folder/cuvee.conf"
         asked "$processor" on "shared d3dmetal other" \
             "shared:./cuvee-d3dmetal.dylib,- d3dmetal:-,0 other:-,- program:-,- environ:0"
         asked "$processor" "D3DMetal opened by something else" "d3dmetal shared" \
@@ -493,6 +488,86 @@ check-cpu-dylib: cpu-dylib
             "cuvee: Metal's cache folder left: no folder was kept beside it"
     done
     exit "$problems"
+
+# The library in front of D3DMetal, the one part of Cuvee that is not open
+# source (sidecar/cuvee-d3dmetal/README.md). The folder holds its terms, the
+# notices of the code in it, and `built-from`: its version, the commit of its
+# own repository and its SHA-256. The file itself is a release of Cuvee's
+# repository. A build downloads it into the folder, where git ignores it.
+d3dmetal_library := "sidecar/cuvee-d3dmetal"
+d3dmetal_dylib := d3dmetal_library + "/cuvee-d3dmetal.dylib"
+d3dmetal_releases := "https://github.com/" + repository + "/releases/download"
+
+# Downloads that library where it is not in its folder yet, or another version
+# is. Fails unless it is the file `built-from` pins, and what the engine counts
+# on: a part for each processor that names itself as the file beside the one
+# that loads it, passes on every name of D3DMetal's, and names no folder of the
+# Mac that built it.
+[doc("Fetches the finished library in front of D3DMetal and checks it.")]
+d3dmetal-library:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pinned() { awk -v name="$1" '$1 == name { print $2 }' "{{d3dmetal_library}}/built-from"; }
+    version="$(pinned version)"
+    sha256="$(pinned sha256)"
+    if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha256" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "{{d3dmetal_library}}/built-from pins no version or no SHA-256" >&2
+        exit 1
+    fi
+    fail() { echo "cuvee-d3dmetal.dylib $version $1" >&2; exit 1; }
+    is_pinned() { echo "$sha256  $1" | shasum -a 256 -c --status - 2> /dev/null; }
+    library="{{d3dmetal_dylib}}"
+    if ! is_pinned "$library"; then
+        address="{{d3dmetal_releases}}/d3dmetal-shim-$version/cuvee-d3dmetal.dylib"
+        # Told by the file: macOS's curl can return 0 when its last retry failed.
+        curl -fsSL --retry 3 -o "$library.part" "$address" || true
+        if [ ! -f "$library.part" ]; then fail "cannot be downloaded from $address"; fi
+        if ! is_pinned "$library.part"; then
+            rm -f "$library.part"
+            fail "from $address does not have the SHA-256 {{d3dmetal_library}}/built-from pins"
+        fi
+        mv "$library.part" "$library"
+    fi
+    if [ "$(lipo -archs "$library")" != "x86_64 arm64" ]; then fail "is for $(lipo -archs "$library"), not x86_64 arm64"; fi
+    names() {
+        named="$(otool -arch all -l "$library" | awk -v command="$1" '$1 == "cmd" && $2 == command { getline; getline; print $2 }' | sort | uniq -c | awk '{ print $1, $2 }')"
+        if [ "$named" != "2 $2" ]; then fail "has $1 $named, not $2 for both"; fi
+    }
+    names LC_ID_DYLIB @loader_path/cuvee-d3dmetal.dylib
+    names LC_REEXPORT_DYLIB @rpath/D3DMetal.framework/D3DMetal
+    if grep -qaF /Users/ "$library"; then fail "names a folder in /Users"; fi
+    echo "$library is version $version, as pinned"
+
+# Takes a new build of that library from `folder`, where its own repository
+# leaves it with its papers: the file goes in as if downloaded, and is pinned.
+[doc("Pins a new build of the library in front of D3DMetal.")]
+take-d3dmetal-library folder:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    sha256="$(awk '$1 == "sha256" { print $2 }' "{{folder}}/built-from")"
+    if ! echo "$sha256  {{folder}}/cuvee-d3dmetal.dylib" | shasum -a 256 -c --status -; then
+        echo "{{folder}}/cuvee-d3dmetal.dylib is not the file its built-from names" >&2
+        exit 1
+    fi
+    cp "{{folder}}/cuvee-d3dmetal.dylib" "{{folder}}/THIRD_PARTY_NOTICES.txt" "{{folder}}/built-from" "{{d3dmetal_library}}/"
+    cp "{{folder}}/LICENSE-LIBRARY" "{{d3dmetal_library}}/LICENSE"
+    just d3dmetal-library notices
+
+# Makes the pinned library public, as a release that builds download it from.
+# For the maintainer, once a version, before the pull request that pins it: CI
+# cannot build that one without it. Its tag starts no release of Cuvee, and a
+# pre-release is never the "latest", by which installed copies and the README
+# find Cuvee.
+[doc("Publishes the pinned library in front of D3DMetal for builds to download.")]
+[confirm("This makes the library public on GitHub. Go on? (y/n)")]
+publish-d3dmetal-library: d3dmetal-library
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version="$(awk '$1 == "version" { print $2 }' "{{d3dmetal_library}}/built-from")"
+    gh release create "d3dmetal-shim-$version" --repo "{{repository}}" --prerelease --latest=false \
+        --title "d3dmetal-shim $version" \
+        --notes "The library Cuvee puts in front of D3DMetal, which building Cuvee downloads. This is not the app: that is the [latest release](https://github.com/{{repository}}/releases/latest)." \
+        {{d3dmetal_dylib}} "{{d3dmetal_library}}/LICENSE" "{{d3dmetal_library}}/THIRD_PARTY_NOTICES.txt" "{{d3dmetal_library}}/built-from"
 
 # Where `just gst-plugin` leaves the plugin, one file for both processors,
 # and what checking it needs. Its work folder keeps the tarballs it is built

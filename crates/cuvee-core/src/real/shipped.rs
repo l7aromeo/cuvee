@@ -150,7 +150,10 @@ mod tests {
 
     #[test]
     fn a_launcher_with_any_of_cuvee_s_lines_is_changed_and_another_is_not() {
-        let anchors: Vec<&str> = script::EDITS.iter().map(|edit| edit.anchor).collect();
+        // Two edits may sit on either side of one line.
+        let mut anchors: Vec<&str> = script::EDITS.iter().map(|edit| edit.anchor).collect();
+        anchors.sort_unstable();
+        anchors.dedup();
         let shipped = format!("#!/usr/bin/perl\n{}\n", anchors.join("\n"));
         let original = shipped.as_bytes();
         assert_eq!(changed(original), None);

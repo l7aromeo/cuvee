@@ -1,4 +1,4 @@
-/// What one Game compatibility switch reaches on one runner, as the engine
+/// What one Fixes and features switch reaches on one runner, as the engine
 /// read it from the disk: the kinds of bottle it changes something for,
 /// whether it is on or off, and the only graphics layer whose games it
 /// helps, where there is one. A switch Cuvee does not support there reaches

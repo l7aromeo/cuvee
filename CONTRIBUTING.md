@@ -115,6 +115,12 @@ hoc is a new app to the Keychain after each rebuild, so the first launch
 after a rebuild asks for its secrets key, and the first GPTK or DXMT
 install asks for the signing key's copy.
 
+The library in front of D3DMetal goes by that certificate too. It works only
+where a Cuvee signed with it is in the Applications folder, so keep a release
+there to try *Fix ray tracing crashes* or *Multi frame generation* in a game
+with a development build. Without one, both switches say that they have no
+effect, as `just sample frameGenerationNoRelease` shows.
+
 ## Check a change
 
 ```bash
@@ -236,6 +242,12 @@ The Authenticode tests sign DLLs with throwaway keys. When
 `CUVEE_OSSLSIGNCODE` names an `osslsigncode` binary, they also check the
 signatures with its `verify`; without it that check is skipped.
 
+`cuvee-d3dmetal.dylib`, the library in front of D3DMetal, is not built here
+and not open source ([its README](sidecar/cuvee-d3dmetal/README.md)).
+`just d3dmetal-library`, which every recipe that needs the file runs first,
+downloads the finished one from Cuvee's releases into `sidecar/cuvee-d3dmetal`,
+once, and holds it to the SHA-256 pinned there and to what the engine counts on.
+
 Swift tests that write defaults take a suite from `withTemporaryDefaults`,
 kept in a temporary folder and removed afterwards. A suite named like a
 domain leaves an empty file in `~/Library/Preferences` on every run, since
@@ -309,6 +321,7 @@ passes with nothing run. CI always runs the whole suite.
 - Anything private: an Apple ID, cookies, tokens, host names, local paths
   with a user name. Sample data is invented.
 - Plans, notes and other working files.
+- The finished files a build downloads into `sidecar`, which git ignores.
 
 ## Signing a release
 
@@ -397,7 +410,9 @@ backup of each outside GitHub:
 
 - **The certificate's `.p12` file and its password.** A new certificate
   changes the designated requirement, and every user's Keychain asks again
-  after the update that brings it.
+  after the update that brings it. The library in front of D3DMetal has the
+  certificate it looks for built in, so it needs a new version then, and one
+  already installed does nothing until its switch's *Update* is applied.
 - **The private EdDSA key that signs updates.** Cuvee's certificate is not
   an Apple Developer ID, so Sparkle cannot rotate to a new key: without this
   one, installed copies can never update again.

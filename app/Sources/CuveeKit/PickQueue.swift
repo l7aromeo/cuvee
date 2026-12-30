@@ -113,7 +113,8 @@ extension AppModel {
             chosenDXMTBuild(for: runner).map {
                 "install \($0.shortName)" + (installsDXMTD3D12(for: runner) ? " with Direct3D 12" : "")
             }
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
             if case .change(let phrase) = switchEligibility(
                 section, of: runner, to: switchTarget(section, of: runner))
             {
@@ -140,7 +141,9 @@ extension AppModel {
     /// the disk has. Never for the GPU identity, which has no default.
     func picksAtDefault(of runner: Runner, in section: PatchSection) -> Bool {
         switch section {
-        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing: false
+        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
+            false
         case .gptk: gptkPicks[runner.path] == nil
         case .dxmt:
             dxmtPicks[runner.path] == nil && (d3d12Choices[runner.path].map { $0 == runner.dxmtHasD3D12 } ?? true)

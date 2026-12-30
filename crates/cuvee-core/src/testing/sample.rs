@@ -44,7 +44,7 @@ use crate::{
 };
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 32] = [
+pub const SCENARIOS: [&str; 34] = [
     "typical",
     "fresh",
     "allStates",
@@ -77,6 +77,8 @@ pub const SCENARIOS: [&str; 32] = [
     "rayTracingNeedsGptk",
     "rayTracingD3DMetalReplaced",
     "rayTracingIntelOnly",
+    "frameGenerationEarlier",
+    "frameGenerationNoRelease",
 ];
 
 /// The file among the sample disks that a build of them holds an
@@ -128,6 +130,8 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "rayTracingNeedsGptk" => ray_tracing::needs_gptk,
         "rayTracingD3DMetalReplaced" => ray_tracing::d3dmetal_replaced,
         "rayTracingIntelOnly" => ray_tracing::intel_only,
+        "frameGenerationEarlier" => ray_tracing::frame_generation_earlier,
+        "frameGenerationNoRelease" => ray_tracing::frame_generation_no_release,
         _ => {
             return Err(format!(
                 "no sample scenario is called {scenario}; there are {}",
@@ -966,6 +970,18 @@ fn fix_ray_tracing(engine: &Engine, runner: &Path) {
     let record = Record::default();
     engine.set_ray_tracing(runner, true, &record).unwrap();
     record.done("fixing ray tracing crashes");
+}
+
+/// Turns on multi frame generation for the CrossOver at `runner`, as the
+/// switch does, as if on the macOS it needs, so the disk is the same
+/// whatever macOS builds it.
+fn turn_on_frame_generation(disk: &Disk, runner: &Path) {
+    let engine = disk
+        .engine()
+        .with_macos_major(Some(crate::engine::METALFX_MACOS));
+    let record = Record::default();
+    engine.set_frame_generation(runner, true, &record).unwrap();
+    record.done("turning on multi frame generation");
 }
 
 /// Fixes in-game videos for the CrossOver at `runner`, as the switch does.

@@ -55,7 +55,7 @@ pub(super) fn cpu_features(runner: &Runner) -> Summary {
 
 /// What the engine read of a CrossOver's files for the switch that fixes
 /// ray tracing crashes.
-pub(super) fn ray_tracing(runner: &Runner) -> &crate::RayTracingView {
+pub(super) fn ray_tracing(runner: &Runner) -> &crate::FrontView {
     runner
         .ray_tracing
         .as_ref()
@@ -169,7 +169,7 @@ fn typical_has_the_earlier_scripts_preview_one_yaagl_patched_and_set_bottles() {
     assert_eq!(preview.version.as_deref(), Some(PREVIEW_4B4_VERSION));
     let fix = ray_tracing(preview);
     assert_eq!(fix.report.summary, Summary::Original);
-    assert_eq!(fix.intel, crate::RayTracingCover::Covered);
+    assert_eq!(fix.intel, crate::FrontCover::Covered);
     assert_eq!(preview.wine_version.as_deref(), Some(PREVIEW_WINE));
     assert_eq!(
         dxmt(&engine, preview),

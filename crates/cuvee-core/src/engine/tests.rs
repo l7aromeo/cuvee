@@ -123,6 +123,68 @@ fn the_downloads_kept_are_sized_and_cleared() {
     assert_eq!(engine.kept_downloads_size().unwrap(), 0);
 }
 
+/// An app of Apple's that stands in for a released Cuvee: it too is signed
+/// with a certificate.
+const SIGNED_APP: &str = "/System/Applications/Calculator.app";
+
+/// What a library asks for that works beside an app signed as [`SIGNED_APP`]
+/// is; `dir` takes the certificates it is read from.
+fn signed_as_the_app(dir: &Path) -> String {
+    use sha1::Digest as _;
+    let codesign = std::process::Command::new(crate::fsx::CODESIGN)
+        .arg("--display")
+        .arg(format!(
+            "--extract-certificates={}",
+            dir.join("certificate").display()
+        ))
+        .arg(SIGNED_APP)
+        .output()
+        .unwrap();
+    assert!(codesign.status.success(), "{codesign:?}");
+    // The first is the one the app is signed with.
+    let leaf = std::fs::read(dir.join("certificate0")).unwrap();
+    let sha1: String = sha1::Sha1::digest(leaf)
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    format!("certificate leaf = H\"{sha1}\"")
+}
+
+#[test]
+fn the_library_works_where_the_cuvee_it_asks_for_is_in_a_folder_for_apps() {
+    let dir = tempdir();
+    let mut paths = Paths::under_home(&dir.path().join("home"));
+    paths.applications = vec![dir.path().join("Applications")];
+    let folders = paths.app_folders();
+    let cuvee_in = |folder: &Path| {
+        std::fs::create_dir_all(folder).unwrap();
+        let cuvee = folder.join("Cuvee.app");
+        std::os::unix::fs::symlink(SIGNED_APP, &cuvee).unwrap();
+        cuvee
+    };
+    let engine = Engine::new(paths);
+    assert!(engine.d3dmetal_library_works(), "the app holds none");
+    let library = dir.path().join("cuvee-d3dmetal.dylib");
+    let engine = engine.with_d3dmetal_library(library.clone());
+    assert!(engine.d3dmetal_library_works(), "its file is not there");
+    let asking_for = |requirement: &str| {
+        let data = library::testing::d3dmetal_of(requirement.as_bytes());
+        std::fs::write(&library, data).unwrap();
+    };
+    asking_for("nothing");
+    assert!(engine.d3dmetal_library_works(), "it asks for no Cuvee");
+    asking_for(&signed_as_the_app(dir.path()));
+    assert!(!engine.d3dmetal_library_works(), "no Cuvee is there");
+    for folder in &folders {
+        let cuvee = cuvee_in(folder);
+        assert!(engine.d3dmetal_library_works(), "{}", folder.display());
+        std::fs::remove_file(cuvee).unwrap();
+    }
+    cuvee_in(&folders[0]);
+    asking_for(&format!("certificate leaf = H\"{}\"", "0".repeat(40)));
+    assert!(!engine.d3dmetal_library_works(), "another's signature");
+}
+
 /// Processes as a test sets them, counting how often each list is asked
 /// for.
 struct Listed {

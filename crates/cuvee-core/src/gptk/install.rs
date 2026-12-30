@@ -1035,12 +1035,12 @@ pub(crate) mod testing {
 
     use super::{DLL, SO};
     use crate::authenticode::{self, testing::dll};
+    use crate::front::d3dmetal::testing::shared;
     use crate::gptk::payload::{
         ARM_UNIX_DIR, ARM_WINDOWS_DIR, CROSS_FRAMEWORK, CROSS_MODULE, EXTERNAL, FRAMEWORK,
         UNIX_DIR, WINDOWS_DIR, WINE,
     };
     use crate::macho::testing::image;
-    use crate::ray_tracing::d3dmetal::testing::shared;
     use crate::signing::SigningIdentity;
     use crate::signing::testing::foreign_identity;
 

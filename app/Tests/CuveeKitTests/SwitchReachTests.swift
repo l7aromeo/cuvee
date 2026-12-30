@@ -4,7 +4,7 @@ import Testing
 
 @testable import CuveeKit
 
-// The chips under each Game compatibility switch: what the engine read the
+// The chips under each Fixes and features switch: what the engine read the
 // switch reaches on a runner, as the row shows and VoiceOver reads it.
 
 @MainActor
@@ -65,7 +65,7 @@ private func crossOver(_ reach: [CuveeKit.PatchSection: SwitchReach]) -> CuveeKi
         (.init(intel: false, arm: true, layer: .dxmt), SwitchReach(intel: false, arm: true, layer: .dxmt)),
     ]
     let sections: [CuveeKit.PatchSection] = [
-        .wineloader, .launcherEnv, .cpuFeatures, .shaderCache, .rayTracing, .videoDecoder,
+        .wineloader, .launcherEnv, .cpuFeatures, .shaderCache, .rayTracing, .videoDecoder, .frameGeneration,
     ]
     for (found, shown) in reaches {
         for (index, section) in sections.enumerated() {
@@ -74,7 +74,7 @@ private func crossOver(_ reach: [CuveeKit.PatchSection: SwitchReach]) -> CuveeKi
             let mapped = BackendEngine.switchReach(
                 CuveeBackend.Reaches(
                     wineloader: each[0], launcherEnv: each[1], cpuFeatures: each[2], shaderCache: each[3],
-                    rayTracing: each[4], videoDecoder: each[5]))
+                    rayTracing: each[4], videoDecoder: each[5], frameGeneration: each[6]))
             var expected = Dictionary(uniqueKeysWithValues: sections.map { ($0, SwitchReach.nothing) })
             expected[section] = shown
             #expect(mapped == expected, "\(section)")

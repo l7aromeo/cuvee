@@ -165,7 +165,7 @@ extension AppModel {
 
     /// The sections in which a runner has something to change: GPU
     /// identity always, GPTK and DXMT where it has a place for them, and
-    /// the Game compatibility switches on CrossOver.
+    /// the Fixes and features switches on CrossOver.
     public func sections(of runner: Runner) -> [PatchSection] {
         PatchSection.allCases.filter { section in runners(in: section).contains { $0.path == runner.path } }
     }
@@ -179,8 +179,8 @@ extension AppModel {
     }
 
     /// The Components card's order of rows. The launcher variables, CPU,
-    /// video, shader cache and ray tracing switches sit in the Game
-    /// compatibility row, which `.wineloader` stands for.
+    /// video, shader cache and ray tracing switches sit in the Fixes and
+    /// features row, which `.wineloader` stands for.
     static let componentOrder: [PatchSection] = [.wine, .wineloader, .gptk, .dxmt]
 
     /// The row on a runner's page that shows the running download: the

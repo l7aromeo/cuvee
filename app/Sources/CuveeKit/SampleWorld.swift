@@ -180,6 +180,10 @@ public actor SampleWorld: PatchEngine {
         await engine.places()
     }
 
+    public func libraryHold() async -> LibraryHold? {
+        await engine.libraryHold()
+    }
+
     public func checkPick(_ url: URL) async throws {
         try await engine.checkPick(url)
     }

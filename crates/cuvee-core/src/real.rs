@@ -60,9 +60,9 @@ use tempfile::TempDir;
 use crate::testing::tempdir;
 
 use crate::crossover::{CrossOverInstall, ProcessProbe};
+use crate::front::d3dmetal::{D3dMetal, look};
 use crate::macho;
 use crate::patch::{Inspection, Site};
-use crate::ray_tracing::d3dmetal::{D3dMetal, look};
 use crate::{Engine, FileState, GpuIdentity, Outcome, Paths, Summary, sites};
 
 mod shipped;
@@ -2522,15 +2522,17 @@ fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
         let limits = Limits::new(&mac);
         let shader = |size| shader_cache::set(&files, size, &limits, &Codesign);
         let cpu = |on| rosetta_cpu::set(&files.intel, on, &Codesign);
-        // A D3DMetal that takes the fix, whatever this CrossOver has.
+        // A D3DMetal that can be opened through the library, whatever this
+        // CrossOver has.
         let gptk = dir.path().join("apple_gptk");
-        crate::ray_tracing::d3dmetal::testing::opening(&gptk);
-        let ray_tracing_files = crate::ray_tracing::Files {
+        crate::front::d3dmetal::testing::opening(&gptk);
+        let front_files = crate::front::Files {
             wine: files.clone(),
             gptk: Some(gptk),
             d3dmetal_in_arm: true,
         };
-        let ray_tracing = |on| crate::ray_tracing::set(&ray_tracing_files, on, &Codesign);
+        let front = |feature, on| crate::front::set(&front_files, feature, on, &Codesign);
+        use crate::front::Feature::{FrameGeneration, RayTracing};
 
         let shown = shader_cache::view(&files, &limits, None, &Codesign);
         assert_eq!(shown.intel, Cover::Covered, "{}", app.display());
@@ -2538,25 +2540,31 @@ fn the_library_goes_in_and_out_of_copies_of_each_real_crossover() {
         assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
         let on = cpu(true);
         assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
-        let on = ray_tracing(true);
-        assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
+        for feature in [RayTracing, FrameGeneration] {
+            let on = front(feature, true);
+            assert_eq!(on.summary, Summary::Patched, "{}: {on:#?}", app.display());
+        }
         for folder in &there {
             assert!(verifies(&folder.ntdll.installed));
             assert!(verifies(&folder.library));
             assert!(verifies(&folder.d3dmetal));
             let held = fs::read(&folder.d3dmetal).unwrap();
             assert_ne!(held, unsigned_d3dmetal(), "signing left it as it was");
-            let line = format!("ray_tracing={}\n", crate::digest::sha256_hex(&held));
-            assert!(
-                fs::read_to_string(&folder.settings)
-                    .unwrap()
-                    .ends_with(&line)
+            let lines = format!(
+                "d3dmetal={}\nray_tracing=on\nframe_generation=paced\n",
+                crate::digest::sha256_hex(&held)
             );
+            let settings = fs::read_to_string(&folder.settings).unwrap();
+            assert!(settings.ends_with(&lines), "{settings}");
             let name = [crate::ntdll::library_name(folder.arch()).as_bytes(), b"\0"].concat();
             assert_eq!(count(&read(folder), &name), 1);
         }
         assert_eq!(shader(None).summary, Summary::Original);
-        assert_eq!(ray_tracing(false).summary, Summary::Original);
+        // The one left keeps the library it shares.
+        assert_eq!(front(RayTracing, false).summary, Summary::Original);
+        let left = crate::front::view(&front_files, FrameGeneration, &Codesign);
+        assert_eq!(left.report.summary, Summary::Patched, "{left:#?}");
+        assert_eq!(front(FrameGeneration, false).summary, Summary::Original);
         assert_eq!(
             rosetta_cpu::status(&files.intel, &Codesign).summary,
             Summary::Patched

@@ -57,7 +57,8 @@ extension AppModel {
         let source = runners.first { $0.path == page }
         let chosen: String?
         switch section {
-        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
+        case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
+            .framePacing:
             return .chosen(installed)
         case .gptk:
             chosen = runner.map { chosenGPTKVersion(for: $0)?.version } ?? source.flatMap(bottleGPTKVersion(from:))

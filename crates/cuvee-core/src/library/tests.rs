@@ -20,6 +20,7 @@ enum Switch {
     Cpu,
     Shader,
     RayTracing,
+    FrameGeneration,
 }
 
 /// Every order in which each of `switches` goes on once and then off once.
@@ -87,12 +88,14 @@ fn built(original: &[u8], arch: Arch, hidden: bool, cpu: bool, loaded: bool) -> 
 }
 
 /// The settings with each switch on or off; none with all of them off.
-fn settings(cpu: bool, shader: bool, ray_tracing: bool) -> Option<String> {
+fn settings(cpu: bool, shader: bool, ray_tracing: bool, frames: bool) -> Option<String> {
     let sha256 = crate::digest::sha256_hex(&d3dmetal());
     let text = [
         ("cpu_features=on\n".to_owned(), cpu),
         ("shader_cache_mib=20480\n".to_owned(), shader),
-        (format!("ray_tracing={sha256}\n"), ray_tracing),
+        (format!("d3dmetal={sha256}\n"), ray_tracing || frames),
+        ("ray_tracing=on\n".to_owned(), ray_tracing),
+        ("frame_generation=paced\n".to_owned(), frames),
     ]
     .into_iter()
     .filter_map(|(line, on)| on.then_some(line))
@@ -115,13 +118,14 @@ fn reads(on: bool) -> Summary {
 /// switch reads as it was set, the original is kept as shipped, and the
 /// last step leaves the install as it shipped.
 fn composes_in_every_order(switches: [Switch; 3], intel: &[u8]) {
-    use Switch::{Cpu, RayTracing, Shader, Wineloader};
+    use Switch::{Cpu, FrameGeneration, RayTracing, Shader, Wineloader};
     let orders = orders(&switches);
     assert_eq!(orders.len(), 90);
     for order in &orders {
         let install = Install::new();
         put(&install.files.intel.ntdll.installed, intel);
-        let (mut hidden, mut cpu, mut shader, mut ray_tracing) = (false, false, false, false);
+        let (mut hidden, mut cpu, mut shader) = (false, false, false);
+        let (mut ray_tracing, mut frames) = (false, false);
         for &(switch, on) in order {
             match switch {
                 Wineloader => {
@@ -142,26 +146,27 @@ fn composes_in_every_order(switches: [Switch; 3], intel: &[u8]) {
                     ray_tracing = on;
                     assert_eq!(install.set_ray_tracing(on).summary, reads(on));
                 }
+                FrameGeneration => {
+                    frames = on;
+                    assert_eq!(install.set_frame_generation(on).summary, reads(on));
+                }
             }
             let at = format!("{order:?} after {switch:?} {on}");
             for (arch, original, cpu) in [(Intel, intel, cpu), (Arm, &shipped_for(Arm)[..], false)]
             {
                 let [ntdll, library, _] = install.held(arch);
-                let loaded = cpu || shader || ray_tracing;
+                let front = ray_tracing || frames;
+                let loaded = cpu || shader || front;
                 assert_eq!(
                     ntdll,
                     Some(built(original, arch, hidden, cpu, loaded)),
                     "{at}, {arch:?}"
                 );
                 assert_eq!(library, loaded.then(|| current(arch)), "{at}");
-                assert_eq!(
-                    install.held_d3dmetal(arch),
-                    ray_tracing.then(d3dmetal),
-                    "{at}"
-                );
+                assert_eq!(install.held_d3dmetal(arch), front.then(d3dmetal), "{at}");
                 assert_eq!(
                     install.settings(arch),
-                    settings(cpu, shader, ray_tracing),
+                    settings(cpu, shader, ray_tracing, frames),
                     "{at}"
                 );
                 let keep = fs::read(&install.folder(arch).ntdll.keep).ok();
@@ -172,6 +177,11 @@ fn composes_in_every_order(switches: [Switch; 3], intel: &[u8]) {
             assert_eq!(
                 install.ray_tracing().report.summary,
                 reads(ray_tracing),
+                "{at}"
+            );
+            assert_eq!(
+                install.frame_generation().front.report.summary,
+                reads(frames),
                 "{at}"
             );
             assert_eq!(
@@ -206,6 +216,12 @@ fn they_compose_in_crossover_26_s_ntdll_too() {
 fn the_switches_that_share_the_library_compose_in_every_order() {
     use Switch::{Cpu, RayTracing, Shader};
     composes_in_every_order([Cpu, Shader, RayTracing], &shipped_for(Intel));
+}
+
+#[test]
+fn the_switches_in_front_of_d3dmetal_compose_with_another_in_every_order() {
+    use Switch::{FrameGeneration, RayTracing, Shader};
+    composes_in_every_order([Shader, RayTracing, FrameGeneration], &shipped_for(Intel));
 }
 
 /// WINELOADER hidden by a released Cuvee, which wrote the arm64 file as
@@ -280,7 +296,7 @@ fn files_a_released_cuvee_hid_take_every_switch_and_go_back() {
 /// them off in any order still leaves nothing behind.
 #[test]
 fn nothing_is_left_behind_however_the_files_were_found() {
-    use Switch::{Cpu, RayTracing, Shader};
+    use Switch::{Cpu, FrameGeneration, RayTracing, Shader};
     type Change = fn(&Install, &Folder);
     let changes: [(&str, Change); 7] = [
         ("as left", |_, _| {}),
@@ -304,12 +320,12 @@ fn nothing_is_left_behind_however_the_files_were_found() {
         }),
     ];
     let orders = [
-        [Cpu, Shader, RayTracing],
-        [Cpu, RayTracing, Shader],
-        [Shader, Cpu, RayTracing],
-        [Shader, RayTracing, Cpu],
-        [RayTracing, Cpu, Shader],
-        [RayTracing, Shader, Cpu],
+        [Cpu, Shader, RayTracing, FrameGeneration],
+        [Cpu, RayTracing, FrameGeneration, Shader],
+        [Shader, Cpu, FrameGeneration, RayTracing],
+        [Shader, FrameGeneration, RayTracing, Cpu],
+        [RayTracing, Cpu, Shader, FrameGeneration],
+        [FrameGeneration, RayTracing, Shader, Cpu],
     ];
     for (name, change) in changes {
         for order in orders {
@@ -317,6 +333,7 @@ fn nothing_is_left_behind_however_the_files_were_found() {
             install.set_cpu(true);
             install.set_shader(Some(ShaderCacheSize::Gb5));
             install.set_ray_tracing(true);
+            install.set_frame_generation(true);
             for arch in [Intel, Arm] {
                 change(&install, install.folder(arch));
             }
@@ -324,6 +341,7 @@ fn nothing_is_left_behind_however_the_files_were_found() {
                 match switch {
                     Cpu => install.set_cpu(false),
                     Shader => install.set_shader(None),
+                    FrameGeneration => install.set_frame_generation(false),
                     _ => install.set_ray_tracing(false),
                 };
             }
@@ -338,6 +356,8 @@ fn nothing_is_left_behind_however_the_files_were_found() {
             assert_eq!(install.cpu().summary, Summary::Original, "{name}");
             assert_eq!(install.shader().report.summary, Summary::Original);
             assert_eq!(install.ray_tracing().report.summary, Summary::Original);
+            let frames = install.frame_generation().front.report.summary;
+            assert_eq!(frames, Summary::Original);
         }
     }
 }
@@ -349,9 +369,19 @@ fn another_switch_writes_the_cpu_switch_s_lost_line_again() {
     type Change = fn(&Install, bool) -> Report;
     let shader: Change = |i, on| i.set_shader(on.then_some(ShaderCacheSize::Gb20));
     let ray_tracing: Change = |i, on| i.set_ray_tracing(on);
+    let frames: Change = |i, on| i.set_frame_generation(on);
     for (name, set, own) in [
-        ("shader cache", shader, settings(false, true, false)),
-        ("ray tracing", ray_tracing, settings(false, false, true)),
+        ("shader cache", shader, settings(false, true, false, false)),
+        (
+            "ray tracing",
+            ray_tracing,
+            settings(false, false, true, false),
+        ),
+        (
+            "frame generation",
+            frames,
+            settings(false, false, false, true),
+        ),
     ] {
         let own = own.unwrap();
         for on in [true, false] {
@@ -364,7 +394,7 @@ fn another_switch_writes_the_cpu_switch_s_lost_line_again() {
                 put(&install.files.intel.settings, own.as_bytes());
             }
             set(&install, on);
-            let cpu = settings(true, false, false).unwrap();
+            let cpu = settings(true, false, false, false).unwrap();
             let now = if on { cpu + &own } else { cpu };
             assert_eq!(install.settings(Intel), Some(now), "{name}, {on}");
             assert_eq!(install.held(Intel)[1], Some(current(Intel)), "{name}, {on}");
@@ -382,7 +412,8 @@ fn a_replaced_ntdll_reads_as_what_it_holds_of_the_switch() {
     let shader: Set = |i, on| i.set_shader(on.then_some(ShaderCacheSize::Gb5));
     let ray_tracing: Set = |i, on| i.set_ray_tracing(on);
     let no_room = with_room(&shipped_for(Intel), 39);
-    for set in [shader, ray_tracing] {
+    let frames: Set = |i, on| i.set_frame_generation(on);
+    for set in [shader, ray_tracing, frames] {
         for (ntdll, known) in [(&no_room[..], true), (b"a note", false)] {
             let install = Install::without_arm();
             set(&install, true);

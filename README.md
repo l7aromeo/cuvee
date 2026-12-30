@@ -13,8 +13,8 @@ CrossOver it installs and updates the Game Porting Toolkit (D3DMetal) and
 DXMT, and patches CrossOver so games do not see `WINELOADER`, launcher
 apps keep the bottle's variables, Intel bottles get the CPU features
 Rosetta lacks, and its video decoder gives games' own video players a
-format they take and plays WMV and WMA. On Yaagl it installs and updates
-DXMT.
+format they take and plays WMV and WMA. Games on D3DMetal can also have 3x and
+4x frame generation. On Yaagl it installs and updates DXMT.
 On both it can make every layer report the same NVIDIA card, so games
 offer features such as DLSS. It changes the runner, never a game.
 
@@ -45,6 +45,12 @@ see [Build from source](#build-from-source).
 - **Fix in-game videos** in CrossOver: black MP4 videos in Intel and Arm
   bottles, for games that play their videos with a player of their own, and WMV
   videos and sound that don't play.
+- **Keep more compiled shaders** in CrossOver, so a game with many of them does
+  not compile the same ones again on every launch.
+- **Fix ray tracing crashes** in CrossOver, for games that Apple's D3DMetal
+  stops as soon as ray tracing is on.
+- **Generate more frames** in CrossOver: 3x and 4x, where games with DLSS Frame
+  Generation offer only 2x on D3DMetal.
 - **Show what games are told**, layer by layer, for each runner and bottle,
   with what is left to do.
 
@@ -144,9 +150,9 @@ A game that asks there finds no NVIDIA card and hides features such as DLSS.
 - In the sidebar, a runner as it shipped keeps a grey dot, "Not changed by
   Cuvee", though its games are told the Apple GPU.
 
-### Game compatibility
+### Fixes and features
 
-CrossOver only. Six switches in the Game compatibility row, below GPU
+CrossOver only. Seven switches in the Fixes and features row, below GPU
 identity, each with its own badge and status line. Each turns on and off on
 its own; turning one off and applying takes only its own changes out, and a
 file no switch changes any more is CrossOver's own again.
@@ -266,8 +272,52 @@ nothing, and a switch Cuvee does not support there shows no chips.
   - The switch adds a load command for Cuvee's library to CrossOver's
     `ntdll.so` and puts that library, one for D3DMetal and their settings
     beside it. No file of D3DMetal changes.
+  - The library for D3DMetal, which is not open source
+    ([Licence](#licence)), works only while a released Cuvee is in the
+    Applications folder, the one of all users or your own. Without one,
+    games run as without the switch, and a line under it says so.
   - It is off on an `ntdll.so` or a D3DMetal Cuvee does not know. Where only
     one kind of bottle can have it, a line names the other.
+- *Multi frame generation.* Games that offer DLSS Frame Generation in a
+  D3DMetal bottle offer only 2x. The switch lets them offer 3x and 4x too,
+  with every frame between two real ones made by Cuvee's library for
+  D3DMetal, at 2x as well.
+  - It reaches each D3DMetal bottle of that CrossOver with DLSS turned on in
+    CrossOver's settings for it: D3DMetal makes frames between real ones only
+    with DLSS on. Bottles that use DXMT or Wine's own Direct3D cannot use it.
+  - Games offer 3x and 4x only on an RTX 50 card. With another card picked
+    they offer 2x alone, and a line under the switch says to pick the RTX
+    5090 for more.
+  - Its frames take the Apple GPU longer than D3DMetal's own 2x. A game that
+    keeps the GPU busy all the time can show fewer frames at 2x than without
+    the switch.
+  - *Pace frames to the display*, a switch under it that shows while it is
+    on, is on by default. On, every frame, made or real, is shown in order
+    on a display refresh of its own, and the game is held back to the
+    display's pace rather than running ahead of what the screen can show.
+    That pace follows the display while the game runs: a refresh rate
+    changed in macOS or on the monitor, and a screen that takes fewer frames
+    than its rate, as a MacBook's 120 Hz screen can in Low Power Mode.
+    Off, each frame is shown as soon as it is made, as V-Sync off would:
+    a little less lag, but motion looks uneven, and since D3DMetal waits
+    for the display, games make fewer real frames. A bottle that sets
+    `CUVEE_MFG_PACING` to `paced` or `uncapped` itself in its
+    `cxbottle.conf` keeps its own choice. Where that goes the other way than
+    the switch, a line under it names the bottle.
+  - It needs macOS 26 and the D3DMetal of the newest Game Porting Toolkit 4,
+    in Intel and Arm bottles alike. As with *Fix ray tracing crashes*, a
+    Game Porting Toolkit install queued in the same Apply lets it turn on.
+  - After an update of Cuvee brings a new library, it reads *Earlier
+    version*: games still use the old one. *Update* puts the new one in
+    place.
+  - The switch puts the same libraries in place as *Fix ray tracing
+    crashes*, but neither needs the other: each has a setting of its own
+    beside them, and the libraries stay while any switch uses them. This one
+    needs a released Cuvee in the Applications folder too.
+  - A bottle that sets `CUVEE_MFG` itself in its `cxbottle.conf` keeps its
+    own choice: `1` has it on there, and `0` keeps D3DMetal's own 2x. Where
+    that goes the other way than the switch, a line under it names the
+    bottle. Nothing in a bottle changes.
 
 ## What it changes on your Mac
 
@@ -281,10 +331,11 @@ Cuvee changes files inside software you installed. Read this before using it.
 - **CrossOver's `ntdll.so`** gets a load command for Cuvee's own library,
   which goes beside it with its settings file, `cuvee.conf`, so every Wine
   program of the bottle runs it. The Intel one is `cuvee.dylib`; the Arm one,
-  for compiled shaders and ray tracing only, is `cv`.
-- **Ray tracing.** A second library, `cuvee-d3dmetal.dylib`, goes beside
-  those. A game on D3DMetal then runs it between the game and Apple's
-  D3DMetal, whose own files stay as they are.
+  for compiled shaders and D3DMetal only, is `cv`.
+- **D3DMetal.** While *Fix ray tracing crashes* or *Multi frame generation*
+  is on, a second library, `cuvee-d3dmetal.dylib`, goes beside those. A game
+  on D3DMetal then runs it between the game and Apple's D3DMetal, whose own
+  files stay as they are.
 - **The shader cache.** In a running game the library raises how much Metal
   keeps on disk. The cache itself stays Metal's own file.
 - **Metal's cache folder.** While Keep more compiled shaders is on, the
@@ -440,8 +491,10 @@ CrossOver.
 ## Install
 
 Download `Cuvee-<version>.dmg` from the [latest release](https://github.com/l7aromeo/cuvee/releases/latest),
-open it and drag Cuvee onto the Applications folder beside it, or into any
-other folder.
+open it and drag Cuvee onto the Applications folder beside it. Cuvee runs from
+any other folder too, but *Fix ray tracing crashes* and *Multi frame
+generation* have no effect in games until it is in the Applications folder,
+where their library looks for it.
 
 Cuvee is signed with its own certificate, not by a developer Apple has
 identified, so macOS stops it the first time it opens:
@@ -460,7 +513,12 @@ After that it opens like any other app.
 
 You need Xcode 26 or later, a current stable [Rust](https://rustup.rs/) and
 [just](https://github.com/casey/just). `just` lists every recipe, and
-[CONTRIBUTING.md](CONTRIBUTING.md) has the checks a change must pass.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the checks a change must pass. The
+library in front of D3DMetal is not built here: the first build downloads it,
+finished, from Cuvee's releases
+([its README](sidecar/cuvee-d3dmetal/README.md)). It works beside a released
+Cuvee only: to use *Fix ray tracing crashes* or *Multi frame generation* with
+a build of your own, keep a release in the Applications folder.
 
 - `just sample` opens the app on sample data: a made-up disk in your
   temporary folder, so nothing on your Mac changes. `just sample allStates`
@@ -485,6 +543,10 @@ You need Xcode 26 or later, a current stable [Rust](https://rustup.rs/) and
 - `app`: a Swift package. `Cuvee` is the SwiftUI app, `CuveeKit` its model
   and everything testable without a window, `CuveeBackend` the generated
   bindings.
+- `sidecar`: parts of Cuvee that are built elsewhere and go into the app
+  finished. `sidecar/cuvee-d3dmetal` says which version of the library in front
+  of Apple's D3DMetal that is, and a build downloads the file into it. It is the
+  one part that is not open source ([Licence](#licence)).
 - `crates/xtask`: the repository's chores, such as the changelog and the
   sample disks sample mode reads.
 - `tools/brand`: draws the artwork in `assets/brand`.
@@ -501,9 +563,16 @@ as [SECURITY.md](SECURITY.md) describes.
 ## Licence
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT), at your option. The third-party code in a build
-is listed in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt), which the app
-carries in `Contents/Resources`.
+[MIT license](LICENSE-MIT), at your option, except for one file.
+`cuvee-d3dmetal.dylib`, the library behind *Fix ray tracing crashes* and *Multi
+frame generation*, is not open source: its source is not published. It is free
+to use as part of Cuvee, under
+[terms of its own](sidecar/cuvee-d3dmetal/LICENSE). Only those two switches
+need it.
+
+The third-party code in a build is listed in
+[THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt), which the app carries in
+`Contents/Resources`.
 
 Cuvee is an independent project. It is not affiliated with or endorsed by
 CodeWeavers, Apple, NVIDIA, the Yaagl project or the DXMT project. CrossOver,

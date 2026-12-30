@@ -1,0 +1,36 @@
+cuvee-d3dmetal.dylib
+
+Copyright (c) 2026 Ukasyah Rahmatullah Zada. All rights reserved.
+
+Cuvee is open source, except for this one file. Its source is not published.
+You may use the file free of charge under these terms. By using it you accept
+them.
+
+1. Use. You may use it as part of Cuvee, on as many Macs as you like, at home
+   or at work, also in a Cuvee you build or change for yourself. It works only
+   on a Mac that also has a Cuvee its author published, and you may not get
+   around that.
+
+2. Passing it on. You may pass it on only unchanged, and only inside a
+   release of Cuvee as its author published it. You may not put it into
+   another app, publish a changed Cuvee with it, offer it by itself, sell it
+   or rent it out.
+
+3. Changing it. You may not change it or take it apart, except as far as the
+   law gives you that right whatever a licence says. Signing it again, as
+   Cuvee does when it is built and when it installs the file, is no change.
+
+4. Parts by others. The open-source components in it stay under their own
+   licences, which THIRD_PARTY_NOTICES.txt lists.
+
+5. No warranty. It comes as it is, without any warranty. It runs inside games,
+   and a game or its anti-cheat may object to that: you use it at your own
+   risk. As far as the law allows, its author is not liable for damage that
+   comes from using it.
+
+6. Other versions. These terms are for the version they come with. Another
+   version may come with other terms.
+
+These rights end for whoever breaks these terms, who must then stop using the
+file and delete it. For anything these terms do not allow, ask its author at
+https://github.com/l7aromeo/cuvee/issues.

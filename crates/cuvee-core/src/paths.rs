@@ -137,6 +137,12 @@ impl Paths {
         path.display().to_string()
     }
 
+    /// The folders for apps: the one of all users, and the user's own.
+    pub(crate) fn app_folders(&self) -> Vec<PathBuf> {
+        let own = self.home.join("Applications");
+        self.applications.iter().cloned().chain([own]).collect()
+    }
+
     /// Whether a folder or bundle the user picked may be used: anything on
     /// the Mac, and on a sample disk only what is on it, links followed.
     pub fn admits_pick(&self, path: &Path) -> Result<()> {
@@ -401,6 +407,10 @@ mod tests {
         let p = Paths::sample(dir.path()).unwrap();
         assert_eq!(p.home, root.join("home"));
         assert_eq!(p.applications, vec![root.join("Applications")]);
+        assert_eq!(
+            p.app_folders(),
+            [root.join("Applications"), root.join("home/Applications")]
+        );
         assert_eq!(p.defaults, None, "never asks CrossOver's own settings");
         assert_eq!(p.disk, Some(root.clone()));
         assert_eq!(p.caches, Some(root.join("caches")));

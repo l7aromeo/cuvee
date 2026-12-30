@@ -42,8 +42,9 @@ extension AppModel {
         case .wine: return runner.wine == .original ? "\(vendor)'s own Wine files are back." : nil
         case .gptk: return restoredWords("GPTK", runner.gptk, of: vendor)
         case .dxmt: return restoredWords("DXMT", runner.dxmt, of: vendor)
-        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
+        case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration:
             return switchState(section, in: runner) == .original ? "Off again, as \(vendor) ships it." : nil
+        case .framePacing: return switchState(section, in: runner) == .original ? restoredPacing : nil
         }
     }
 
@@ -59,4 +60,5 @@ extension AppModel {
     }
 
     nonisolated static let restoredInBottle = "This bottle's own files are back."
+    nonisolated static let restoredPacing = "Paced to the display again, the default."
 }
