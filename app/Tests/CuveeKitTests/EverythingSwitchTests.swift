@@ -314,20 +314,62 @@ private let takenOut = "GPU identity, 7 switches, Game Porting Toolkit, DXMT and
     #expect(try line(model) == "Needs an update: DXMT.")
 }
 
+/// A CrossOver's own GPTK newer than any Apple lists.
+private let beyondApples = ComponentState.stock(version: "4.0 beta 5")
+
 /// A CrossOver whose own D3DMetal is newer than any Apple lists keeps it. A
 /// shared bottle that has Cuvee's files from another CrossOver is on there
 /// too, though this one has none to copy; one without them stays off.
 @Test @MainActor func aCrossOversOwnNewerGPTKIsLeftAlone() async throws {
     var newer = whole
-    newer.gptk = .stock(version: newestGPTK.version)
-    let versions = [earlierGPTK, newestGPTK]
-    let (model, _) = await page([newer], bottles(whole: true), versions: versions)
+    newer.gptk = beyondApples
+    let (model, _) = await page([newer], bottles(whole: true))
     #expect(try line(model) == "Everything here is on and up to date.")
     try slide(true, model)
     #expect(model.tickedCount == 0)
     let some = [bottle("One", .d3dmetal, whole: true), bottle("Two", .d3dmetal)]
-    let (without, _) = await page([newer], some, versions: versions)
+    let (without, _) = await page([newer], some)
     #expect(try line(without) == "Everything else is on and up to date. 1 can't be turned on; it says why.")
+}
+
+/// Signed out nothing tells that it is newer, so GPTK is ticked with the
+/// rest. Once Apple's list is there, it goes back out, and the bottles' rows
+/// that waited on it with it; the other rows stay queued.
+@Test @MainActor func aCrossOversOwnNewerGPTKIsLeftAloneOnceSignedIn() async throws {
+    var newer = fresh
+    newer.gptk = beyondApples
+    let (model, _) = await page([newer], bottles(whole: false), signedIn: false)
+    try slide(true, model)
+    #expect(model.isSelected(Sample.crossOver, in: .gptk))
+    await model.signedIn(with: PreviewEngine.madeUpSession.cookies)
+    #expect(try isOn(model))
+    #expect(
+        try line(model)
+            == "Queued: GPU identity, 5 switches, DXMT and 1 bottle. Apply makes the changes. "
+            + "4 can't be turned on; each says why.")
+    #expect(!model.plannedJobs().contains { AppModel.section(of: $0) == .gptk })
+    // One picked by hand is the user's, older or not.
+    model.pickGPTKVersion(earlierGPTK.id, for: try runner(model))
+    model.setSelected(true, Sample.crossOver, in: .gptk)
+    await model.loadGPTKVersions()
+    #expect(model.isSelected(Sample.crossOver, in: .gptk))
+    // So is one ticked by hand before the sign-in.
+    let (byHand, _) = await page([newer], [], signedIn: false)
+    byHand.setSelected(true, Sample.crossOver, in: .gptk)
+    await byHand.signedIn(with: PreviewEngine.madeUpSession.cookies)
+    #expect(byHand.isSelected(Sample.crossOver, in: .gptk))
+}
+
+/// Apple takes a beta off its list once a later one is out: what Cuvee put in
+/// from it is an earlier version all the same.
+@Test @MainActor func aGPTKAppleNoLongerListsNeedsAnUpdate() async throws {
+    var older = whole
+    older.gptk = .installed(version: "4.0 beta 3")
+    let (model, _) = await page([older], bottles(whole: true))
+    #expect(try line(model) == "Needs an update: Game Porting Toolkit.")
+    try slide(true, model)
+    #expect(try isOn(model))
+    #expect(model.isSelected(Sample.crossOver, in: .gptk))
 }
 
 /// It says "up to date" only where the lists tell: not signed out of Apple,
@@ -564,6 +606,22 @@ private enum TakenBack: CaseIterable {
     let count = model.tickedCount
     await model.signedIn(with: PreviewEngine.madeUpSession.cookies)
     #expect(model.tickedCount == count)
+}
+
+/// Signed out nothing installs GPTK, so the switches queued to go on after it
+/// are taken back with it.
+@Test @MainActor func signingOutTakesBackTheSwitchesThatWaitForGPTK() async throws {
+    let (model, _) = await page([fresh], [])
+    try slide(true, model)
+    #expect(model.isSelected(Sample.crossOver, in: .rayTracing))
+    model.signOut()
+    #expect(!model.isSelected(Sample.crossOver, in: .rayTracing))
+    #expect(!model.isSelected(Sample.crossOver, in: .frameGeneration))
+    #expect(model.isSelected(Sample.crossOver, in: .cpuFeatures))
+    #expect(
+        try line(model)
+            == "Still off: Game Porting Toolkit. "
+            + "Sign in to Apple for the Game Porting Toolkit; 2 more switches need it.")
 }
 
 /// Nor once nothing of it is queued any more, as when the disk has it.

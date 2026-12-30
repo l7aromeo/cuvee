@@ -139,6 +139,16 @@ extension AppModel {
         }
     }
 
+    /// Takes GPTK back where CrossOver's own turns out to be newer than the
+    /// picker's, on each page whose switch was turned on before Apple's list
+    /// could tell. The bottles' rows that waited on it go with it.
+    func keepNewerGPTK() {
+        let pages = runners.filter { pagesTurnedOn.contains($0.path) && shipsNewer(.gptk, $0) }
+        guard !pages.isEmpty else { return }
+        selection[.gptk, default: []].subtract(pages.map(\.path))
+        pruneSelection()
+    }
+
     /// Ticks each row of `runner`'s page that is off or behind. GPTK and DXMT
     /// come first, since bottles and switches wait on them, and GPU identity
     /// last: a DXMT row not ticked by then keeps its build and only changes
@@ -266,13 +276,10 @@ extension AppModel {
         if isSelected(runner.path, in: section) { return .queued }
         let eligibility = eligibility(of: runner, in: section)
         guard eligibility.canTick else { return .greyedOut }
-        let state = section == .gptk ? runner.gptk : runner.dxmt
-        let held = Self.heldVersion(state).map { installedVersion($0, in: section, of: runner.path, queued: false) }
-        guard Self.isCuveeInstall(state) else {
-            if case .other(_, _, .newer?, _)? = held { return nil }
-            return .off
+        guard Self.isCuveeInstall(section == .gptk ? runner.gptk : runner.dxmt) else {
+            return shipsNewer(section, runner) ? nil : .off
         }
-        switch held {
+        switch heldBesidePicker(section, runner) {
         case .other(_, _, .older?, _)?: return takesDirect3D12Away(section, from: runner) ? .on : .behind
         case .other?: return .on
         case .chosen?, nil:
@@ -280,6 +287,22 @@ extension AppModel {
             if case .change = eligibility { return .behind }
             return leftToDo ? .behind : .on
         }
+    }
+
+    /// The GPTK or DXMT `runner` has beside the picker's; nil where its
+    /// version is not known.
+    private func heldBesidePicker(_ section: PatchSection, _ runner: Runner) -> InstalledVersion? {
+        Self.heldVersion(section == .gptk ? runner.gptk : runner.dxmt)
+            .map { installedVersion($0, in: section, of: runner.path, queued: false) }
+    }
+
+    /// Whether CrossOver's own GPTK or DXMT in `runner` is newer than the
+    /// picker's.
+    private func shipsNewer(_ section: PatchSection, _ runner: Runner) -> Bool {
+        guard !Self.isCuveeInstall(section == .gptk ? runner.gptk : runner.dxmt),
+            case .other(_, _, .newer?, _)? = heldBesidePicker(section, runner)
+        else { return false }
+        return true
     }
 
     /// Whether the lists tell that Cuvee's GPTK and DXMT in `runner` are no

@@ -1828,6 +1828,8 @@ public final class AppModel {
         gptkVersions = .idle
         gptkPicks = [:]
         selection[.gptk] = []
+        // The switches queued to go on after it cannot any more.
+        pruneSelection()
         pagesTurnedOn = []
         appendLog("Signed out of Apple Developer")
     }
@@ -1858,6 +1860,7 @@ public final class AppModel {
             gptkVersions = .loaded(try reply.result.get())
             settleGPTKPicks(listedBefore: before)
             settlePickTicks()
+            if before == nil { keepNewerGPTK() }
             queueWhatBecamePossible()
             await loadKeptGPTK()
         } catch EngineError.appleSessionExpired(let message) {

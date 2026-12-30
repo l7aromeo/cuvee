@@ -115,6 +115,18 @@ private func installs(_ jobs: [Job]) -> [Install] {
     #expect(model.tickedCount == 0)
 }
 
+/// Apple takes betas off its list, so a version is ordered by its numbers,
+/// listed or not. One written another way says nothing.
+@Test(arguments: [
+    ("4.0 beta 1", "4.0 beta 1 · 4.0 beta 3 is newer"), ("4.0 beta 4", "4.0 beta 4 · 4.0 beta 3 is older"),
+    ("4.0", "4.0 · 4.0 beta 3 is older"), ("4.0b1", "4.0b1 · 4.0 beta 3 chosen"),
+])
+@MainActor func aGPTKAppleDoesNotListIsOlderOrNewerByItsNumbers(_ installed: String, _ says: String) async throws {
+    let model = await loaded(
+        Shaped(.typical) { if $0.path == preview { $0.gptk = .installed(version: installed) } })
+    #expect(try model.badgeText(of: runner(model, preview).gptk, in: .gptk, of: preview, queued: false) == says)
+}
+
 @Test @MainActor func theGPTKPickerStartsOnTheNewestEvenWhenItIsABeta() async throws {
     let listed = [gptk("4.0 beta 3", 30), gptk("3.1", 20), gptk("3.0", 10)]
     let model = await loaded(Shaped(.typical, gptk: listed))

@@ -1,5 +1,7 @@
 import Foundation
 
+import func CuveeBackend.gptkVersionOrder
+
 /// How the GPTK or DXMT a runner or bottle has stands beside the one the
 /// picker chose, for the row's badge.
 public enum InstalledVersion: Sendable, Equatable {
@@ -8,8 +10,8 @@ public enum InstalledVersion: Sendable, Equatable {
     /// Another version is installed than the one chosen.
     case other(installed: String, chosen: String, order: Order?, queued: Bool)
 
-    /// How the installed version stands to the chosen one, by what the
-    /// listing says of both.
+    /// How the installed version stands to the chosen one: GPTK by its
+    /// numbers, DXMT by what the listing says of both.
     public enum Order: Sendable, Equatable {
         /// The installed version came out before the chosen one.
         case older
@@ -21,7 +23,7 @@ public enum InstalledVersion: Sendable, Equatable {
     }
 
     /// The badge's words: what is installed and what is queued or chosen.
-    /// How the two stand to each other is said only when the listing tells.
+    /// How the two stand to each other is said only when that is known.
     public var text: String {
         switch self {
         case .chosen(let version):
@@ -68,16 +70,19 @@ extension AppModel {
         guard let chosen, chosen != installed else { return .chosen(installed) }
         let order =
             section == .gptk
-            ? gptkOrder(of: installed, beside: chosen) : dxmtOrder(of: installed, beside: chosen)
+            ? Self.gptkOrder(of: installed, beside: chosen) : dxmtOrder(of: installed, beside: chosen)
         return .other(installed: installed, chosen: chosen, order: order, queued: queued)
     }
 
-    /// How the GPTK `installed` stands to `chosen`, by Apple's dates.
-    private func gptkOrder(of installed: String, beside chosen: String) -> InstalledVersion.Order? {
-        let versions = gptkVersions.value ?? []
-        return Self.order(
-            of: versions.first { $0.version == installed }?.published,
-            beside: versions.first { $0.version == chosen }?.published)
+    /// How the GPTK `installed` stands to `chosen`, as the engine orders
+    /// Apple's listing: by their numbers, so one Apple no longer lists, or
+    /// not yet, has its order too.
+    private static func gptkOrder(of installed: String, beside chosen: String) -> InstalledVersion.Order? {
+        switch gptkVersionOrder(installed: installed, chosen: chosen) {
+        case .older?: .older
+        case .newer?: .newer
+        case nil: nil
+        }
     }
 
     /// How the DXMT build called `installed` stands to the one called
