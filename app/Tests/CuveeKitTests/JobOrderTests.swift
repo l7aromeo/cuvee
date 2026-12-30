@@ -27,7 +27,7 @@ private let anotherBuildKept = "D3DMetal: the kept original is another build's, 
 /// The sample engine, with two of the real engine's rules that depend on
 /// what ran earlier in the run. The GPU identity leaves a runner's D3DMetal
 /// alone while its kept original is another build's, which a GPTK install
-/// of that build makes its own (#193). It leaves a DXMT bottle alone while
+/// of that build makes its own. It leaves a DXMT bottle alone while
 /// DXMT_ENABLE_NVEXT is off, which the DXMT job turns on.
 private final class OrderedEngine: PatchEngine, Sendable {
     let inner: PreviewEngine

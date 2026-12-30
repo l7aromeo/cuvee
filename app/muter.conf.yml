@@ -11,7 +11,7 @@ exclude:
 - Tests/
 excludeCalls: []
 coverageThreshold: 0e+0
-# Mutants tested at once, as `just mutants` does for the Rust code (#173).
+# Mutants tested at once, as `just mutants` does for the Rust code.
 # Each worker runs `swift test` in its own clone of Muter's copy of this
 # folder, which holds everything the package links against, the files
 # `just ffi` writes included.

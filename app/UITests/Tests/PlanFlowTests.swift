@@ -1,10 +1,10 @@
 import CuveeIdentifiers
 import XCTest
 
-/// Queue, review, then apply, and the pages around it: Review and Return
-/// (#77), each run's own log in Activity, a runner's own pickers (#104), the
-/// page's column (#106), what the What games are told card says Cuvee leaves as it is (#110),
-/// and the notes at a runner page's foot.
+/// Queue, review, then apply, and the pages around it: Review and Return,
+/// each run's own log in Activity, a runner's own pickers, the page's column,
+/// what the What games are told card says Cuvee leaves as it is, and the
+/// notes at a runner page's foot.
 final class PlanFlowTests: UITestCase {
     /// The runner whose GPU identity is not patched yet, so ticking it
     /// queues a change.

@@ -100,7 +100,7 @@ jobs:
   # The DMG as the release job builds it, signed ad hoc, on the same image
   # and Xcode as release.yml, so a recipe that does not work there fails here
   # before a release does. Not on macos-15: actool crashes compiling the app
-  # icon there (#103).
+  # icon there.
   #
   # It also runs the UI tests on the app it built, on sample data, so they
   # take no runner or release build of their own. The image allows UI
@@ -153,8 +153,8 @@ jobs:
   # slow to catch spreads over every shard instead of filling one.
   #
   # Each shard first builds and tests the unchanged tree, cargo-mutants'
-  # baseline: about 5.5 minutes of building and 4.3 of tests on macos-15
-  # (#317). It stays, since it proves the tests pass in cargo-mutants' own
+  # baseline: about 5.5 minutes of building and 4.3 of tests on macos-15.
+  # It stays, since it proves the tests pass in cargo-mutants' own
   # copy of the tree under the `mutants` profile and sets each mutant's time
   # limit; without it a tree failing only there would read every mutant as
   # caught. So the number of shards follows the number of mutants, and a

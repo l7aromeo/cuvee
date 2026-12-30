@@ -92,7 +92,7 @@ private struct PreviewDXMT: PatchEngine {
 }
 
 @Test @MainActor func aYaaglEditionsBadgeNamesItsOwnBuildBesideACrossOverOnMain() async throws {
-    // #104: CrossOver Preview holds f0f9000, Yaagl OS the v0.74 it shipped
+    // CrossOver Preview holds f0f9000, Yaagl OS the v0.74 it shipped
     // with. The Yaagl page named CrossOver's build. Each page's picker
     // starts on the newest release; each badge names its runner's build.
     let model = await loaded(.dxmtFromMain)

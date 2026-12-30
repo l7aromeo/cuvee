@@ -1,7 +1,7 @@
 import CuveeIdentifiers
 import XCTest
 
-/// Apple's licence for a GPTK build, shown before Apply installs it (#255):
+/// Apple's licence for a GPTK build, shown before Apply installs it:
 /// the sample's Apple serves a made-up licence with `--sample-licence`.
 final class GPTKLicenceTests: UITestCase {
     static let runner = "CrossOver Preview"

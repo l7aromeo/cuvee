@@ -21,7 +21,7 @@ permissions:
 jobs:
   # The same image and Xcode as CI's DMG job. Not macos-15: there actool from
   # Xcode 26.3 and 26.0.1 crashed compiling the app icon in 9 of 10 runs,
-  # while xcode-27's Xcode 27.2 compiled it in 5 of 5 (#103). No Rust cache:
+  # while xcode-27's Xcode 27.2 compiled it in 5 of 5. No Rust cache:
   # a release is built from its source alone.
   release:
     name: Release

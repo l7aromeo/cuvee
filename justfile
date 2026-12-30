@@ -67,7 +67,7 @@ check_tools_action := "./.github/actions/check-tools"
 # Fails unless CI's Check job installs its tools through check_tools_action
 # alone and the release job uses it too. Nothing runs the release workflow
 # before a tag, so a tool only the Check job installs would first be missed
-# by a release (#207).
+# by a release.
 check-workflow-tools:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -825,7 +825,7 @@ macos_minimum := "15.0"
 # AppIcon-Info.plist with the two Info.plist keys naming them. Needs Xcode 26
 # or later, whose actool reads Icon Composer documents, on macOS 26 or later:
 # on macOS 15, actool from Xcode 26.3 and 26.0.1 crashed on this icon in 9 of
-# 10 runs (#103), so releases are built on GitHub's xcode-27 image.
+# 10 runs, so releases are built on GitHub's xcode-27 image.
 #
 # actool gets absolute paths: it can resolve relative ones against the
 # folder of an earlier run, such as another checkout's, and then reads and
