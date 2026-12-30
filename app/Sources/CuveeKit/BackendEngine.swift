@@ -617,6 +617,7 @@ extension BackendEngine {
         let releases = try builds.releases.map { release in
             var build = DXMTBuild(
                 source: .release(tag: release.tag), date: try date(release.published, of: release.tag),
+                commit: release.commit, built: try date(release.built, of: release.tag),
                 subject: "DXMT \(release.tag)", carriesD3D12: release.carriesD3d12, downloadSize: release.asset.size)
             build.record = .release(release: release)
             return build

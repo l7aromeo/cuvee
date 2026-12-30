@@ -1,8 +1,8 @@
 //! The scenarios that are typical with one thing changed: no bottles, no
 //! DXMT bottle, no answer from GitHub, a main build of DXMT in CrossOver
-//! Preview with or without Direct3D 12, a second CrossOver beside it, and
-//! CrossOver Preview's CPU features filled in, or its in-game videos fixed,
-//! but no longer signed or by an earlier version.
+//! Preview with or without Direct3D 12 or released since, a second CrossOver
+//! beside it, and CrossOver Preview's CPU features filled in, or its in-game
+//! videos fixed, but no longer signed or by an earlier version.
 
 use super::put_back::keep_gptk;
 use super::*;
@@ -91,6 +91,14 @@ pub(super) fn dxmt_from_main(disk: &Disk) {
     let build = disk.keep_main_build(&engine, MAIN_BUILD);
     install_dxmt(&engine, &build, &typical.preview, Card::Rtx5090);
     leftover_drivers(disk);
+}
+
+/// dxmtFromMain, where DXMT has since made its newest release of that main
+/// build's commit: CrossOver Preview holds the release's code under the
+/// commit's name.
+pub(super) fn dxmt_same_code(disk: &Disk) {
+    dxmt_from_main(disk);
+    disk.main_released.set(true);
 }
 
 /// typical with a CrossOver beside its Preview, both given DXMT for the

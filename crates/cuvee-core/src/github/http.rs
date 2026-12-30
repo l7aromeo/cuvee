@@ -36,6 +36,9 @@ const RUNS_PAGE: usize = 10;
 /// Releases asked for in one page: DXMT publishes a few a year, and the
 /// mirror keeps a handful of runs.
 const RELEASES_PAGE: usize = 30;
+/// Tags asked for in one page, the most GitHub gives: DXMT tags its release
+/// candidates beside the releases.
+const TAGS_PAGE: usize = 100;
 /// The largest answer read, 4 MiB. A page of runs, the largest, is about
 /// 30 KiB per run.
 pub(super) const ANSWER_LIMIT: u64 = 4_194_304;
@@ -126,10 +129,17 @@ impl GithubClient {
     /// whose CI run succeeded and which the mirror holds unchanged: each of
     /// the mirror's copies must have the SHA-256 DXMT's CI lists for it.
     /// A run on the mirror that DXMT does not list is not looked at.
+    ///
+    /// Which commit a release was made from changes only what is said of
+    /// it, so the listing goes on without it when GitHub's tags cannot be
+    /// read.
     pub fn list_dxmt_builds(&self) -> Result<DxmtBuilds, GithubError> {
-        let (releases, withheld_releases) = self.read(&releases_path(DXMT), listing::releases)?;
+        let (mut releases, withheld_releases) =
+            self.read(&releases_path(DXMT), listing::releases)?;
         let runs = self.read(&runs_path(), |json| listing::runs(json, RUNS_PAGE))?;
         let mirrored = self.read(&releases_path(MIRROR), listing::mirror)?;
+        let tags = self.read(&tags_path(), listing::tags).unwrap_or_default();
+        listing::made_from(&mut releases, &tags, &runs);
         let mut commits = Vec::new();
         let mut withheld = Vec::new();
         let mut intel_only = Vec::new();
@@ -216,6 +226,11 @@ impl GithubClient {
 /// The API's list of `repository`'s releases.
 pub(crate) fn releases_path(repository: &str) -> String {
     format!("/repos/{repository}/releases?per_page={RELEASES_PAGE}")
+}
+
+/// The API's list of DXMT's tags, each with the commit it names.
+pub(crate) fn tags_path() -> String {
+    format!("/repos/{DXMT}/tags?per_page={TAGS_PAGE}")
 }
 
 /// The API's list of DXMT's CI runs that built a push to `main`.

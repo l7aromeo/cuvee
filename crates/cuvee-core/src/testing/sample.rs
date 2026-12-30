@@ -44,7 +44,7 @@ use crate::{
 };
 
 /// Every scenario a disk is built for, by the name `--sample=` takes.
-pub const SCENARIOS: [&str; 31] = [
+pub const SCENARIOS: [&str; 32] = [
     "typical",
     "fresh",
     "allStates",
@@ -62,6 +62,7 @@ pub const SCENARIOS: [&str; 31] = [
     "offline",
     "dxmtD3D12",
     "dxmtFromMain",
+    "dxmtSameCode",
     "twoCrossOvers",
     "armBottles",
     "cpuNotSigned",
@@ -112,6 +113,7 @@ pub fn build(scenario: &str, root: &Path) -> Result<(), String> {
         "offline" => variants::offline,
         "dxmtD3D12" => variants::dxmt_d3d12,
         "dxmtFromMain" => variants::dxmt_from_main,
+        "dxmtSameCode" => variants::dxmt_same_code,
         "twoCrossOvers" => variants::two_crossovers,
         "armBottles" => arm_bottles::arm_bottles,
         "cpuNotSigned" => variants::cpu_not_signed,
@@ -261,14 +263,36 @@ const UNREADABLE_FILE: u32 = 0o000;
 /// The DXMT release Cuvee installs on the disks: its tag, archive and the
 /// date GitHub gives it.
 const DXMT_TAG: &str = "v0.80";
-/// The releases GitHub lists for DXMT on every disk, newest first: the
-/// tag, when it was published and GitHub's id of its archive, which any
-/// number does for. The first is [`DXMT_TAG`], the one disks keep.
-const DXMT_RELEASES: [(&str, &str, u64); 3] = [
-    (DXMT_TAG, "2026-04-23T10:52:06Z", 300),
-    ("v0.74", "2026-02-10T09:12:44Z", 301),
-    ("v0.71", "2025-12-02T15:03:27Z", 302),
+/// A DXMT release as GitHub lists it: the tag, when it was published, the
+/// commit it was made from and GitHub's id of its archive, which any number
+/// does for.
+type ListedRelease = (&'static str, &'static str, &'static str, u64);
+/// The releases GitHub lists for DXMT on every disk, newest first. The
+/// first is [`DXMT_TAG`], the one disks keep.
+const DXMT_RELEASES: [ListedRelease; 3] = [
+    (
+        DXMT_TAG,
+        "2026-04-23T10:52:06Z",
+        "589adb70c4e2f1a3b5d6978801f2e3c4d5a6b7c8",
+        300,
+    ),
+    (
+        "v0.74",
+        "2026-02-10T09:12:44Z",
+        "cc59982e7d1b0a4f3c6e5d8b9a7f0c1e2d3b4a5f",
+        301,
+    ),
+    (
+        "v0.71",
+        "2025-12-02T15:03:27Z",
+        "71c0de4b8a9f7e6d5c3b2a1f0e9d8c7b6a5f4e3d",
+        302,
+    ),
 ];
+/// The release DXMT made of the newest of [`DXMT_MAIN_BUILDS`], listed
+/// first on a disk where it did.
+const DXMT_RELEASE_OF_MAIN: ListedRelease =
+    ("v0.81", "2026-12-01T08:16:17Z", DXMT_MAIN_BUILDS[0].0, 303);
 /// Two device drivers a removed CrossOver left running in the D3DMetal
 /// bottle, as on the developer Mac, by their made-up pids.
 const LEFTOVER_DRIVERS: [u32; 2] = [102_535, 192_902];
@@ -325,6 +349,8 @@ struct Disk {
     /// Commits of [`DXMT_MAIN_BUILDS`] GitHub no longer lists on this
     /// disk.
     unlisted: RefCell<Vec<&'static str>>,
+    /// Whether GitHub lists [`DXMT_RELEASE_OF_MAIN`] on this disk.
+    main_released: Cell<bool>,
     /// The main builds' CI artifacts, made once so that what a disk keeps
     /// is what GitHub lists on it.
     main_artifacts: RefCell<Option<MainArtifacts>>,
@@ -380,6 +406,7 @@ impl Disk {
             scratch,
             kept_release: RefCell::new(None),
             unlisted: RefCell::new(Vec::new()),
+            main_released: Cell::new(false),
             main_artifacts: RefCell::new(None),
             offline: Cell::new(false),
             locks: RefCell::new(Vec::new()),
@@ -593,12 +620,15 @@ impl Disk {
 
     /// A DXMT release made of `nvapi`, listed as `listed` gives it, and
     /// its archive, which GitHub serves on this disk.
-    fn dxmt_release(&self, listed: (&str, &str, u64), nvapi: &Dll) -> (DxmtRelease, Vec<u8>) {
-        let (tag, published, id) = listed;
+    fn dxmt_release(&self, listed: ListedRelease, nvapi: &Dll) -> (DxmtRelease, Vec<u8>) {
+        let (tag, published, commit, id) = listed;
         let archive = self.dxmt_archive(tag, nvapi);
         let release = DxmtRelease {
             tag: tag.into(),
             published: published.into(),
+            commit: Some(commit.into()),
+            // No answer of GitHub's holds it: the engine works it out.
+            built: published.into(),
             prerelease: false,
             asset: ReleaseAsset {
                 id,
@@ -641,13 +671,15 @@ impl Disk {
 
     /// GitHub's answers about DXMT as this disk holds them: every release
     /// of [`DXMT_RELEASES`], the one kept as it was kept and the others as
-    /// DXMT ships them, and the builds of [`DXMT_MAIN_BUILDS`] not
-    /// unlisted.
+    /// DXMT ships them, after [`DXMT_RELEASE_OF_MAIN`] where DXMT made it,
+    /// and the builds of [`DXMT_MAIN_BUILDS`] not unlisted.
     fn list_on_github(&self) {
         let kept = self.kept_release.borrow().clone();
-        let releases: Vec<DxmtRelease> = DXMT_RELEASES
-            .iter()
-            .map(|&listed| match &kept {
+        let newest = self.main_released.get().then_some(DXMT_RELEASE_OF_MAIN);
+        let releases: Vec<DxmtRelease> = newest
+            .into_iter()
+            .chain(DXMT_RELEASES)
+            .map(|listed| match &kept {
                 Some(release) if release.tag == listed.0 => release.clone(),
                 _ => self.dxmt_release(listed, &Dll::shipped()).0,
             })

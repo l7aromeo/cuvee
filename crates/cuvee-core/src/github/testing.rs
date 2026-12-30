@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::disk::{answer_file, download_file};
 use super::download::download_path;
-use super::http::{DXMT, MIRROR, artifacts_path, releases_path, runs_path};
+use super::http::{DXMT, MIRROR, artifacts_path, releases_path, runs_path, tags_path};
 pub(crate) use super::listing::{
     ARTIFACT_ARM64, ARTIFACT_X86, ARTIFACT_X86_64, builtin_archive_name,
 };
@@ -30,6 +30,7 @@ pub(crate) fn answers(
     releases: &[DxmtRelease],
     commits: &[DxmtCommitBuild],
 ) -> Vec<(String, Vec<u8>)> {
+    let tags = Value::Array(releases.iter().filter_map(tag).collect());
     let releases = Value::Array(releases.iter().map(release).collect());
     let runs = json!({
         "total_count": commits.len(),
@@ -40,6 +41,7 @@ pub(crate) fn answers(
         (releases_path(DXMT), releases),
         (runs_path(), runs),
         (releases_path(MIRROR), mirror),
+        (tags_path(), tags),
     ];
     answers.extend(
         commits
@@ -99,6 +101,12 @@ fn release(release: &DxmtRelease) -> Value {
             ),
         }],
     })
+}
+
+/// `release`'s tag, when the release says which commit it was made from.
+fn tag(release: &DxmtRelease) -> Option<Value> {
+    let commit = release.commit.as_deref()?;
+    Some(json!({ "name": release.tag, "commit": { "sha": commit } }))
 }
 
 fn run(build: &DxmtCommitBuild) -> Value {

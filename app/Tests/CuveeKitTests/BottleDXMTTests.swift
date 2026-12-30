@@ -396,7 +396,8 @@ private final class BottleBridge: CuveeEngine, @unchecked Sendable {
             DxmtBuilds(
                 releases: [
                     DxmtRelease(
-                        tag: "v0.80", published: "2026-04-23T12:34:56Z", prerelease: false,
+                        tag: "v0.80", published: "2026-04-23T12:34:56Z", commit: nil, built: "2026-04-23T12:34:56Z",
+                        prerelease: false,
                         asset: DxmtReleaseAsset(id: 7, name: "dxmt-v0.80.tar.gz", size: 1_000, sha256: nil),
                         carriesD3d12: false)
                 ], commits: [], withheld: [], intelOnly: [], withheldReleases: [])

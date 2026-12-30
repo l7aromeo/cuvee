@@ -1,7 +1,7 @@
-//! Reading GitHub's answers about DXMT: its releases, the CI runs of its
-//! last commits on `main`, the artifacts of a run, and the mirror's copies
-//! of those artifacts. Each reader takes the JSON GitHub sent and keeps
-//! only what Cuvee installs.
+//! Reading GitHub's answers about DXMT: its releases, its tags, the CI runs
+//! of its last commits on `main`, the artifacts of a run, and the mirror's
+//! copies of those artifacts. Each reader takes the JSON GitHub sent and
+//! keeps only what Cuvee installs, or says of it.
 
 use std::collections::BTreeMap;
 
@@ -125,6 +125,12 @@ pub struct DxmtRelease {
     pub tag: String,
     /// When it was published, as GitHub writes it (ISO 8601, UTC).
     pub published: String,
+    /// The commit it was made from, in full; None when GitHub did not say.
+    pub commit: Option<String>,
+    /// When its code was built, by which it stands beside a commit's build:
+    /// the start of its commit's CI run where that is among the last on
+    /// `main`, else when it was published.
+    pub built: String,
     /// Marked as a pre-release on GitHub.
     pub prerelease: bool,
     pub asset: ReleaseAsset,
@@ -274,9 +280,12 @@ pub(crate) fn releases(json: &[u8]) -> Result<(Vec<DxmtRelease>, Vec<WithheldRel
             });
             continue;
         };
+        let published = string(release, "published_at")?.to_owned();
         found.push(DxmtRelease {
             tag: tag.to_owned(),
-            published: string(release, "published_at")?.to_owned(),
+            built: published.clone(),
+            published,
+            commit: None,
             prerelease: boolean(release, "prerelease")?,
             asset: ReleaseAsset {
                 id: number(asset, "id")?,
@@ -287,6 +296,45 @@ pub(crate) fn releases(json: &[u8]) -> Result<(Vec<DxmtRelease>, Vec<WithheldRel
         });
     }
     Ok((found, withheld))
+}
+
+/// The commit each tag names, by the tag, in a `GET /repos/…/tags` answer.
+pub(crate) fn tags(json: &[u8]) -> Result<BTreeMap<String, String>, String> {
+    let value = parse(json)?;
+    let entries = value.as_array().ok_or("the list of tags is not a list")?;
+    let mut found = BTreeMap::new();
+    for entry in entries {
+        let tag = object(entry, "a tag")?;
+        let name = string(tag, "name")?;
+        let commit = tag
+            .get("commit")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("tag {name} names no commit"))?;
+        let sha = string(commit, "sha")?;
+        if !is_hex(sha, COMMIT_HEX) {
+            return Err(format!("tag {name}'s commit, {sha:?}, is not a commit id"));
+        }
+        found.insert(name.to_owned(), sha.to_owned());
+    }
+    Ok(found)
+}
+
+/// Says of each release which commit it was made from, as `tags` has it,
+/// and when that commit was built, where its run is among `runs`.
+pub(crate) fn made_from(
+    releases: &mut [DxmtRelease],
+    tags: &BTreeMap<String, String>,
+    runs: &[Run],
+) {
+    for release in releases {
+        let Some(commit) = tags.get(&release.tag) else {
+            continue;
+        };
+        if let Some(run) = runs.iter().find(|run| run.sha == *commit) {
+            release.built.clone_from(&run.date);
+        }
+        release.commit = Some(commit.clone());
+    }
 }
 
 /// The first `count` runs in a `GET /repos/…/actions/workflows/…/runs`

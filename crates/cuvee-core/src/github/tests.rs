@@ -138,13 +138,35 @@ fn bytes(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).unwrap()
 }
 
+/// A tag as GitHub lists it, naming the commit `sha`.
+fn tag(name: &str, sha: &str) -> Value {
+    json!({ "name": name, "commit": { "sha": sha } })
+}
+
 /// A server answering as GitHub does for DXMT and the mirror: two
-/// releases; seven successful runs, of which the mirror holds 41 with its
-/// Arm build, 45 and 47 whole from runs without one, 46 without the Arm
-/// build its run has, 42 without its 32-bit file and 43 with a 64-bit
-/// file that is not DXMT's; and a mirrored run 99 that DXMT does not list.
+/// releases, v0.81 made from the commit run 42 built and v0.80 from one
+/// before the runs listed; seven successful runs, of which the mirror holds
+/// 41 with its Arm build, 45 and 47 whole from runs without one, 46 without
+/// the Arm build its run has, 42 without its 32-bit file and 43 with a
+/// 64-bit file that is not DXMT's; and a mirrored run 99 that DXMT does not
+/// list.
 fn github() -> Server {
-    Server::start(|seen, _| {
+    github_with_tags(|| answer(200, &[JSON], &bytes(&tags())))
+}
+
+/// DXMT's tags as [`github`] lists them.
+fn tags() -> Value {
+    json!([
+        tag("v0.82", &commit(41)),
+        tag("v0.81", &commit(42)),
+        tag("v0.81-rc.0", &commit(47)),
+        tag("v0.80", OLDEST),
+    ])
+}
+
+/// [`github`], answering for DXMT's tags with `tags`.
+fn github_with_tags(tags: impl Fn() -> Vec<u8> + Send + Sync + 'static) -> Server {
+    Server::start(move |seen, _| {
         let path = seen.target.split('?').next().unwrap_or_default();
         let whole = |id| mirrored(id, vec![copy(X86_64_ZIP, DIGEST), copy(X86_ZIP, DIGEST_32)]);
         let body = match path {
@@ -156,6 +178,7 @@ fn github() -> Server {
                 release("v0.81", vec![ci_asset("v0.81", sha256(DIGEST))]),
                 release("v0.80", vec![asset("v0.80", Value::Null)]),
             ]),
+            "/repos/3Shain/dxmt/tags" => return tags(),
             "/repos/3Shain/dxmt/actions/workflows/ci.yml/runs" => json!({
                 "total_count": 7,
                 "workflow_runs": [
@@ -214,6 +237,8 @@ fn releases_and_the_last_three_commit_builds_are_listed() {
             DxmtRelease {
                 tag: "v0.81".into(),
                 published: "2026-04-23T10:52:06Z".into(),
+                commit: Some(commit(42)),
+                built: "2026-11-30T06:58:10Z".into(),
                 prerelease: false,
                 asset: ReleaseAsset {
                     id: 300,
@@ -225,6 +250,8 @@ fn releases_and_the_last_three_commit_builds_are_listed() {
             DxmtRelease {
                 tag: "v0.80".into(),
                 published: "2026-04-23T10:52:06Z".into(),
+                commit: Some(OLDEST.into()),
+                built: "2026-04-23T10:52:06Z".into(),
                 prerelease: false,
                 asset: ReleaseAsset {
                     id: 300,
@@ -322,6 +349,8 @@ fn only_a_commit_build_is_known_to_carry_d3d12_before_it_is_prepared() {
     let release = DxmtBuild::Release(DxmtRelease {
         tag: "v0.80".into(),
         published: "2026-11-30T06:58:10Z".into(),
+        commit: None,
+        built: "2026-11-30T06:58:10Z".into(),
         prerelease: false,
         asset: ReleaseAsset {
             id: 1,
@@ -346,6 +375,7 @@ fn every_call_asks_github_s_api_in_its_documented_form_and_signs_nothing_in() {
             "/repos/3Shain/dxmt/releases?per_page=30",
             "/repos/3Shain/dxmt/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=10",
             "/repos/l7aromeo/dxmt-builds/releases?per_page=30",
+            "/repos/3Shain/dxmt/tags?per_page=100",
             "/repos/3Shain/dxmt/actions/runs/41/artifacts?per_page=100",
             "/repos/3Shain/dxmt/actions/runs/42/artifacts?per_page=100",
             "/repos/3Shain/dxmt/actions/runs/43/artifacts?per_page=100",
@@ -719,6 +749,58 @@ fn an_artifact_answer_cuvee_does_not_know_is_refused() {
         listing::artifacts(&bytes(&json!({ "artifacts": [other] }))).unwrap(),
         RunArtifacts::default()
     );
+}
+
+#[test]
+fn a_tag_answer_cuvee_does_not_know_is_refused() {
+    let refused = |answer: &Value| listing::tags(&bytes(answer)).unwrap_err();
+    assert_eq!(listing::tags(b"no").unwrap_err(), "the answer is not JSON");
+    assert_eq!(refused(&json!({})), "the list of tags is not a list");
+    assert_eq!(refused(&json!([1])), "a tag is not an object");
+    assert_eq!(
+        refused(&json!([{ "commit": { "sha": NEWEST } }])),
+        "\"name\" is missing or not text"
+    );
+    assert_eq!(
+        refused(&json!([{ "name": "v0.81" }])),
+        "tag v0.81 names no commit"
+    );
+    assert_eq!(
+        refused(&json!([{ "name": "v0.81", "commit": {} }])),
+        "\"sha\" is missing or not text"
+    );
+    assert_eq!(
+        refused(&json!([tag("v0.81", "main")])),
+        "tag v0.81's commit, \"main\", is not a commit id"
+    );
+}
+
+/// The words that need a release's commit are few, and a DXMT that cannot
+/// be installed for want of them would be worse.
+#[test]
+fn without_github_s_tags_the_listing_is_whole_and_no_release_names_its_commit() {
+    let whole = client(&github()).list_dxmt_builds().unwrap();
+    let unread: [fn() -> Vec<u8>; 2] = [
+        || answer(500, &[JSON], b"{}"),
+        || answer(200, &[JSON], b"not json"),
+    ];
+    for tags in unread {
+        let builds = client(&github_with_tags(tags)).list_dxmt_builds().unwrap();
+        let stands: Vec<_> = builds
+            .releases
+            .iter()
+            .map(|r| (r.tag.as_str(), r.commit.as_deref(), r.built.as_str()))
+            .collect();
+        assert_eq!(
+            stands,
+            [
+                ("v0.81", None, "2026-04-23T10:52:06Z"),
+                ("v0.80", None, "2026-04-23T10:52:06Z"),
+            ]
+        );
+        assert_eq!(builds.commits, whole.commits);
+        assert_eq!(builds.withheld_releases, whole.withheld_releases);
+    }
 }
 
 #[test]

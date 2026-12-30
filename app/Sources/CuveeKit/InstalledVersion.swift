@@ -8,16 +8,20 @@ public enum InstalledVersion: Sendable, Equatable {
     /// Another version is installed than the one chosen.
     case other(installed: String, chosen: String, order: Order?, queued: Bool)
 
-    /// Which of the two came out first, by the listing's dates.
+    /// How the installed version stands to the chosen one, by what the
+    /// listing says of both.
     public enum Order: Sendable, Equatable {
         /// The installed version came out before the chosen one.
         case older
         /// The installed version came out after the chosen one.
         case newer
+        /// One is DXMT's release and the other main's build of the commit it
+        /// was made from: the same code under two names.
+        case sameCode
     }
 
     /// The badge's words: what is installed and what is queued or chosen.
-    /// Older or newer is said only when the listing dates both.
+    /// How the two stand to each other is said only when the listing tells.
     public var text: String {
         switch self {
         case .chosen(let version):
@@ -26,12 +30,14 @@ public enum InstalledVersion: Sendable, Equatable {
             switch order {
             case .older?: "\(installed) → newer \(chosen)"
             case .newer?: "\(installed) → older \(chosen)"
+            case .sameCode?: "\(installed) → \(chosen), same code"
             case nil: "\(installed) → \(chosen)"
             }
         case .other(let installed, let chosen, let order, queued: false):
             switch order {
             case .older?: "\(installed) · \(chosen) is newer"
             case .newer?: "\(installed) · \(chosen) is older"
+            case .sameCode?: "\(installed) · same code as \(chosen)"
             case nil: "\(installed) · \(chosen) chosen"
             }
         }
@@ -49,24 +55,44 @@ extension AppModel {
     ) -> InstalledVersion {
         let runner = runners.first { $0.path == target }
         let source = runners.first { $0.path == page }
-        let dated: [(version: String, date: Date?)]
         let chosen: String?
         switch section {
         case .wine, .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing:
             return .chosen(installed)
         case .gptk:
-            dated = (gptkVersions.value ?? []).map { ($0.version, $0.published) }
             chosen = runner.map { chosenGPTKVersion(for: $0)?.version } ?? source.flatMap(bottleGPTKVersion(from:))
         case .dxmt:
-            dated = (dxmtBuilds.value ?? []).map { ($0.shortName, $0.date) }
             chosen = runner.map { chosenDXMTBuild(for: $0)?.shortName } ?? source.flatMap(bottleDXMTBuildName(from:))
         }
         guard let chosen, chosen != installed else { return .chosen(installed) }
-        let installedDate = dated.first { $0.version == installed }?.date
-        let chosenDate = dated.first { $0.version == chosen }?.date
-        return .other(
-            installed: installed, chosen: chosen, order: Self.order(of: installedDate, beside: chosenDate),
-            queued: queued)
+        let order =
+            section == .gptk
+            ? gptkOrder(of: installed, beside: chosen) : dxmtOrder(of: installed, beside: chosen)
+        return .other(installed: installed, chosen: chosen, order: order, queued: queued)
+    }
+
+    /// How the GPTK `installed` stands to `chosen`, by Apple's dates.
+    private func gptkOrder(of installed: String, beside chosen: String) -> InstalledVersion.Order? {
+        let versions = gptkVersions.value ?? []
+        return Self.order(
+            of: versions.first { $0.version == installed }?.published,
+            beside: versions.first { $0.version == chosen }?.published)
+    }
+
+    /// How the DXMT build called `installed` stands to the one called
+    /// `chosen`: the same code when one commit made both, else by when each
+    /// one's code was built. A release whose commit is not known says
+    /// nothing beside a build of main: it was published some time after its
+    /// code was built, and main may have been built in between.
+    private func dxmtOrder(of installed: String, beside chosen: String) -> InstalledVersion.Order? {
+        let builds = dxmtBuilds.value ?? []
+        let held = builds.first { $0.shortName == installed }
+        let wanted = builds.first { $0.shortName == chosen }
+        // A build of main goes by its commit, also one no longer listed.
+        if (held?.shortCommit ?? installed) == (wanted?.shortCommit ?? chosen) { return .sameCode }
+        guard let held, let wanted, held.isRelease == wanted.isRelease || (held.commit != nil && wanted.commit != nil)
+        else { return nil }
+        return Self.order(of: held.built, beside: wanted.built)
     }
 
     /// The words on the GPTK or DXMT badge of the row of `target`: what it

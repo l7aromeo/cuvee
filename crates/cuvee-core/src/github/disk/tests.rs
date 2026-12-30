@@ -31,6 +31,8 @@ fn release(tag: &str, sha256: Option<String>) -> DxmtRelease {
     DxmtRelease {
         tag: tag.into(),
         published: "2026-04-23T10:52:06Z".into(),
+        commit: None,
+        built: "2026-04-23T10:52:06Z".into(),
         prerelease: false,
         asset: ReleaseAsset {
             id: 300,
@@ -68,9 +70,15 @@ fn write_answers(root: &Path, releases: &[DxmtRelease], commits: &[DxmtCommitBui
 #[test]
 fn answers_read_back_as_the_builds_they_list() {
     let (_dir, root) = confined();
+    // v0.81 is made from the commit of a listed build, v0.80 from one
+    // before them, and v0.79 does not say.
     let mut current = release("v0.81", Some("c".repeat(64)));
     current.asset.name = "dxmt-v0.81.tar.gz".into();
-    let releases = vec![current, release("v0.80", None)];
+    current.commit = Some("2".repeat(40));
+    current.built = commit(42, "").date;
+    let mut older = release("v0.80", None);
+    older.commit = Some("9".repeat(40));
+    let releases = vec![current, older, release("v0.79", None)];
     let mut with_arm = commit(43, &"1".repeat(40));
     with_arm.arm64 = Some(with_arm.x86.clone());
     let commits = vec![

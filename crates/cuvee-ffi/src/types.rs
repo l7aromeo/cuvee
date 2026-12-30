@@ -1361,6 +1361,11 @@ pub struct DxmtRelease {
     pub tag: String,
     /// ISO 8601, UTC, as GitHub writes it.
     pub published: String,
+    /// The commit it was made from, in full; none when GitHub did not say.
+    pub commit: Option<String>,
+    /// When its code was built, by which it stands beside a commit's build:
+    /// ISO 8601, UTC.
+    pub built: String,
     pub prerelease: bool,
     pub asset: DxmtReleaseAsset,
     /// Whether the build has Direct3D 12: none until it is downloaded.
@@ -1373,6 +1378,8 @@ impl From<core::DxmtRelease> for DxmtRelease {
         DxmtRelease {
             tag: release.tag,
             published: release.published,
+            commit: release.commit,
+            built: release.built,
             prerelease: release.prerelease,
             asset: release.asset.into(),
             carries_d3d12,
@@ -1386,6 +1393,8 @@ impl From<DxmtRelease> for core::DxmtRelease {
         core::DxmtRelease {
             tag: release.tag,
             published: release.published,
+            commit: release.commit,
+            built: release.built,
             prerelease: release.prerelease,
             asset: release.asset.into(),
         }

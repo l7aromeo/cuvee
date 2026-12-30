@@ -171,12 +171,12 @@ struct StateBadge: View {
         }
     }
 
-    /// Green when the chosen version is there; gold when another is queued
-    /// to replace it; orange when the installed one is older than the
-    /// chosen; grey otherwise.
+    /// Green when the chosen version is there, or its code under another
+    /// name; gold when another is queued to replace it; orange when the
+    /// installed one is older than the chosen; grey otherwise.
     private static func installedBadge(_ version: InstalledVersion, text: String) -> StateBadge {
         switch version {
-        case .chosen:
+        case .chosen, .other(_, _, .sameCode?, queued: false):
             StateBadge(text: text, symbol: "checkmark.circle.fill", tint: .green)
         case .other(_, _, _, queued: true):
             StateBadge(text: text, symbol: "arrow.right.circle", tint: Palette.goldInk)

@@ -29,9 +29,11 @@ private func listed(_ answer: Result<DxmtBuilds, CuveeBackend.EngineError>) asyn
     try await BackendEngine(engine: ListingBridge(answer)).listDXMTBuilds()
 }
 
-private func release(_ tag: String, published: String, prerelease: Bool = false) -> DxmtRelease {
+private func release(
+    _ tag: String, published: String, commit: String? = nil, built: String? = nil, prerelease: Bool = false
+) -> DxmtRelease {
     DxmtRelease(
-        tag: tag, published: published, prerelease: prerelease,
+        tag: tag, published: published, commit: commit, built: built ?? published, prerelease: prerelease,
         asset: DxmtReleaseAsset(id: 7, name: "dxmt-\(tag).tar.gz", size: 1_000, sha256: nil), carriesD3d12: nil)
 }
 
@@ -79,6 +81,18 @@ private let november = Date(timeIntervalSince1970: 1_796_025_600)
     #expect(listing.heldBackReleases.isEmpty)
 }
 
+@Test func aBuildSaysWhichCommitItWasMadeFromAndWhenThatWasBuilt() async throws {
+    let sha = String(repeating: "a", count: 40)
+    let current = release("v0.81", published: "2026-11-30T08:00:00Z", commit: sha, built: "2026-04-23T12:34:56Z")
+    let unsaid = release("v0.80", published: "2026-04-23T12:34:56Z")
+    let main = commit("b", date: "2026-11-30T08:00:00Z", d3d12: true)
+    let listing = try await listed(.success(builds(releases: [current, unsaid], commits: [main])))
+    #expect(listing.builds.map(\.commit) == [sha, nil, main.sha])
+    #expect(listing.builds.map(\.built) == [april, april, november])
+    // The picker still shows when a release was published.
+    #expect(listing.builds.map(\.date) == [november, april, november])
+}
+
 @Test func eachBuildKeepsTheEnginesRecordToHandBack() async throws {
     let stable = release("v0.80", published: "2026-04-23T12:34:56Z")
     let built = commit("a", date: "2026-11-30T08:00:00Z", d3d12: nil)
@@ -112,6 +126,10 @@ private let november = Date(timeIntervalSince1970: 1_796_025_600)
 
 @Test(arguments: [
     (builds(releases: [release("v0.80", published: "last spring")]), "v0.80", "last spring"),
+    (
+        builds(releases: [release("v0.80", published: "2026-04-23T12:34:56Z", built: "that morning")]), "v0.80",
+        "that morning"
+    ),
     (builds(commits: [commit("a", date: "2026-11-30", d3d12: nil)]), "aaaaaaa", "2026-11-30"),
 ])
 func aDateTheAppCannotReadFailsTheListing(_ answer: DxmtBuilds, _ build: String, _ text: String) async {

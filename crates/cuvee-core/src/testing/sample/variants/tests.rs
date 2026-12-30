@@ -98,6 +98,23 @@ fn dxmt_from_main_is_typical_with_a_main_build_in_the_preview_without_direct3d_1
 }
 
 #[test]
+fn dxmt_same_code_is_dxmt_from_main_with_that_build_released_since() {
+    let (_dir, engine) = built("dxmtSameCode");
+    let runners = engine.runners();
+    assert_eq!(names(&runners), [CROSSOVER_PREVIEW, YAAGL_OS, YAAGL_ZZZ]);
+    let preview = engine
+        .dxmt_view(&runner(&runners, CROSSOVER_PREVIEW).path)
+        .unwrap();
+    assert_eq!(preview.source, main_build_installed());
+    let builds = engine.list_dxmt_builds().unwrap();
+    let (released, main) = (&builds.releases[0], &builds.commits[0]);
+    assert_eq!(released.tag, "v0.81");
+    assert_eq!(released.commit.as_ref(), Some(&main.sha));
+    assert_eq!(released.built, main.date);
+    assert!(released.published > main.date, "{}", released.published);
+}
+
+#[test]
 fn two_crossovers_has_one_with_cuvee_s_gptk_and_one_with_cuvee_s_identity() {
     let (_dir, engine) = built("twoCrossOvers");
     let runners = engine.runners();

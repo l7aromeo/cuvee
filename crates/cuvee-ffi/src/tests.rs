@@ -1376,9 +1376,10 @@ const NOT_DXMT: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 const DXMT_ARM: &str = "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4";
 const RELEASE_SHA: &str = "abababababababababababababababababababababababababababababababab";
 
-/// A stand-in for GitHub: one release, and three successful runs on main:
-/// 7 mirrored whole with its Arm build, 6 whole from a run without one,
-/// and 8 mirrored with a 64-bit file that is not DXMT's.
+/// A stand-in for GitHub: one release, made from the commit run 6 built,
+/// and three successful runs on main: 7 mirrored whole with its Arm build,
+/// 6 whole from a run without one, and 8 mirrored with a 64-bit file that is
+/// not DXMT's.
 fn dxmt_github() -> Server {
     Server::start(|seen, _| {
         let run = |id: u64| {
@@ -1425,6 +1426,9 @@ fn dxmt_github() -> Server {
             "/repos/3Shain/dxmt/releases" => format!(
                 r#"[{{"tag_name":"v0.81","draft":false,"prerelease":false,"published_at":"2026-12-08T09:00:00Z","assets":[{{"id":301,"name":"notes.txt","state":"uploaded","size":1}}]}},{{"tag_name":"v0.80","draft":false,"prerelease":false,"published_at":"2026-04-23T10:52:06Z","assets":[{{"id":300,"name":"dxmt-v0.80-builtin.tar.gz","state":"uploaded","size":18681669,"digest":"sha256:{RELEASE_SHA}"}}]}}]"#
             ),
+            "/repos/3Shain/dxmt/tags" => {
+                format!(r#"[{{"name":"v0.80","commit":{{"sha":"{:040x}"}}}}]"#, 6)
+            }
             "/repos/3Shain/dxmt/actions/workflows/ci.yml/runs" => {
                 format!(
                     r#"{{"total_count":3,"workflow_runs":[{},{},{}]}}"#,
@@ -1474,6 +1478,8 @@ fn dxmt_s_releases_and_the_mirror_s_unchanged_builds_reach_swift_whole() {
         vec![DxmtRelease {
             tag: "v0.80".into(),
             published: "2026-04-23T10:52:06Z".into(),
+            commit: Some(format!("{:040x}", 6)),
+            built: "2026-11-30T06:58:10Z".into(),
             prerelease: false,
             asset: DxmtReleaseAsset {
                 id: 300,
@@ -1726,6 +1732,8 @@ fn made_up_dxmt_release() -> DxmtBuild {
         release: DxmtRelease {
             tag: "v0.80".into(),
             published: "2026-04-23T10:52:06Z".into(),
+            commit: None,
+            built: "2026-04-23T10:52:06Z".into(),
             prerelease: false,
             asset: DxmtReleaseAsset {
                 id: 300,

@@ -50,6 +50,8 @@ fn release(archive: &[u8]) -> DxmtRelease {
     DxmtRelease {
         tag: TAG.into(),
         published: "2026-04-23T10:52:06Z".into(),
+        commit: None,
+        built: "2026-04-23T10:52:06Z".into(),
         prerelease: false,
         asset: ReleaseAsset {
             id: 300,

@@ -1303,13 +1303,16 @@ enum Sample {
 
     static let dxmtBuilds: [DXMTBuild] = [
         DXMTBuild(
-            source: .release(tag: "v0.80"), date: date("2026-04-23"), subject: "DXMT v0.80", carriesD3D12: nil,
+            source: .release(tag: "v0.80"), date: date("2026-04-23"),
+            commit: "589adb70c4e2f1a3b5d6978801f2e3c4d5a6b7c8", subject: "DXMT v0.80", carriesD3D12: nil,
             downloadSize: archiveSize),
         DXMTBuild(
-            source: .release(tag: "v0.74"), date: date("2026-02-10"), subject: "DXMT v0.74", carriesD3D12: nil,
+            source: .release(tag: "v0.74"), date: date("2026-02-10"),
+            commit: "cc59982e7d1b0a4f3c6e5d8b9a7f0c1e2d3b4a5f", subject: "DXMT v0.74", carriesD3D12: nil,
             downloadSize: archiveSize),
         DXMTBuild(
-            source: .release(tag: "v0.71"), date: date("2025-12-02"), subject: "DXMT v0.71", carriesD3D12: nil,
+            source: .release(tag: "v0.71"), date: date("2025-12-02"),
+            commit: "71c0de4b8a9f7e6d5c3b2a1f0e9d8c7b6a5f4e3d", subject: "DXMT v0.71", carriesD3D12: nil,
             downloadSize: archiveSize),
         DXMTBuild(
             source: .commit(sha: "f0f9000c3a41d2be97f0e8a6d1c5b4a3e2f10987"), date: date("2026-11-30"),

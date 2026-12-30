@@ -103,7 +103,7 @@ private func commit(x64: UInt64, x86: UInt64, arm64: UInt64? = nil) -> DxmtCommi
 
 @Test func aReleaseDownloadsItsArchive() throws {
     let release = DxmtRelease(
-        tag: "v0.80", published: "2026-04-23T12:34:56Z", prerelease: false,
+        tag: "v0.80", published: "2026-04-23T12:34:56Z", commit: nil, built: "2026-04-23T12:34:56Z", prerelease: false,
         asset: DxmtReleaseAsset(id: 7, name: "dxmt-v0.80.tar.gz", size: 1_234, sha256: nil), carriesD3d12: true)
     let listed = try BackendEngine.listing(
         DxmtBuilds(releases: [release], commits: [], withheld: [], intelOnly: [], withheldReleases: []))
@@ -127,7 +127,7 @@ private func commit(x64: UInt64, x86: UInt64, arm64: UInt64? = nil) -> DxmtCommi
     #expect(listed.builds.map(\.downloadSize) == [6_500, 5_000])
     #expect(listed.builds.map(\.armFiles) == [true, false])
     let release = DxmtRelease(
-        tag: "v0.81", published: "2026-12-08T09:00:00Z", prerelease: false,
+        tag: "v0.81", published: "2026-12-08T09:00:00Z", commit: nil, built: "2026-12-08T09:00:00Z", prerelease: false,
         asset: DxmtReleaseAsset(id: 7, name: "dxmt-v0.81.tar.gz", size: 1_234, sha256: nil), carriesD3d12: nil)
     let releases = try BackendEngine.listing(
         DxmtBuilds(releases: [release], commits: [], withheld: [], intelOnly: [], withheldReleases: []))

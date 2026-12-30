@@ -824,7 +824,15 @@ public struct DXMTBuild: Identifiable, Sendable, Hashable {
     }
 
     public var source: Source
+    /// When a release was published, or a commit's build made.
     public var date: Date
+    /// The commit it was made from, in full; nil for a release when GitHub
+    /// did not say.
+    public var commit: String?
+    /// When its code was built, by which two builds are told apart as older
+    /// and newer: a release is published only some time after its commit's
+    /// build was made.
+    public var built: Date
     /// First line of the commit message, or the release title.
     public var subject: String
     /// Whether the build includes DXMT's Direct3D 12 DLL, as the engine
@@ -851,12 +859,19 @@ public struct DXMTBuild: Identifiable, Sendable, Hashable {
         }
     }
 
+    /// `commit` and `built` are a release's, where they are known; the build
+    /// of a commit has its own in `source` and `date`.
     public init(
-        source: Source, date: Date, subject: String, carriesD3D12: Bool?, downloadSize: UInt64? = nil,
-        armFiles: Bool? = nil
+        source: Source, date: Date, commit: String? = nil, built: Date? = nil, subject: String, carriesD3D12: Bool?,
+        downloadSize: UInt64? = nil, armFiles: Bool? = nil
     ) {
         self.source = source
         self.date = date
+        switch source {
+        case .release: self.commit = commit
+        case .commit(let sha): self.commit = sha
+        }
+        self.built = built ?? date
         self.subject = subject
         self.carriesD3D12 = carriesD3D12
         self.downloadSize = downloadSize
@@ -869,6 +884,12 @@ public struct DXMTBuild: Identifiable, Sendable, Hashable {
         case .release(let tag): tag
         case .commit(let sha): String(sha.prefix(Self.shortHashLength))
         }
+    }
+
+    /// The short hash of the commit it was made from, the name main's build
+    /// of that commit goes by; nil when the commit is not known.
+    var shortCommit: String? {
+        commit.map { String($0.prefix(Self.shortHashLength)) }
     }
 
     /// Length of a shortened commit hash, as git and GitHub print it.
