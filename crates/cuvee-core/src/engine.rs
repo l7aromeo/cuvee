@@ -526,14 +526,13 @@ impl Engine {
             mirror.restore_has_work(copier, &bottle.trusts_cuvee_ca)
                 || switches.iter().any(|s| s.removed_by(step))
         };
-        // GPTK's Restore leaves a bottle alone where its step does.
-        let gptk = gptk_jobs::left_alone(&bottle, true).is_none()
-            && has_work(Copier::Gptk, SwitchStep::Gptk);
-        let dxmt = has_work(Copier::Dxmt, SwitchStep::Dxmt);
-        bottle.restorable = [(gptk, Copier::Gptk), (dxmt, Copier::Dxmt)]
-            .into_iter()
-            .filter_map(|(has, copier)| has.then_some(copier))
-            .collect();
+        bottle.restorable = [
+            (Copier::Gptk, SwitchStep::Gptk),
+            (Copier::Dxmt, SwitchStep::Dxmt),
+        ]
+        .into_iter()
+        .filter_map(|(copier, step)| has_work(copier, step).then_some(copier))
+        .collect();
         bottle.dxmt_card = dxmt_card(&bottle);
         bottle
     }

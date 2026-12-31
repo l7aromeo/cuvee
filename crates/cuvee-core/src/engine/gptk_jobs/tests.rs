@@ -631,6 +631,26 @@ fn a_job_needs_room_for_the_image_each_new_tree_and_each_first_kept_tree() {
     assert_eq!(space_needs(&f.paths, installs, true).len(), 2);
 }
 
+#[test]
+fn putting_back_needs_room_for_the_tree_alone_where_an_install_needs_more() {
+    let f = fixture();
+    let app = [f.app("CrossOver")];
+    let engine = f.engine();
+    let room_for_a_tree = |_: &Path| Some((1, TREE_BYTES));
+    let prepared = |purpose| engine.prepare_gptk_with(&app, &[], purpose, room_for_a_tree);
+    assert!(prepared(Purpose::Restore).is_ok());
+    let Err(Error::Blocked { reasons }) = prepared(Purpose::Install) else {
+        panic!("an install started without room for it");
+    };
+    assert!(matches!(
+        reasons.as_slice(),
+        [Blocker::NotEnoughSpace {
+            available: TREE_BYTES,
+            ..
+        }]
+    ));
+}
+
 fn bottle_outcomes(report: &GptkJobReport) -> Vec<TargetOutcome> {
     report.bottles.iter().map(|b| b.outcome.clone()).collect()
 }
@@ -821,12 +841,70 @@ fn a_dxmt_bottle_is_left_alone_whole() {
             .borrow()
             .contains(&format!("Bottle DXMT: {reason}"))
     );
+    fs::set_permissions(&system32, fs::Permissions::from_mode(0o755)).unwrap();
+    // It holds nothing of GPTK's, so a restore finds nothing to do.
+    assert!(engine.bottle_at(&dxmt).unwrap().restorable.is_empty());
     let restored = engine
         .restore_gptk(&[], std::slice::from_ref(&dxmt), &sink)
         .unwrap();
-    assert_eq!(bottle_outcomes(&restored), [refused]);
-    fs::set_permissions(&system32, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(bottle_outcomes(&restored), [TargetOutcome::Unchanged]);
     assert_eq!(Manifest::of_tree(&dxmt, None).unwrap(), before);
+}
+
+#[test]
+fn gptk_s_files_go_back_in_a_bottle_that_has_moved_to_dxmt() {
+    let f = fixture();
+    let app = f.app("CrossOver");
+    let other = f.app("CrossOver Preview");
+    let games = f.bottle("Games", "d3dmetal");
+    f.install_into(
+        &f.engine(),
+        std::slice::from_ref(&app),
+        std::slice::from_ref(&games),
+        &Recorder::default(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let conf = games.join("cxbottle.conf");
+    let moved = fs::read_to_string(&conf)
+        .unwrap()
+        .replace("\"d3dmetal\"", "\"dxmt\"");
+    fs::write(&conf, moved).unwrap();
+    assert_eq!(
+        f.engine().bottle_at(&games).unwrap().restorable,
+        [Copier::Gptk]
+    );
+    // It changes the bottle, so no CrossOver may run meanwhile.
+    let busy = f.engine().with_process_probe(Box::new(Running(vec![
+        other.join("Contents/MacOS/CrossOver"),
+    ])));
+    let error = busy
+        .restore_gptk(&[], std::slice::from_ref(&games), &Recorder::default())
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Blocked { reasons } if reasons == &[Blocker::Running { app: other.clone() }]),
+        "{error:?}"
+    );
+    let restored = f
+        .engine()
+        .restore_gptk(&[], std::slice::from_ref(&games), &Recorder::default())
+        .unwrap();
+    assert_eq!(bottle_outcomes(&restored), [TargetOutcome::Done]);
+    assert_eq!(
+        fs::read_to_string(&conf).unwrap(),
+        "[EnvironmentVariables]\n\"CX_GRAPHICS_BACKEND\" = \"dxmt\"\n"
+    );
+    assert_eq!(
+        fs::read_to_string(games.join(USER_REG)).unwrap(),
+        BOTTLE_USER_REG
+    );
+    for dll in MIRRORED {
+        assert_eq!(
+            fs::read(games.join("drive_c/windows/system32").join(dll)).unwrap(),
+            placeholder(dll)
+        );
+    }
+    assert!(f.engine().bottle_at(&games).unwrap().restorable.is_empty());
 }
 
 #[test]
@@ -996,9 +1074,9 @@ fn any_crossover_running_stops_a_job_that_changes_bottles() {
         error.to_string(),
         "CrossOver Preview is running. Quit it, including any running bottles, and try again."
     );
-    // A DXMT bottle is not changed, so nothing stops its job.
+    // An install leaves a DXMT bottle as it is, so nothing stops it.
     let dxmt = f.bottle("DXMT", "dxmt");
-    assert!(engine.restore_gptk(&[], &[dxmt], &sink).is_ok());
+    assert!(engine.check_gptk(&[], &[dxmt], None).is_ok());
     let mut after = f.snapshot();
     after.files.retain(|path, _| !path.contains("/DXMT/"));
     assert_eq!(after, before);
@@ -2188,7 +2266,7 @@ fn checked_and_prepared(
     let checked = engine.check_gptk_with(apps, bottles, None, volume);
     assert_eq!(tree_state(f.tmp.path()), before, "the check wrote");
     let prepared = engine
-        .prepare_gptk_with(apps, bottles, !apps.is_empty(), volume)
+        .prepare_gptk_with(apps, bottles, Purpose::installing(apps), volume)
         .map(|(_, bottles)| {
             bottles
                 .iter()
