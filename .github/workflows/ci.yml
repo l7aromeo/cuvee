@@ -134,12 +134,15 @@ jobs:
       - name: Drive the window on sample data (UI tests)
         run: just ui-test
       # What each failed test saw: its log and a screenshot at the failure.
+      # Where the Mac got stuck, also what every process was doing.
       - name: Keep the UI test results
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-test-results
-          path: build/ui-tests/results*.xcresult
+          path: |
+            build/ui-tests/results*.xcresult
+            build/ui-tests/stuck-*.txt
           if-no-files-found: ignore
       # As in Check, on a newer macOS. After the UI tests, which run as on a
       # Mac without a released Cuvee.
