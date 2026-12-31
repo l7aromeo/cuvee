@@ -58,6 +58,13 @@ pub fn core_version() -> String {
     core::version().to_owned()
 }
 
+/// The terms of the library in front of D3DMetal, the one part of Cuvee that
+/// is not open source.
+#[uniffi::export]
+pub fn library_terms() -> String {
+    core::LIBRARY_TERMS.to_owned()
+}
+
 /// A driver as read from a layer, written the way the window shows it.
 #[uniffi::export]
 pub fn shown_driver(read: String) -> String {

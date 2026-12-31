@@ -93,9 +93,10 @@ runners and bottles when you apply. Its engine is built unoptimised, which
 makes reading runners and bottles many times slower than in a release; `just run-release` builds `build/Cuvee.app`
 as `just bundle` does, without the update key, and opens it on the real
 engine. Use `just run` while working on a change, and `just run-release` to
-judge how fast it is. Both keep their settings, such as the accepted GPTK
-terms and the picked cards, in the app's own defaults domain; sample data
-keeps none, nor the window's size or layout. Two things reach that domain
+judge how fast it is. Both keep their settings, such as the terms agreed to
+and the picked cards, in the app's own defaults domain; sample data keeps
+none, nor the window's size or layout, and starts with the terms agreed to
+unless `--sample-terms` asks for the first start. Two things reach that domain
 still: an open panel (Add runner, Choose Bottle) browses your Mac, and
 AppKit may keep where it was; `--sample-update=sparkle` runs Sparkle,
 which writes its caches and last check time for the app.
@@ -278,7 +279,10 @@ SwiftPM from `tools/generate-xcodeproj`, and builds them without running
 them. The project is not committed.
 
 `just ui-test` builds the app and runs them. They take over the mouse and
-keyboard until they end, so leave the Mac alone meanwhile. macOS asks for
+keyboard until they end, so leave the Mac alone meanwhile. A test that takes
+longer than three minutes is ended. Where the Mac itself stopped a test, by
+hanging or by not opening the app, that test runs once more, and a warning
+names it; one that fails by itself does not. macOS asks for
 your password the first time, to turn on Automation Mode for UI testing.
 Whether it asks again is your choice:
 `sudo automationmodetool enable-automationmode-without-authentication` lets

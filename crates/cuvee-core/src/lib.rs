@@ -79,7 +79,7 @@ pub use dxmt::{DxmtArmView, DxmtError, DxmtSource, DxmtView, NVAPI_AS_SHIPPED, N
 pub use engine::{Engine, RunnerRunning};
 pub use error::{Blocker, Error, Result};
 pub use frame_generation::FrameGenerationView;
-pub use front::{Cover as FrontCover, LeftOut as FrontLeftOut, View as FrontView};
+pub use front::{Cover as FrontCover, LIBRARY_TERMS, LeftOut as FrontLeftOut, View as FrontView};
 pub use games_see::{
     GamesSee, Layer, LayerReport, NamedGame, Remedy, Unsupported, Verdict, shown_driver,
 };

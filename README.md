@@ -534,6 +534,11 @@ identified, so macOS stops it the first time it opens:
 
 After that it opens like any other app.
 
+The first time, Cuvee shows what it changes on your Mac and what that can cost
+you, and goes on once you agree. Until then it reads and changes nothing of
+your runners. It asks again only when something in that text changes. *Help >
+Cuvee's Terms* shows it any time.
+
 ## Build from source
 
 You need Xcode 26 or later, a current stable [Rust](https://rustup.rs/) and
@@ -592,8 +597,8 @@ Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 `cuvee-d3dmetal.dylib`, the library behind *Fix ray tracing crashes* and *Multi
 frame generation*, is not open source: its source is not published. It is free
 to use as part of Cuvee, under
-[terms of its own](sidecar/cuvee-d3dmetal/LICENSE). Only those two switches
-need it.
+[terms of its own](sidecar/cuvee-d3dmetal/LICENSE), which Cuvee shows before
+its first use. Only those two switches need it.
 
 The third-party code in a build is listed in
 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt), which the app carries in

@@ -21,12 +21,7 @@ struct LaunchGate<Content: View>: View {
             }
             .multilineTextAlignment(.center)
             .frame(width: Self.statusWidth)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .modifier(WindowSize())
-            .background { WindowGlass().ignoresSafeArea() }
-            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-            .toolbar(removing: .title)
-            .tint(Palette.gold)
+            .modifier(BeforeThePages())
         }
     }
 
@@ -59,4 +54,18 @@ struct LaunchGate<Content: View>: View {
     /// Wide enough for the progress bar to read as one, narrow enough to
     /// sit as a small block in the middle of the window.
     private static var statusWidth: CGFloat { 280 }
+}
+
+/// The window before it shows any page: what is in it stands in the middle,
+/// on the glass alone.
+struct BeforeThePages: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .modifier(WindowSize())
+            .background { WindowGlass().ignoresSafeArea() }
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            .toolbar(removing: .title)
+            .tint(Palette.gold)
+    }
 }

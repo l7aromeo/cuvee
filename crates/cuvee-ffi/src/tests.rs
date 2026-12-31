@@ -212,6 +212,13 @@ fn the_version_is_the_engine_s() {
 }
 
 #[test]
+fn the_library_s_terms_name_the_library_and_reach_their_end() {
+    let terms = library_terms();
+    assert!(terms.starts_with("cuvee-d3dmetal.dylib\n"), "{terms}");
+    assert!(terms.ends_with("/issues.\n"), "{terms}");
+}
+
+#[test]
 fn runners_are_listed_with_what_the_engine_read() {
     let world = World::new();
     let runners = world.engine().runners();

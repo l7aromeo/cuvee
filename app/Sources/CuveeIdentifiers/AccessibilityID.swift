@@ -6,6 +6,9 @@
 /// A target of its own, with no dependencies, so the UI test bundle links it
 /// without the engine.
 public enum AccessibilityID {
+    /// What the user agrees to: the points of Cuvee's terms, at the first
+    /// start and in the Help menu's window.
+    public static let terms = "terms"
     /// A runner page's title. It reads the runner's name, as the sidebar
     /// row that opens the page does.
     public static let runnerPageTitle = "runner-page.title"

@@ -42,6 +42,9 @@ import Foundation
 /// - `--sample-saved-runs-unreadable` starts as if the runs kept from
 ///   earlier launches could not be read and were set aside, to show what
 ///   Activity says then. Sample mode keeps its runs in memory only.
+/// - `--sample-terms` starts as on a Mac where nobody has agreed to Cuvee's
+///   terms yet, to show the page that asks for it. Every other sample run
+///   starts with them agreed to.
 /// - `--sample-window=minimum` opens the window at its minimum size rather
 ///   than its default one, to show the pages at their narrowest. A window
 ///   cannot be narrowed by a UI test's drag.
@@ -75,6 +78,7 @@ public struct LaunchArguments: Equatable, Sendable {
     public var deniesAppManagement = false
     public var opensAndQuitsRunner = false
     public var savedRunsUnreadable = false
+    public var startsBeforeTerms = false
     /// Whether the window opens at its minimum size rather than its default
     /// one. Only a sample run asks; a real one opens at its saved frame.
     public var opensAtMinimum = false
@@ -173,6 +177,9 @@ public struct LaunchArguments: Equatable, Sendable {
         case .sampleSavedRunsUnreadable:
             try Self.none(value, of: option, in: argument)
             savedRunsUnreadable = true
+        case .sampleTerms:
+            try Self.none(value, of: option, in: argument)
+            startsBeforeTerms = true
         case .sampleRecheck:
             guard try Self.required(value, of: option, in: argument) == Self.fails else {
                 throw Self.unknownValue(of: option, in: argument)
@@ -244,6 +251,7 @@ public struct LaunchArguments: Equatable, Sendable {
         case sampleNoAppManagement = "--sample-no-app-management"
         case sampleLive = "--sample-live"
         case sampleSavedRunsUnreadable = "--sample-saved-runs-unreadable"
+        case sampleTerms = "--sample-terms"
         case sampleWindow = "--sample-window"
         case appearance = "--appearance"
         case glassTint = "--glass-tint"
@@ -265,7 +273,7 @@ public struct LaunchArguments: Equatable, Sendable {
             case .sampleSignIn: "[=\(LaunchArguments.unreachable)]"
             case .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleLicence, .sampleSlowDownload,
                 .sampleHandPicked,
-                .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable:
+                .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable, .sampleTerms:
                 ""
             default: "=" + acceptedValues.joined(separator: "|")
             }
@@ -278,7 +286,7 @@ public struct LaunchArguments: Equatable, Sendable {
             case .sampleSignIn: "no value or \(LaunchArguments.unreachable)"
             case .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleLicence, .sampleSlowDownload,
                 .sampleHandPicked,
-                .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable:
+                .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable, .sampleTerms:
                 "no value"
             default: acceptedValues.joined(separator: ", ")
             }
@@ -294,7 +302,7 @@ public struct LaunchArguments: Equatable, Sendable {
             case .glassTint: ["a number from 0 to 1"]
             case .sample, .sampleSignIn, .sampleApply, .sampleSignedIn, .sampleSessionEnds, .sampleLicence,
                 .sampleSlowDownload,
-                .sampleHandPicked, .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable:
+                .sampleHandPicked, .sampleNoAppManagement, .sampleLive, .sampleSavedRunsUnreadable, .sampleTerms:
                 []
             }
         }

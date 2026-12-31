@@ -9,18 +9,22 @@ public enum GPTKTerms {
     public static let url = URL(string: "https://developer.apple.com/support/terms/")!
 }
 
-/// Remembers that the user accepted Apple's GPTK terms. Nothing in it is
-/// secret, so it needs no Keychain.
+/// Remembers what the user agreed to: Cuvee's own terms and Apple's for
+/// GPTK. Nothing in it is secret, so it needs no Keychain.
 public protocol TermsStore: Sendable {
+    /// The ``CuveeTerms/version`` agreed to last; 0 before the first time.
+    var agreedTermsVersion: Int { get }
+    func agree(toTerms version: Int)
     var acceptedGPTKTerms: Bool { get }
     func acceptGPTKTerms()
 }
 
-/// Keeps the acceptance across launches, in the app's own defaults.
+/// Keeps both answers across launches, in the app's own defaults.
 public struct DefaultsTermsStore: TermsStore {
-    /// The defaults key; named for what it records, so it reads plainly in
-    /// `defaults read`.
+    /// The defaults keys; named for what they record, so they read plainly
+    /// in `defaults read`.
     static let key = "AcceptedGPTKTerms"
+    static let agreedKey = "AgreedTermsVersion"
 
     /// The defaults suite; nil for the standard defaults. A test names one
     /// of its own. Kept by name, since `UserDefaults` itself is not
@@ -37,6 +41,13 @@ public struct DefaultsTermsStore: TermsStore {
         suiteName.flatMap(UserDefaults.init(suiteName:)) ?? .standard
     }
 
+    /// Defaults answer 0 for a key they do not hold.
+    public var agreedTermsVersion: Int { defaults.integer(forKey: Self.agreedKey) }
+
+    public func agree(toTerms version: Int) {
+        defaults.set(version, forKey: Self.agreedKey)
+    }
+
     public var acceptedGPTKTerms: Bool { defaults.bool(forKey: Self.key) }
 
     public func acceptGPTKTerms() {
@@ -44,13 +55,23 @@ public struct DefaultsTermsStore: TermsStore {
     }
 }
 
-/// Keeps the acceptance for one launch only. Used by tests and by the
+/// Keeps both answers for one launch only. Used by tests and by the
 /// sample-data mode, which must not change the app's real defaults.
 public final class MemoryTermsStore: TermsStore {
+    private let agreed: Mutex<Int>
     private let accepted: Mutex<Bool>
 
-    public init(accepted: Bool = false) {
+    /// Cuvee's own terms count as agreed to unless `agreed` says otherwise:
+    /// only the first start asks for them.
+    public init(accepted: Bool = false, agreed: Int = CuveeTerms.version) {
         self.accepted = Mutex(accepted)
+        self.agreed = Mutex(agreed)
+    }
+
+    public var agreedTermsVersion: Int { agreed.withLock { $0 } }
+
+    public func agree(toTerms version: Int) {
+        agreed.withLock { $0 = version }
     }
 
     public var acceptedGPTKTerms: Bool { accepted.withLock { $0 } }
