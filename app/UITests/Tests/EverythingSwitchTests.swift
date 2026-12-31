@@ -16,7 +16,7 @@ final class EverythingSwitchTests: UITestCase {
     func testTheSwitchTurnsThePageOnTakesItBackAndPutsItBack() throws {
         let app = try launchListed()
         app.buttons.labeled(Self.runner).click()
-        let toggle = app.switches.identified(AccessibilityID.everythingSwitch)
+        let toggle = app.descendants(matching: .any).identified(AccessibilityID.everythingSwitch)
         XCTAssertTrue(toggle.waitForExistence(timeout: Self.timeout), "the page has no switch for everything")
         XCTAssertEqual(toggle.label, "Turn everything on")
         expect(toggle, on: false, line: Self.off, footer: "No changes queued", in: app)
@@ -43,12 +43,14 @@ final class EverythingSwitchTests: UITestCase {
 
     /// everythingOn has every switch of CrossOver Preview on over an earlier
     /// Cuvee's libraries, so the page's switch is off until it updates them.
-    /// CrossOver 26.3 has all it can have: its D3DMetal is too old for two.
+    /// CrossOver 26.3 has all it can have: its D3DMetal is too old for two. Only
+    /// signed in to Apple does Cuvee know that its GPTK is the latest.
     func testTheSwitchUpdatesWhatAnEarlierVersionLeft() throws {
         let (crossOver, preview) = ("CrossOver", "CrossOver Preview")
-        let app = try launchListed(["--sample=everythingOn"], runners: [crossOver, preview])
+        let app = try launchListed(
+            ["--sample=everythingOn", "--sample-signed-in"], runners: [crossOver, preview])
         app.buttons.labeled(crossOver).click()
-        let toggle = app.switches.identified(AccessibilityID.everythingSwitch)
+        let toggle = app.descendants(matching: .any).identified(AccessibilityID.everythingSwitch)
         XCTAssertTrue(toggle.waitForExistence(timeout: Self.timeout), "the page has no switch for everything")
         expect(
             toggle, on: true, line: "Everything else is on and up to date. 2 can't be turned on; each says why.",
