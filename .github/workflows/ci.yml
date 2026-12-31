@@ -96,6 +96,12 @@ jobs:
           if-no-files-found: ignore
       - name: Third-party notices match Cargo.lock and the Swift packages
         run: just check-notices
+      # `just check` has seen the library in front of D3DMetal asleep, as no
+      # released Cuvee was there. Beside one its parts come on, here on the
+      # oldest macOS Cuvee runs on.
+      - uses: ./.github/actions/released-cuvee
+      - name: Check the library in front of D3DMetal beside a released Cuvee
+        run: just check-d3dmetal-library awake
 
   # The DMG as the release job builds it, signed ad hoc, on the same image
   # and Xcode as release.yml, so a recipe that does not work there fails here
@@ -135,6 +141,11 @@ jobs:
           name: ui-test-results
           path: build/ui-tests/results*.xcresult
           if-no-files-found: ignore
+      # As in Check, on a newer macOS. After the UI tests, which run as on a
+      # Mac without a released Cuvee.
+      - uses: ./.github/actions/released-cuvee
+      - name: Check the library in front of D3DMetal beside a released Cuvee
+        run: just check-d3dmetal-library awake
 
   # Mutation-tests only the Rust lines the pull request changes, so a test
   # that would not notice its own subject breaking is caught at review. The

@@ -133,12 +133,13 @@ It first checks that CI's Check job installs its tools only through
 action too, so the release has every tool these checks need. It then runs
 `cargo fmt --check`, `swift-format lint --strict`, clippy with
 warnings as errors, rustdoc with warnings as errors (so a broken link in a doc
-comment fails), cargo-machete, Periphery, the Rust tests, the Swift tests
-and the changelog check. Clippy also reports unused Rust code: the workspace's
-`unreachable_pub` lint keeps an item no other crate reaches `pub(crate)`,
-where `dead_code` sees it once nothing calls it. It runs a second time on the
-two libraries the app links, built as a release builds them, so Rust code
-only tests use is reported too. Periphery reports unused Swift, as
+comment fails), cargo-machete, Periphery, the Rust tests, the Swift tests,
+the changelog check and the checks of the finished libraries that games load.
+Clippy also reports unused Rust code: the workspace's `unreachable_pub` lint
+keeps an item no other crate reaches `pub(crate)`, where `dead_code` sees it
+once nothing calls it. It runs a second time on the two libraries the app
+links, built as a release builds them, so Rust code only tests use is reported
+too. Periphery reports unused Swift, as
 `app/.periphery.yml` sets it up: the tests are scanned with
 the app, so a declaration only tests use counts as used, and the bindings
 `just ffi` writes are left out. A declaration Periphery cannot see used
@@ -149,13 +150,16 @@ profiles in `.config/nextest.toml`: locally it stops at the first failure,
 and CI's `ci` profile reports every failure instead. `cargo test` then runs
 the doc tests, which nextest cannot. CI runs the same recipe on every pull
 request on macos-15, the oldest macOS Cuvee runs on, then
-`just check-notices`. Once both pass, it mutation-tests the Rust lines the
-pull request changed, two mutants at a time, in one shard per 60 mutants
-and at most six, dealt out in turn so that one file's mutants spread over
-every shard. A change whose lines hold no mutant runs none. Beside them, it
-packs the DMG with `just dmg` and checks it with `just check-dmg`
-on the release job's image, xcode-27 with Xcode 27.2, then runs the UI
-tests on that app with `just ui-test`.
+`just check-notices`. It then installs a released Cuvee, without which the
+library in front of D3DMetal does nothing ([its
+README](sidecar/cuvee-d3dmetal/README.md)), and runs
+`just check-d3dmetal-library` once more. Once all pass, it mutation-tests the
+Rust lines the pull request changed, two mutants at a time, in one shard per
+60 mutants and at most six, dealt out in turn so that one file's mutants
+spread over every shard. A change whose lines hold no mutant runs none. Beside
+them, it packs the DMG with `just dmg` and checks it with `just check-dmg` on
+the release job's image, xcode-27 with Xcode 27.2, runs the UI tests on that
+app with `just ui-test`, and checks the library there as well.
 
 `just mutants` mutation-tests the Rust code, four mutants at a time; set
 `CARGO_MUTANTS_JOBS` or pass `-j <n>` to run another number. Each mutant
@@ -416,7 +420,9 @@ backup of each outside GitHub:
   changes the designated requirement, and every user's Keychain asks again
   after the update that brings it. The library in front of D3DMetal has the
   certificate it looks for built in, so it needs a new version then, and one
-  already installed does nothing until its switch's *Update* is applied.
+  already installed does nothing until its switch's *Update* is applied. CI's
+  check of that library then needs a release signed with the new certificate
+  (`.github/actions/released-cuvee`).
 - **The private EdDSA key that signs updates.** Cuvee's certificate is not
   an Apple Developer ID, so Sparkle cannot rotate to a new key: without this
   one, installed copies can never update again.

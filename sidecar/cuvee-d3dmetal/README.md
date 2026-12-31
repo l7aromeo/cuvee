@@ -30,5 +30,10 @@ This folder holds what goes into the app:
 with that SHA-256. `just take-d3dmetal-library <folder>` puts a new build here
 and pins it, and `just publish-d3dmetal-library` publishes it.
 
+`just check-d3dmetal-library`, a part of `just check`, starts a small made-up
+game on the library and says what the game gets with each line of `cuvee.conf`.
+On a Mac without a released Cuvee in the Applications folder of all users it
+checks that every part stays off. CI does both.
+
 Report a problem with either switch as an [issue of
 Cuvee's](https://github.com/l7aromeo/cuvee/issues), like any other.

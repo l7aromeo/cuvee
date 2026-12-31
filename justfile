@@ -58,7 +58,7 @@ _periphery: ffi
     cd app && periphery scan
 
 # Everything a pull request must pass; CI runs exactly this.
-check: check-workflow-tools lint test app-test check-changelog check-cpu-dylib
+check: check-workflow-tools lint test app-test check-changelog check-cpu-dylib check-d3dmetal-library
 
 # The action that installs the tools `just check` needs beyond the runner
 # image, which CI's Check job and the release job both use.
@@ -486,6 +486,116 @@ check-cpu-dylib: cpu-dylib
         held "$processor" "$on" none,stand-in held "empty none"
         held "$processor" "$on" none,folder held "folder(functions.data ) none" \
             "cuvee: Metal's cache folder left: no folder was kept beside it"
+    done
+    exit "$problems"
+
+# Checks what a game gets from the finished library in front of D3DMetal. It
+# comes to the library as a game does: Cuvee's own library is loaded into it,
+# and a stand-in for Apple's libd3dshared opens D3DMetal, or the library in
+# front of it. The small game (crates/cuvee-cpu-shim/check) then makes a
+# device, presents a frame, and asks whether it may use opacity micromaps and
+# how many frames it may have. It must get through within a time limit, and
+# get what cuvee.conf turns on and nothing else.
+#
+# The library works only beside a Cuvee its author released
+# (sidecar/cuvee-d3dmetal/README.md). This looks for one in the Applications
+# folder of all users and installs none. Without one, every part has to stay
+# off; with `awake`, for CI, which puts one there first, that is a failure.
+# Frame generation needs Metal 4: on a Mac without it, it has to stay off.
+#
+# Each start has a home folder of its own, so nothing is written to yours. When
+# the game gets something else, what the library wrote is printed; its numbers
+# are for its author.
+[doc("Checks what a game gets from the library in front of D3DMetal.")]
+check-d3dmetal-library state="either": cpu-dylib
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{state}}" in
+        either | awake) ;;
+        *) echo "check-d3dmetal-library takes awake or nothing, not {{state}}" >&2; exit 1 ;;
+    esac
+    # A start takes a second or two, the first on a busy Mac some more.
+    seconds=60
+    folder="$(cd "$(mktemp -d)" && pwd -P)"
+    trap 'rm -rf "$folder"' EXIT
+    sources=crates/cuvee-cpu-shim/check
+    both=(-arch x86_64 -arch arm64 -Wall -Werror)
+    mkdir "$folder/D3DMetal.framework"
+    clang++ "${both[@]}" -std=c++17 -dynamiclib "$sources/d3dmetal.cpp" \
+        -install_name @rpath/D3DMetal.framework/D3DMetal -o "$folder/D3DMetal.framework/D3DMetal"
+    clang "${both[@]}" -dynamiclib "$sources/shared.c" \
+        -install_name @rpath/libd3dshared.dylib -rpath @loader_path -o "$folder/shared"
+    clang++ "${both[@]}" -std=c++17 -fobjc-arc "$sources/game.mm" \
+        -framework Foundation -framework Metal -framework QuartzCore -o "$folder/game"
+    cp {{d3dmetal_dylib}} "$folder/cuvee-d3dmetal.dylib"
+    digest="$(shasum -a 256 {{d3dmetal_dylib}} | cut -d ' ' -f 1)"
+    # A release is signed with Cuvee's own certificate; other builds are not.
+    if codesign --verify --ignore-resources -R='certificate leaf = H"{{signing_certificate_sha1}}"' \
+        /Applications/Cuvee.app 2> /dev/null; then
+        awake=yes
+        echo "A released Cuvee is in /Applications: each part has to be on by its line of cuvee.conf."
+    elif [ "{{state}}" = awake ]; then
+        echo "no released Cuvee is in /Applications, so the library sleeps" >&2
+        exit 1
+    else
+        awake=no
+        echo "No released Cuvee is in /Applications: every part has to stay off."
+    fi
+    problems=0
+    # Starts the game as processor $1 beside a cuvee.conf with the lines $2, or
+    # none when it is "none". It must say that it got $3.
+    expect() {
+        rm -rf "$folder/cuvee.conf" "$folder/home"
+        mkdir "$folder/home"
+        if [ "$2" != none ]; then printf "d3dmetal=$digest\n$2" > "$folder/cuvee.conf"; fi
+        status=0
+        said="$(/usr/bin/perl -e 'alarm shift; exec @ARGV' "$seconds" /usr/bin/arch "-$1" /usr/bin/env \
+            HOME="$folder/home" CUVEE_TRACE=1 DYLD_INSERT_LIBRARIES="$folder/library" \
+            "$folder/game" "$folder/shared" 2> "$folder/err")" || status=$?
+        gpu="$(head -n 1 <<< "$said")"
+        got="$(tail -n +2 <<< "$said")"
+        # 128 and SIGALRM: the next one would hang as well.
+        if [ "$status" = 142 ]; then
+            echo "$1, cuvee.conf ${2:-turns nothing on}: hung for $seconds seconds" >&2
+            cat "$folder/err" >&2
+            exit 1
+        fi
+        if [ "$status" != 0 ]; then got="exit $status"; fi
+        if [ "$got" != "$3" ]; then
+            echo "$1, cuvee.conf ${2:-turns nothing on}: $got, not $3" >&2
+            cat "$folder/err" >&2
+            problems=1
+        else
+            echo "$1, cuvee.conf ${2:-turns nothing on}: $got"
+        fi
+    }
+    none="no opacity micromaps"
+    for processor in x86_64 arm64; do
+        if ! /usr/bin/arch "-$processor" /usr/bin/true 2> /dev/null; then
+            echo "$processor: skipped, this Mac cannot run it"
+            continue
+        fi
+        if [ "$processor" = x86_64 ]; then library={{cpu_dylib}}; else library={{arm_dylib}}; fi
+        cp "$library" "$folder/library"
+        # D3DMetal alone.
+        expect "$processor" none "D3DMetal: $none, up to 2x"
+        echo "$processor: $gpu"
+        micromaps="$none"
+        most=2x
+        if [ "$awake" = yes ]; then
+            micromaps="opacity micromaps"
+            case "$gpu" in
+                *", Metal 4") most=4x ;;
+                *) echo "$processor: without Metal 4 frame generation has to stay off" ;;
+            esac
+        fi
+        front=cuvee-d3dmetal.dylib
+        expect "$processor" '' "$front: $none, up to 2x"
+        expect "$processor" 'ray_tracing=on\n' "$front: $micromaps, up to 2x"
+        expect "$processor" 'frame_generation=paced\n' "$front: $none, up to $most"
+        expect "$processor" 'frame_generation=uncapped\n' "$front: $none, up to $most"
+        expect "$processor" 'ray_tracing=on\nframe_generation=paced\n' "$front: $micromaps, up to $most"
+        expect "$processor" 'ray_tracing=on\nframe_generation=uncapped\n' "$front: $micromaps, up to $most"
     done
     exit "$problems"
 

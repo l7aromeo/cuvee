@@ -1,0 +1,26 @@
+name: Install a released Cuvee
+description: >-
+  Puts a released Cuvee into the Applications folder, where the library in
+  front of D3DMetal looks for one (sidecar/cuvee-d3dmetal/README.md). For
+  throwaway runners only: it changes the system it runs on.
+runs:
+  using: composite
+  steps:
+    # Any release signed with Cuvee's present certificate would do. This one is
+    # held to the checksum GitHub lists for it.
+    - name: Install Cuvee
+      shell: bash
+      env:
+        CUVEE_VERSION: 0.4.0
+        CUVEE_SHA256: 4ca5581e1f7ace9996c1e211d33af82b60852ba6bd7d7aa06ab6e4c90951eacf
+      run: |
+        app=/Applications/Cuvee.app
+        if [ -e "$app" ]; then echo "::error::$app is there already"; exit 1; fi
+        image="$RUNNER_TEMP/Cuvee-${CUVEE_VERSION}.dmg"
+        mount="$RUNNER_TEMP/Cuvee-${CUVEE_VERSION}"
+        curl -fsSL --retry 3 -o "$image" "https://github.com/l7aromeo/cuvee/releases/download/v${CUVEE_VERSION}/Cuvee-${CUVEE_VERSION}.dmg"
+        echo "${CUVEE_SHA256}  ${image}" | shasum -a 256 -c -
+        hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$image"
+        ditto "$mount/Cuvee.app" "$app"
+        hdiutil detach -quiet "$mount"
+        codesign --display --verbose=2 "$app"
