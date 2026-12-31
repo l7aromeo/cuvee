@@ -500,7 +500,7 @@ struct AppManagementWarning: View {
                 .foregroundStyle(Palette.secondaryInk)
             HStack {
                 Button("Open Settings") { model.openAppManagementSettings() }
-                    .buttonStyle(.borderedProminent)
+                    .primaryButton()
                 Button("Check Again") { Task { await model.checkAgain() } }
                     .disabled(!model.canCheckAgain)
             }
