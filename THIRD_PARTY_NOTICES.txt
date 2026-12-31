@@ -2759,7 +2759,7 @@ Apache License 2.0
 
 Used by:
   base64 0.23.1
-  bitflags 2.13.3
+  bitflags 2.13.4
   camino 1.2.6
   cfg-if 1.0.5
   core-foundation-sys 0.8.7
@@ -3867,9 +3867,9 @@ Used by:
   serde_derive 1.0.230
   serde_json 1.0.158
   syn 2.0.119
-  syn 3.0.12
-  thiserror-impl 2.0.27
-  thiserror 2.0.27
+  syn 3.0.14
+  thiserror-impl 2.0.28
+  thiserror 2.0.28
   time-core 0.1.9
   time 0.3.55
   unicode-ident 1.0.27
@@ -4652,7 +4652,7 @@ MIT License
 
 Used by:
   aws-lc-sys 0.48.0
-  iced-x86 1.22.0
+  iced-x86 1.23.0
   libm 0.2.16
 
 MIT License
@@ -5680,9 +5680,9 @@ Used by:
   mach2 0.8.1
   proc-macro2 1.0.113
   quote 1.0.47
-  syn 3.0.12
-  thiserror-impl 2.0.27
-  thiserror 2.0.27
+  syn 3.0.14
+  thiserror-impl 2.0.28
+  thiserror 2.0.28
   unicode-ident 1.0.27
 
 Apache License
@@ -5764,7 +5764,7 @@ limitations under the License.
 MIT License
 
 Used by:
-  iced-x86 1.22.0
+  iced-x86 1.23.0
 
 MIT License
 

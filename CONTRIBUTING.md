@@ -436,9 +436,11 @@ has tried it on a Mac.
 
 1. Bring every dependency to its latest version. Settle Dependabot's open
    pull requests, then look at what it does not watch: Sparkle, pinned in
-   `app/Package.swift`, whose file in `tools/release/licenses` moves with it,
-   and FFmpeg, as
-   [the plugin's README](tools/gst-plugin/README.md#updating) says.
+   `app/Package.swift`, whose file in `tools/release/licenses` moves with it;
+   FFmpeg, as
+   [the plugin's README](tools/gst-plugin/README.md#updating) says; and the
+   artwork tool's own lock file in `tools/brand`, with which `just brand-check`
+   must still draw the same pictures.
 2. Set the version in `Cargo.toml` and run
    `just changelog-assemble <version>`. Cargo then rewrites `Cargo.lock`,
    whose workspace crates carry the version: commit it with the other two,
