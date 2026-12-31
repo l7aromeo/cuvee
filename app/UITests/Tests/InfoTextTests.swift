@@ -14,14 +14,17 @@ final class InfoTextTests: UITestCase {
 
     /// macOS lets a popover taller than the screen run on behind the Dock.
     func testATallTextStaysOnTheScreen() throws {
-        let screen = try XCTUnwrap(NSScreen.main, "no screen to open the text on")
+        let before = try room()
         let (popover, _) = try openLongest()
-        // XCUITest measures from the screen's top, AppKit from its bottom.
-        let bottom = screen.frame.maxY - screen.visibleFrame.minY
-        XCTAssertLessThanOrEqual(
-            popover.frame.height, screen.visibleFrame.height + Self.tolerance, "the text is taller than the screen")
-        XCTAssertLessThanOrEqual(
-            popover.frame.maxY, bottom + Self.tolerance, "the text's end lies below what the screen shows")
+        let room = try room()
+        // What shows of a text that scrolls is its scroll view. The popover's
+        // own edges are empty, so where they lie says nothing of the text.
+        let scroller = popover.scrollViews.firstMatch
+        let shown = (scroller.exists ? scroller : popover.staticTexts.firstMatch).frame
+        XCTAssertTrue(
+            room.contains(shown.minY) && room.contains(shown.maxY),
+            "the text shows from \(shown.minY) to \(shown.maxY) and the screen has room from \(room), "
+                + "\(before) before Cuvee opened; the popover is \(popover.frame)")
     }
 
     func testTheKeyboardReachesATallTextsEndAndClosesIt() throws {
@@ -36,6 +39,16 @@ final class InfoTextTests: UITestCase {
             wait(until: { abs(text.frame.minY - top) <= Self.tolerance }), "Home does not go back to its first line")
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(popover.waitForNonExistence(timeout: Self.timeout), "Escape does not close the text")
+    }
+
+    /// The part of the screen between the menu bar and the Dock, from the top
+    /// as XCUITest measures; AppKit measures from the first screen's bottom.
+    /// Cuvee's own icon can change it: a Dock as wide as the screen gets lower
+    /// with every icon.
+    private func room() throws -> ClosedRange<CGFloat> {
+        let first = try XCTUnwrap(NSScreen.screens.first, "no screen to open the text on")
+        let free = (NSScreen.main ?? first).visibleFrame
+        return (first.frame.maxY - free.maxY)...(first.frame.maxY - free.minY)
     }
 
     /// Opens the longest text of the runner's page.
