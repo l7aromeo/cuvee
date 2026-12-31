@@ -304,8 +304,8 @@ func dxmtOrNoKnownBackendSaysNothing(_ backend: GraphicsBackend?) {
 
 @Test func doneCountsAsChangedAndAllCleanReadsAsSuch() {
     var tally = Tally()
-    tally.count(.done)
-    tally.count(.unchanged)
+    tally.runners.count(.done)
+    tally.runners.count(.unchanged)
     #expect(tally == Tally(changed: 1, unchanged: 1))
     #expect(tally.isClean)
     #expect(Tally().summary == "Nothing to do")
@@ -313,7 +313,7 @@ func dxmtOrNoKnownBackendSaysNothing(_ backend: GraphicsBackend?) {
 
 @Test func partlyDoneChangedSomethingButIsNotClean() {
     var tally = Tally()
-    tally.count(.partlyDone("winemac.so left alone: unknown build"))
+    tally.runners.count(.partlyDone("winemac.so left alone: unknown build"))
     #expect(tally == Tally(partlyDone: 1))
     #expect(!tally.isClean)
     #expect(tally.summary == "1 partly done")

@@ -196,6 +196,25 @@ private let longFailure =
     #expect(model.run == .finished(Tally(runners: Count(changed: 1), bottles: Count(changed: bottles))))
 }
 
+/// A run can change several rows of one bottle. The bottle counts once, as
+/// the outcome that tells the most: what is still to do, then what changed,
+/// then what was left alone, and what was as wanted already last.
+@Test(arguments: [
+    (Outcome.failed("In use."), Outcome.partlyDone("Some of it."), Count(failed: 1)),
+    (.partlyDone("Some of it."), .cancelled, Count(partlyDone: 1)),
+    (.cancelled, .done, Count(cancelled: 1)),
+    (.done, .refused("Another CrossOver needs it."), Count(changed: 1)),
+    (.refused("Another CrossOver needs it."), .unchanged, Count(refused: 1)),
+    (.unchanged, .unchanged, Count(unchanged: 1)),
+])
+func aBottleCountsOnceHoweverManyOfItsRowsARunChanges(_ telling: Outcome, _ other: Outcome, _ counted: Count) {
+    for rows in [[telling, other], [other, telling]] {
+        var count = Count()
+        count.count(bottle: rows)
+        #expect(count == counted)
+    }
+}
+
 @Test func theSummaryNamesBottlesApart() {
     #expect(Tally(changed: 1).summary == "1 changed")
     #expect(
