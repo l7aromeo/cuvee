@@ -47,57 +47,15 @@ pub(super) fn put_back_waiting(disk: &Disk) {
     copied_then_put_back(disk, true);
 }
 
-/// CrossOver 26.3 given Cuvee's GPTK and DXMT, which the D3DMetal and the
-/// DXMT bottle copy; its own put back first when `restored`; then
+/// [`CuveesBuilds`]; CrossOver's own put back first when `restored`; then
 /// CrossOver's update of both bottles.
 fn copied_then_put_back(disk: &Disk, restored: bool) {
-    let crossover = disk.crossover(&CrossOverSpec {
-        name: CROSSOVER,
-        version: RELEASE_VERSION,
-        wine: RELEASE_WINE,
-        known_wine: true,
-        gptk: &[(APPLE_GPTK, D3dmetal::Known(D3dmetalBuild::V3))],
-        dxmt: Some(Dll::shipped()),
-    });
-    let bottles = [
-        disk.crossover_bottle(D3DMETAL_BOTTLE, D3DMETAL_ENV),
-        disk.crossover_bottle(DXMT_BOTTLE, &format!("{DXMT_ENV}{NVEXT_ENV}")),
-    ];
-    disk.sign_vendor_files();
-    // The made-up D3DMetal carries no signature of Apple's to check.
-    let engine = disk.engine().with_verifier(Box::new(AcceptApple));
-    let release = keep_gptk(disk, &engine);
-    let record = Record::default();
-    engine
-        .install_gptk(
-            &[(crossover.clone(), Card::Rtx4090)],
-            Some(GptkBottles {
-                source: &crossover,
-                bottles: &bottles[..1],
-            }),
-            &release,
-            &mut AppleCookies::default(),
-            &record,
-            &CancelToken::new(),
-        )
-        .unwrap();
-    record.done("GPTK into CrossOver and its D3DMetal bottle");
-    let build = disk.keep_dxmt(&engine, &Dll::shipped());
-    let record = Record::default();
-    engine
-        .install_dxmt(
-            Some(&build),
-            &[(crossover.clone(), Card::Rtx4090)],
-            Some(DxmtBottles {
-                source: &crossover,
-                bottles: &bottles[1..],
-            }),
-            false,
-            &record,
-            &CancelToken::new(),
-        )
-        .unwrap();
-    record.done("DXMT into CrossOver and its DXMT bottle");
+    let CuveesBuilds {
+        engine,
+        crossover,
+        bottles,
+        ..
+    } = CuveesBuilds::install(disk);
     if restored {
         let record = Record::default();
         engine
@@ -110,6 +68,76 @@ fn copied_then_put_back(disk: &Disk, restored: bool) {
     }
     for bottle in &bottles {
         crossover_update(disk, bottle);
+    }
+}
+
+/// CrossOver 26.3 given Cuvee's GPTK and DXMT, which the D3DMetal and the
+/// DXMT bottle copied.
+pub(super) struct CuveesBuilds {
+    /// The engine that installed them, which takes the disk's D3DMetal.
+    pub(super) engine: Engine,
+    pub(super) crossover: PathBuf,
+    /// The D3DMetal bottle, then the DXMT one.
+    pub(super) bottles: [PathBuf; 2],
+    pub(super) dxmt: DxmtBuild,
+}
+
+impl CuveesBuilds {
+    /// Makes them on `disk`, signing every vendor file there first.
+    pub(super) fn install(disk: &Disk) -> CuveesBuilds {
+        let crossover = disk.crossover(&CrossOverSpec {
+            name: CROSSOVER,
+            version: RELEASE_VERSION,
+            wine: RELEASE_WINE,
+            known_wine: true,
+            gptk: &[(APPLE_GPTK, D3dmetal::Known(D3dmetalBuild::V3))],
+            dxmt: Some(Dll::shipped()),
+        });
+        let bottles = [
+            disk.crossover_bottle(D3DMETAL_BOTTLE, D3DMETAL_ENV),
+            disk.crossover_bottle(DXMT_BOTTLE, &format!("{DXMT_ENV}{NVEXT_ENV}")),
+        ];
+        disk.sign_vendor_files();
+        // The made-up D3DMetal carries no signature of Apple's to check.
+        let engine = disk.engine().with_verifier(Box::new(AcceptApple));
+        let release = keep_gptk(disk, &engine);
+        let record = Record::default();
+        engine
+            .install_gptk(
+                &[(crossover.clone(), Card::Rtx4090)],
+                Some(GptkBottles {
+                    source: &crossover,
+                    bottles: &bottles[..1],
+                }),
+                &release,
+                &mut AppleCookies::default(),
+                &record,
+                &CancelToken::new(),
+            )
+            .unwrap();
+        record.done("GPTK into CrossOver and its D3DMetal bottle");
+        let build = disk.keep_dxmt(&engine, &Dll::shipped());
+        let record = Record::default();
+        engine
+            .install_dxmt(
+                Some(&build),
+                &[(crossover.clone(), Card::Rtx4090)],
+                Some(DxmtBottles {
+                    source: &crossover,
+                    bottles: &bottles[1..],
+                }),
+                false,
+                &record,
+                &CancelToken::new(),
+            )
+            .unwrap();
+        record.done("DXMT into CrossOver and its DXMT bottle");
+        CuveesBuilds {
+            engine,
+            crossover,
+            bottles,
+            dxmt: build,
+        }
     }
 }
 

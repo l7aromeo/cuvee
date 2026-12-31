@@ -2474,6 +2474,21 @@ fn a_driver_crosses_in_the_form_the_window_shows() {
     assert_eq!(crate::shown_driver("32.0.16.2124".into()), "621.24");
 }
 
+#[test]
+fn gptk_versions_are_ordered_as_the_engine_orders_the_listing() {
+    use crate::VersionOrder::{Newer, Older};
+    for (installed, chosen, order) in [
+        ("4.0 beta 3", "4.0 beta 4", Some(Older)),
+        ("4.0", "4.0 beta 4", Some(Newer)),
+        ("4.0", "4.0.0", None),
+        ("4.0b3", "4.0 beta 4", None),
+        ("4.0 beta 3", "4.0b4", None),
+    ] {
+        let found = crate::gptk_version_order(installed.into(), chosen.into());
+        assert_eq!(found, order, "{installed} beside {chosen}");
+    }
+}
+
 /// Asks a run of this test binary to build a sample disk: the scenario, a
 /// line break, and the folder to build it in.
 const BUILD_DISK: &str = "CUVEE_TEST_BUILD_DISK";

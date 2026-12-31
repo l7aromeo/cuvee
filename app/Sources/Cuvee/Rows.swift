@@ -1,6 +1,16 @@
 import CuveeKit
 import SwiftUI
 
+extension View {
+    /// Greys out a control on `runner`'s page while nothing there can be
+    /// changed on its own, with the reason as its help. `help` says what it
+    /// does otherwise.
+    func waits(with runner: Runner, in model: AppModel, help: String = "") -> some View {
+        let reason = model.pageWaits(of: runner)
+        return disabled(reason != nil).help(reason ?? help)
+    }
+}
+
 /// The `i` beside a checkbox: hovering shows the text as a tooltip, clicking
 /// (or pressing Space when focused) opens it in a popover that stays. The
 /// popover also holds the facts a row keeps off its face.
@@ -58,7 +68,7 @@ struct SwitchRow<Trailing: View, Lines: View>: View {
     let info: String
     @Binding var isOn: Bool
     let isHeld: Bool
-    /// Why the switch is held, for VoiceOver.
+    /// Why the switch is held, as its help and for VoiceOver.
     let hint: String?
     /// The switch's accessibility identifier.
     let identifier: String
@@ -71,6 +81,7 @@ struct SwitchRow<Trailing: View, Lines: View>: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .disabled(isHeld)
+                .help(hint ?? "")
                 // Named outright: a switch does not carry its title itself.
                 .accessibilityLabel(title)
                 .accessibilityHint(hint ?? "")
@@ -230,6 +241,8 @@ struct PatchRow: View {
                 // A ticked row can always be unticked, as one held while
                 // its runner runs.
                 .disabled((!eligibility.canTick && !isOn) || isBusy)
+                // The page may say why in a line that is scrolled away.
+                .help(unavailableReason ?? "")
                 .accessibilityValue(accessibilityState)
                 InfoButton(subject: title, text: info, details: [summary] + popoverLines + details)
                 Spacer(minLength: 12)
@@ -276,6 +289,10 @@ struct PatchRow: View {
         let rest = lines.dropFirst().map(\.text)
         if let result, ResultLine.saysNotes(result) { return rest }
         return resultNotes + rest
+    }
+
+    private var unavailableReason: String? {
+        if case .unavailable(let why) = eligibility { why } else { nil }
     }
 
     private var accessibilityState: String {

@@ -22,11 +22,18 @@ public enum AccessibilityID {
     /// Activity's line saying the runs kept from earlier launches could not
     /// be read and were set aside.
     public static let savedRunsProblem = "activity.saved-runs-problem"
+    /// The switch at the top of a runner page that turns on everything the
+    /// page has.
+    public static let everythingSwitch = "runner-page.everything"
+    /// The line under that switch: what it turns on, or what is queued.
+    public static let everythingLine = "runner-page.everything-line"
     /// The What games are told card at the top of a runner page; each bottle has one
     /// too, without this identifier.
     public static let runnerGamesSee = "runner-page.games-see"
     /// The card of a runner's notes at the page panel's foot.
     public static let runnerNotes = "runner-page.notes"
+    /// A runner's Card picker.
+    public static let cardPicker = "runner-page.card"
     /// A runner's DXMT build picker. Its label, Build, is the label of
     /// nothing else on the page, but a picker shows no label to find it by.
     public static let dxmtBuildPicker = "runner-page.dxmt-build"

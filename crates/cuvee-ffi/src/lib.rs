@@ -16,6 +16,7 @@ mod handles;
 mod types;
 mod words;
 
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -34,8 +35,8 @@ pub use types::{
     Layer, LayerReport, LeftHandler, ListingDate, MirroredDll, NamedGame, NvapiIdentity,
     PatchReport, PatchSummary, Places, QuitOutcome, QuitResult, RayTracing, Reach, Reaches, Remedy,
     Runner, RunnerCard, RunnerKind, RunnerResult, RunnerRunning, ShaderCache, ShaderCacheCover,
-    ShaderCacheLeftOut, SignatureState, TargetOutcome, Unsupported, Verdict, WineProcess,
-    WithheldBuild, WithheldRelease,
+    ShaderCacheLeftOut, SignatureState, TargetOutcome, Unsupported, Verdict, VersionOrder,
+    WineProcess, WithheldBuild, WithheldRelease,
 };
 
 pub use words::{
@@ -68,6 +69,19 @@ pub fn library_terms() -> String {
 #[uniffi::export]
 pub fn shown_driver(read: String) -> String {
     core::shown_driver(&read)
+}
+
+/// How the GPTK version `installed` stands to `chosen`, both as Apple's
+/// listing writes them; none when they rank alike or one is written another
+/// way.
+#[uniffi::export]
+pub fn gptk_version_order(installed: String, chosen: String) -> Option<VersionOrder> {
+    let [installed, chosen] = [installed, chosen].map(|text| core::GptkVersion::parse(&text));
+    match installed?.cmp(&chosen?) {
+        Ordering::Less => Some(VersionOrder::Older),
+        Ordering::Greater => Some(VersionOrder::Newer),
+        Ordering::Equal => None,
+    }
 }
 
 /// The sizes a game's compiled shaders can be kept up to, in MiB, smallest

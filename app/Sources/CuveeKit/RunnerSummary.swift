@@ -34,13 +34,14 @@ public enum RunnerStatus: Sendable, Equatable {
 extension AppModel {
     /// How many rows on a runner's page are ticked: its own and its
     /// family's bottles'. The bottles are shared by every install of the
-    /// family, and each of their pages shows them, so each counts them.
+    /// family, and each of their pages shows them, so each counts them. A
+    /// page put back whole is one change.
     public func queuedCount(of runner: Runner) -> Int {
         let ownRows = PatchSection.allCases.filter { isSelected(runner.path, in: $0) }.count
         let bottleRows = pageBottles(on: runner).reduce(0) { count, bottle in
             count + PatchSection.allCases.filter { isSelected(bottle.path, in: $0) }.count
         }
-        return ownRows + bottleRows
+        return ownRows + bottleRows + (isPutBackQueued(on: runner) ? 1 : 0)
     }
 
     /// Whether the runner's reading, or a bottle on its page as the runner

@@ -2,23 +2,24 @@ import Foundation
 
 /// The Review sheet: each queued change in full, from what the engine read.
 extension AppModel {
-    /// Every queued change Apply would make now, in section order, runners
-    /// before bottles.
+    /// Every queued change Apply would make now: the pages put back, then
+    /// the rows in section order, runners before bottles.
     public var reviewItems: [ReviewItem] {
         let planned = Set(
             plannedJobs().flatMap { job in
                 job.targets.map { rowKey(Self.section(of: job), $0, of: job, restoredOn: nil) }
             })
-        return PatchSection.allCases.flatMap { section in
-            let (runnerPaths, bottlePaths) = ticked(in: section)
-            let runnerItems = runnerPaths.compactMap { path in
-                runners.first { $0.path == path }.map { reviewItem(of: $0, in: section) }
+        return putBackItems
+            + PatchSection.allCases.flatMap { section in
+                let (runnerPaths, bottlePaths) = ticked(in: section)
+                let runnerItems = runnerPaths.compactMap { path in
+                    runners.first { $0.path == path }.map { reviewItem(of: $0, in: section) }
+                }
+                let bottleItems = bottlePaths.compactMap { path in
+                    bottles.first { $0.path == path }.map { reviewItem(of: $0, in: section) }
+                }
+                return (runnerItems + bottleItems).filter { planned.contains($0.key) }
             }
-            let bottleItems = bottlePaths.compactMap { path in
-                bottles.first { $0.path == path }.map { reviewItem(of: $0, in: section) }
-            }
-            return (runnerItems + bottleItems).filter { planned.contains($0.key) }
-        }
     }
 
     // MARK: - Runners
@@ -303,6 +304,14 @@ extension AppModel {
                 + BackendEngine.dxmtWayBack(runner.kind)
         case .notApplicable, .absent, .stock, .unsupported, .unknown: nil
         }
+    }
+
+    /// What putting `runner`'s page back cannot take out: Cuvee's GPTK or
+    /// DXMT where the original was never kept, with the way to get that.
+    static func staysForGood(on runner: Runner) -> String? {
+        let gptk = isCuveeInstall(runner.gptk) ? gptkCannotKeep(runner) : nil
+        let dxmt = isCuveeInstall(runner.dxmt) ? dxmtCannotKeep(runner) : nil
+        return joined(gptk.map { "Cuvee's GPTK stays. \($0)" }, dxmt.map { "Cuvee's DXMT stays. \($0)" })
     }
 
     // MARK: - Bottles

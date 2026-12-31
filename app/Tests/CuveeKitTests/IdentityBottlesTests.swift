@@ -8,69 +8,6 @@ import Testing
 // CrossOver's Auto or an Arm bottle the CrossOver cannot run, and the Log says
 // why. A Restore names one of those only to take out what Cuvee wrote in it.
 
-/// Runners and bottles the test sets, and identity jobs that end as the
-/// engine ends them: a bottle whose backend takes no identity is left alone
-/// with its reason, any other changed, unless `refusal` says otherwise.
-private final class Shelf: PatchEngine, @unchecked Sendable {
-    private struct State {
-        var bottles: [Bottle]
-        var refusal: String?
-        var jobs: [Job] = []
-    }
-
-    let runners: [Runner]
-    /// Bottles outside CrossOver's folder, there to be picked by hand.
-    let elsewhere: [Bottle]
-    private let lock = NSLock()
-    private var state: State
-
-    init(runners: [Runner] = [crossOver], bottles: [Bottle], elsewhere: [Bottle] = []) {
-        self.runners = runners
-        self.elsewhere = elsewhere
-        state = State(bottles: bottles)
-    }
-
-    /// What CrossOver's folder holds, as the next check reads it.
-    var bottles: [Bottle] {
-        get { lock.withLock { state.bottles } }
-        set { lock.withLock { state.bottles = newValue } }
-    }
-    /// Why the next jobs leave every bottle alone, when set.
-    var refusal: String? {
-        get { lock.withLock { state.refusal } }
-        set { lock.withLock { state.refusal = newValue } }
-    }
-    /// Every job the model ran, in order.
-    var jobs: [Job] { lock.withLock { state.jobs } }
-
-    func listRunners() async throws -> [Runner] { runners }
-    func inspectRunner(at url: URL) async throws -> Runner { throw EngineError.notImplemented("") }
-    func listBottles() async throws -> [Bottle] { bottles }
-    func inspectBottle(at url: URL) async throws -> Bottle {
-        guard let bottle = elsewhere.first(where: { $0.path == url }) else { throw EngineError.notImplemented("") }
-        return bottle
-    }
-    func listGPTKVersions(session: AppleSession) async -> AppleReply<[GPTKVersion]> {
-        AppleReply(.success([]), cookies: nil)
-    }
-    func listDXMTBuilds() async throws -> DXMTListing { DXMTListing(builds: []) }
-    func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
-        lock.withLock { state.jobs.append(job) }
-        let outcomes = job.targets.map { ($0, outcome(of: $0, in: job)) }
-        return AsyncThrowingStream { continuation in
-            for (target, outcome) in outcomes { continuation.yield(.finished(target: target, outcome)) }
-            continuation.finish()
-        }
-    }
-
-    private func outcome(of target: URL, in job: Job) -> Outcome {
-        guard let bottle = (bottles + elsewhere).first(where: { $0.path == target }) else { return .done }
-        if let refusal { return .refused(refusal) }
-        if case .applyWineIdentity = job, case .notApplicable(let reason) = bottle.identity { return .refused(reason) }
-        return .done
-    }
-}
-
 private let crossOver = Runner(
     kind: .crossover, name: "CrossOver", path: Sample.crossOver, version: nil, wine: .patched, card: .rtx5090,
     dxmt: .installed(version: "v0.80"))
@@ -122,7 +59,8 @@ private func applyIdentity(_ model: AppModel, to runner: Runner = crossOver) asy
 @Test(arguments: [GraphicsBackend.unset, .other("dxvk"), .other("wined3d"), .other("made-up")])
 @MainActor func anApplyLeavesOutABottleWhoseBackendTakesNoIdentity(_ backend: GraphicsBackend) async throws {
     let games = bottle("Games", .d3dmetal)
-    let shelf = Shelf(bottles: [games, bottle("Old", backend, .notApplicable(reason: "made up"))])
+    let shelf = Shelf(
+        runners: [crossOver], bottles: [games, bottle("Old", backend, .notApplicable(reason: "made up"))])
     let model = await loaded(shelf)
     model.setSelected(true, crossOver.path, in: .wine)
     let review = try #require(model.reviewItems.first)
@@ -135,7 +73,7 @@ private func applyIdentity(_ model: AppModel, to runner: Runner = crossOver) asy
 }
 
 @Test @MainActor func withEveryBottleOnAutoTheRunnerIsPatchedAloneAndCleanly() async throws {
-    let shelf = Shelf(bottles: [onAuto("One"), onAuto("Two")])
+    let shelf = Shelf(runners: [crossOver], bottles: [onAuto("One"), onAuto("Two")])
     let model = await loaded(shelf)
     model.setSelected(true, crossOver.path, in: .wine)
     let review = try #require(model.reviewItems.first)
@@ -150,7 +88,7 @@ private func applyIdentity(_ model: AppModel, to runner: Runner = crossOver) asy
 /// it goes on being named and told of.
 @Test @MainActor func aDXMTBottleWithoutItsExtensionIsStillNamedAndToldOf() async {
     let dxmt = bottle("DXMT", .dxmt, .notApplicable(reason: noExtension))
-    let shelf = Shelf(bottles: [dxmt])
+    let shelf = Shelf(runners: [crossOver], bottles: [dxmt])
     let model = await loaded(shelf)
     await applyIdentity(model)
     #expect(shelf.jobs == [.applyWineIdentity(runner: crossOver.path, bottles: [dxmt.path], card: .rtx5090)])
@@ -163,7 +101,7 @@ private func applyIdentity(_ model: AppModel, to runner: Runner = crossOver) asy
 
 @Test @MainActor func aBottlePickedByHandOnAutoIsLeftOutThoughThePageShowsIt() async {
     let picked = onAuto("Picked")
-    let shelf = Shelf(bottles: [], elsewhere: [picked])
+    let shelf = Shelf(runners: [crossOver], bottles: [], elsewhere: [picked])
     let model = await loaded(shelf)
     await model.addBottle(at: picked.path)
     #expect(model.pageBottles(of: .crossover).map(\.name) == ["Picked"])
@@ -204,10 +142,12 @@ private func applyIdentity(_ model: AppModel, to runner: Runner = crossOver) asy
 /// says why.
 @Test @MainActor func theLogSaysOnceWhyAnApplyLeavesABottleOut() async throws {
     let wineD3D = "WineD3D has no GPU identity setting"
-    let shelf = Shelf(bottles: [
-        bottle("Games", .d3dmetal), onAuto("Steam"), Sample.unreadableBottle,
-        bottle("Old", .other("wined3d"), .notApplicable(reason: wineD3D)),
-    ])
+    let shelf = Shelf(
+        runners: [crossOver],
+        bottles: [
+            bottle("Games", .d3dmetal), onAuto("Steam"), Sample.unreadableBottle,
+            bottle("Old", .other("wined3d"), .notApplicable(reason: wineD3D)),
+        ])
     let model = await loaded(shelf)
     await applyIdentity(model)
     let lines = try #require(model.history.last).lines.map(\.text)
@@ -235,7 +175,7 @@ private func applyIdentity(_ model: AppModel, to runner: Runner = crossOver) asy
     let d3dMetal = bottle("D3DMetal", .d3dmetal)
     let dxmt = bottle("DXMT", .dxmt)
     let left = onAuto("Left", restorable: true)
-    let shelf = Shelf(bottles: [d3dMetal, onAuto("Clean"), dxmt, left])
+    let shelf = Shelf(runners: [crossOver], bottles: [d3dMetal, onAuto("Clean"), dxmt, left])
     let model = await loaded(shelf)
     await model.restore(crossOver.path, in: .wine)
     #expect(
@@ -287,7 +227,7 @@ private let stillReported = "Left alone, because Wine of CrossOver Preview still
 }
 
 @Test @MainActor func whatARestoreSaidOfABottleGoesOnceACheckFindsTheIdentityGone() async {
-    let shelf = Shelf(bottles: [onAuto("Left", restorable: true)])
+    let shelf = Shelf(runners: [crossOver], bottles: [onAuto("Left", restorable: true)])
     let model = await loaded(shelf)
     shelf.refusal = stillReported
     await model.restore(crossOver.path, in: .wine)
@@ -299,7 +239,7 @@ private let stillReported = "Left alone, because Wine of CrossOver Preview still
 }
 
 @Test @MainActor func aBottlesIdentityCanBeRestoredWhereTheEngineSaysSo() async {
-    let model = await loaded(Shelf(bottles: []))
+    let model = await loaded(Shelf(runners: [crossOver], bottles: []))
     #expect(model.canRestore(bottle: onAuto("Left", restorable: true), in: .wine))
     #expect(!model.canRestore(bottle: bottle("Own", .d3dmetal, .ownValues(keys: ["D3DM_DEVICE_ID"])), in: .wine))
 }

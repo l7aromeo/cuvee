@@ -30,7 +30,7 @@ extension AppModel {
     /// disk queues the GPU identity; what games see is read again, since
     /// its remedies lead toward the picked card.
     public func pick(_ card: Card, for runner: Runner) async {
-        guard !run.isRunning, card != self.card(for: runner) else { return }
+        guard pageWaits(of: runner) == nil, card != self.card(for: runner) else { return }
         let before = pickState(of: ResultKey(.wine, runner.path))
         var picks = self.picks
         // A pick of what the runner reports unpicked is no pick, so it
@@ -116,10 +116,12 @@ extension AppModel {
     /// Apply would name, and any other that holds some of the identity, as
     /// from a backend it used before. Bottles keep it while Wine of another
     /// CrossOver reports it, so the others are named only once none does:
-    /// before, the job could only say that it left them alone.
-    func identityRestoreBottles(of runner: Runner) -> [URL] {
+    /// before, the job could only say that it left them alone. `restored` are
+    /// the runners the same run restores before.
+    func identityRestoreBottles(of runner: Runner, after restored: Set<URL> = []) -> [URL] {
         let stillReported = runners.contains {
-            $0.kind == runner.kind && $0.path != runner.path && hasRestore(runner: $0, in: .wine)
+            $0.kind == runner.kind && $0.path != runner.path && !restored.contains($0.path)
+                && hasRestore(runner: $0, in: .wine)
         }
         return familyBottles(of: runner.kind).filter {
             takesIdentity($0, from: runner) || ($0.identityRestorable && !stillReported)

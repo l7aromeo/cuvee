@@ -89,13 +89,7 @@ extension AppModel {
     }
 
     private func whatItDoes(_ target: URL, in section: PatchSection, job: Job) -> String {
-        switch job {
-        case .restoreWineIdentity, .restoreGPTK, .restoreDXMT, .setWineloaderHidden(_, false),
-            .setLauncherEnv(_, false), .setCPUFeatures(_, false), .setVideoDecoder(_, false),
-            .setShaderCache(_, nil), .setRayTracing(_, false):
-            return "put back what Cuvee replaced"
-        default: break
-        }
+        if Self.isRestore(job) { return "put back what Cuvee replaced" }
         let eligibility: Eligibility
         if let runner = runners.first(where: { $0.path == target }) {
             eligibility = self.eligibility(of: runner, in: section)

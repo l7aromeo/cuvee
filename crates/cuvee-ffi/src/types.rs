@@ -73,6 +73,13 @@ pub(crate) fn runner_cards(picked: Vec<RunnerCard>) -> Vec<(std::path::PathBuf, 
         .collect()
 }
 
+/// How one version stands to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum VersionOrder {
+    Older,
+    Newer,
+}
+
 /// The processor a bottle's Wine runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum Arch {

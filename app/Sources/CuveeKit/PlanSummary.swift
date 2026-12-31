@@ -89,7 +89,7 @@ extension AppModel {
         var paths = Set(jobs.flatMap(\.runners))
         let touchesBottles = jobs.contains { job in
             switch job {
-            case .installGPTK, .installDXMT: !job.bottles.isEmpty
+            case .installGPTK, .installDXMT, .restoreGPTK, .restoreDXMT: !job.bottles.isEmpty
             default: false
             }
         }

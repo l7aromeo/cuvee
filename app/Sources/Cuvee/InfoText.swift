@@ -45,6 +45,28 @@ enum InfoText {
         }
     }
 
+    /// What the switch at the top of a page does, and what it leaves.
+    static func everything(_ kind: RunnerKind) -> String {
+        let parts =
+            switch kind {
+            case .crossover:
+                "GPU identity, the Fixes and features switches, the Game Porting Toolkit, DXMT and the bottles"
+            case .yaagl: "GPU identity and DXMT"
+            }
+        return """
+            Queues everything on this page that is off, as you could by hand: \(parts). What is there from an \
+            earlier version of Cuvee, or older than the version its picker shows, is updated. Nothing \
+            changes until you press Apply.
+
+            It never changes the card, a version or a setting you picked, and never goes back to an older \
+            version. What is greyed out stays as it is.
+
+            Turning it off takes back what is queued on this page. Once everything is applied, turning it off \
+            queues putting everything back instead: Apply then takes out what Cuvee changed here. A bottle \
+            keeps its files while another CrossOver still has Cuvee's.
+            """
+    }
+
     /// What picking a card means, for every runner.
     static let cardPick = """
         Each runner reports the card picked for it: the RTX 4090 unless you pick another. Games \

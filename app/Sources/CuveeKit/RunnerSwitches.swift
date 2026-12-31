@@ -179,7 +179,7 @@ extension AppModel {
     /// when it does not, and where the page or a warning under the switch
     /// says it.
     public func switchUpdateHeld(_ section: PatchSection, for runner: Runner) -> String? {
-        guard !run.isRunning, runner.blockers.isEmpty, switchWarnings(section, for: runner).isEmpty else { return nil }
+        guard !run.isRunning, !pageSaysWhy(of: runner), switchWarnings(section, for: runner).isEmpty else { return nil }
         return switchUpdate(section, for: runner)?.hint
     }
 
@@ -200,6 +200,9 @@ extension AppModel {
         let queues = choice != switchOnDisk(section, runner)
         setSelected(queues, runner.path, in: section)
         if queues { switchChoices[ResultKey(section, runner.path)] = choice }
+        // One turned off by hand ends what its page's switch for everything
+        // asked for, also where that is queued.
+        if choice == .off { pagesTurnedOn.remove(runner.path) }
         if section == .frameGeneration { dropFramePacingWithoutFrameGeneration(of: runner) }
     }
 

@@ -87,7 +87,8 @@ struct CardPicker: View {
                 Divider()
                 ForEach(CuveeKit.Card.others, id: \.self) { Text($0.title).tag($0) }
             }
-            .disabled(model.run.isRunning)
+            .accessibilityIdentifier(AccessibilityID.cardPicker)
+            .waits(with: runner, in: model)
             Group {
                 Text(Self.whatItDoes)
                 if model.card(for: runner) == .rtx5090 {
@@ -170,7 +171,7 @@ struct GPTKVersionPicker: View {
                     Text(label(version)).tag(Optional(version.id))
                 }
             }
-            .disabled(model.run.isRunning)
+            .waits(with: runner, in: model)
         }
     }
 
@@ -361,9 +362,10 @@ struct DXMTControls: View {
                     if let build = model.dxmtD3D12Build(for: runner) {
                         Button("Use \(build.shortName) from main") { model.chooseDXMTD3D12Build(for: runner) }
                             .controlSize(.small)
-                            .disabled(model.run.isRunning)
-                            .help(
-                                "Choose \(build.shortName), the newest build of main with Direct3D 12, and turn it on."
+                            .waits(
+                                with: runner, in: model,
+                                help:
+                                    "Choose \(build.shortName), the newest build of main with Direct3D 12, and turn it on."
                             )
                     }
                 }
@@ -432,7 +434,7 @@ struct DXMTControls: View {
                 }
             }
             .accessibilityIdentifier(AccessibilityID.dxmtBuildPicker)
-            .disabled(model.run.isRunning)
+            .waits(with: runner, in: model)
         }
     }
 }
@@ -716,7 +718,7 @@ struct RunnerSwitch: View {
         if let result = model.results[key] {
             return ResultLine.note(for: result, saying: model.rowNotes(at: key))
         }
-        if runner.blockers.isEmpty, case .unavailable(let reason) = model.eligibility(of: runner, in: section) {
+        if !model.pageSaysWhy(of: runner), case .unavailable(let reason) = model.eligibility(of: runner, in: section) {
             return Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange)
         }
         if let held = model.switchUpdateHeld(section, for: runner) {

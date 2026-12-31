@@ -26,7 +26,7 @@ extension AppModel {
     /// Picks `runner`'s GPTK version, as its picker names it: nil is the
     /// default.
     public func pickGPTKVersion(_ id: String?, for runner: Runner) {
-        guard !run.isRunning, id != gptkPickerChoice(of: runner) else { return }
+        guard pageWaits(of: runner) == nil, id != gptkPickerChoice(of: runner) else { return }
         let before = pickState(of: ResultKey(.gptk, runner.path))
         setGPTKPick(id, for: runner)
         queuePick(in: .gptk, of: runner, from: before)
@@ -35,7 +35,7 @@ extension AppModel {
     /// Picks `runner`'s DXMT build, as its picker names it: nil is the
     /// default.
     public func pickDXMTBuild(_ id: String?, for runner: Runner) {
-        guard !run.isRunning, id != dxmtPickerChoice(of: runner) else { return }
+        guard pageWaits(of: runner) == nil, id != dxmtPickerChoice(of: runner) else { return }
         let before = pickState(of: ResultKey(.dxmt, runner.path))
         setDXMTPick(id, for: runner)
         queuePick(in: .dxmt, of: runner, from: before)
@@ -60,7 +60,7 @@ extension AppModel {
 
     /// Picks ``dxmtD3D12Build(for:)`` for `runner` with Direct3D 12 on.
     public func chooseDXMTD3D12Build(for runner: Runner) {
-        guard !run.isRunning, dxmtD3D12Build(for: runner) != nil else { return }
+        guard pageWaits(of: runner) == nil, dxmtD3D12Build(for: runner) != nil else { return }
         let before = pickState(of: ResultKey(.dxmt, runner.path))
         takeDXMTD3D12Build(for: runner)
         queuePick(in: .dxmt, of: runner, from: before)
@@ -73,10 +73,11 @@ extension AppModel {
     }
 
     /// Why `runner`'s Direct3D 12 switch cannot be used now, for VoiceOver
-    /// to say with it; nil while it can. The run holding it comes first, as
-    /// it passes; then the line under the switch; then its DXMT row's reason.
+    /// to say with it; nil while it can. What holds the whole page comes
+    /// first, as it passes; then the line under the switch; then its DXMT
+    /// row's reason.
     public func dxmtD3D12Hint(for runner: Runner) -> String? {
-        if run.isRunning { return busyNote ?? Self.remedyWaitsForRun }
+        if let waits = pageWaits(of: runner) { return waits }
         if case .unavailable(let reason) = dxmtD3D12Eligibility(for: runner) { return reason }
         if case .unavailable(let reason) = eligibility(of: runner, in: .dxmt) { return reason }
         return nil
