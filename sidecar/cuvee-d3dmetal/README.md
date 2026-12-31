@@ -6,9 +6,10 @@ need it, *Fix ray tracing crashes* and *Multi frame generation*; each turns on
 its own part by a line of `cuvee.conf`.
 
 It is the one part of Cuvee that is not open source. Cuvee's author builds it in
-a repository of its own, which is private, and publishes the finished file with
-Cuvee's releases, as `d3dmetal-shim-<version>`. You may use it free of charge as
-part of Cuvee, under [its terms](LICENSE).
+a repository of its own, which is private, and publishes the built file with
+Cuvee's releases, as `d3dmetal-shim-<version>`. A version still being worked on
+has a pre-release's number, such as `0.5.0-beta.1`. You may use the library free
+of charge as part of Cuvee, under [its terms](LICENSE).
 
 It works only on a Mac with a Cuvee its author released, in the Applications
 folder of all users or in your own, and knows it by the certificate it is signed
