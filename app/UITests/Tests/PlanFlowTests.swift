@@ -319,6 +319,12 @@ final class PlanFlowTests: UITestCase {
         let blocker = notes.staticTexts.showing(
             "CrossOver is running. Quit it, including any running bottles, and try again.")
         XCTAssertTrue(blocker.waitForExistence(timeout: Self.timeout))
+        // The crash handler's note comes last: it takes two looks in a row at
+        // what runs, seconds apart. The notes grow then, so nothing is
+        // measured before.
+        XCTAssertTrue(
+            notes.staticTexts.containing("crashpad_handler.exe is still running").waitForExistence(
+                timeout: Self.timeout), "no note on the crash handler")
         // Nothing of the page lies under the notes, so what points there,
         // VoiceOver's pointer as XCUITest's hit test, finds them.
         XCTAssertTrue(blocker.isHittable, "the page lies under the notes")
