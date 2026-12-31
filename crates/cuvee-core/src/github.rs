@@ -1,6 +1,6 @@
 //! DXMT's builds as GitHub lists them: stable releases, each with one
 //! archive, and the builds of the last commits on `main`, from the CI runs
-//! that built them, as copied unchanged to the owner's mirror, since GitHub
+//! that built them, as copied unchanged to Cuvee's own mirror, since GitHub
 //! serves CI artifacts only to someone signed in.
 //!
 //! Nothing needs a sign-in. Only the shapes measured on DXMT's repository

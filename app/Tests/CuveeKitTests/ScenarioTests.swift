@@ -3,10 +3,10 @@ import Testing
 
 @testable import CuveeKit
 
-// What a page says in each situation the owner clicks through in sample
-// mode: Direct3D 12 as the disk has it, no bottle using a component, no
-// bottles at all, Yaagl editions without DXMT or on another backend, and
-// DXMT's builds failing to list.
+// What a page says in each situation that sample mode can be started in:
+// Direct3D 12 as the disk has it, no bottle using a component, no bottles
+// at all, Yaagl editions without DXMT or on another backend, and DXMT's
+// builds failing to list.
 
 @MainActor private func loaded(_ scenario: PreviewEngine.Scenario) async -> AppModel {
     let model = AppModel(
