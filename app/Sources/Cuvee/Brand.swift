@@ -172,18 +172,39 @@ private struct BehindWindowMaterial: NSViewRepresentable {
 
 /// The one primary button: gold, with dark text. Liquid Glass where the
 /// system has it.
-struct PrimaryButtonStyleModifier: ViewModifier {
-    func body(content: Content) -> some View {
+struct PrimaryButtonStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let button = Button(role: configuration.role, action: configuration.trigger) {
+            configuration.label.modifier(OnGold())
+        }
+        .tint(Palette.gold)
         if #available(macOS 26.0, *) {
-            content.buttonStyle(.glassProminent).tint(Palette.gold).foregroundStyle(Palette.onGold)
+            button.buttonStyle(.glassProminent)
         } else {
-            content.buttonStyle(.borderedProminent).tint(Palette.gold).foregroundStyle(Palette.onGold)
+            button.buttonStyle(.borderedProminent)
+        }
+    }
+}
+
+/// The text on a gold button. The system's prominent styles write in white over
+/// a colour given to the button as a whole, so the text has its own. The
+/// system's stays on a button that is off, which it fades, and in a window that
+/// is not in front, where it makes the button grey.
+private struct OnGold: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.appearsActive) private var appearsActive
+
+    func body(content: Content) -> some View {
+        if isEnabled && appearsActive {
+            content.foregroundStyle(Palette.onGold)
+        } else {
+            content
         }
     }
 }
 
 extension View {
-    func primaryButton() -> some View { modifier(PrimaryButtonStyleModifier()) }
+    func primaryButton() -> some View { buttonStyle(PrimaryButtonStyle()) }
 }
 
 /// The faint line between two rows of a card, inset from both edges.
