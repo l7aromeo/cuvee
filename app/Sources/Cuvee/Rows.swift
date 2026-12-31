@@ -32,21 +32,9 @@ struct InfoButton: View {
         .buttonStyle(.borderless)
         .help(text)
         .accessibilityLabel("About \(subject)")
-        // Below the button, or above where there is no room below: a
-        // popover beside it is centred on it and can run off the screen.
-        .popover(isPresented: $isShown, arrowEdge: .top) {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(details.enumerated()), id: \.offset) { _, detail in
-                    Text(detail).foregroundStyle(Palette.ink)
-                }
-                Text(text).foregroundStyle(details.isEmpty ? Palette.ink : Palette.secondaryInk)
-            }
-            .font(PageType.secondary)
-            .lineSpacing(PageType.lineSpacing / 2)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(width: 340, alignment: .leading)
-            .padding()
-        }
+        // Below the button, or above where there is no room below. One too
+        // tall for either goes beside it.
+        .popover(isPresented: $isShown, arrowEdge: .top) { InfoPopover(text: text, details: details) }
     }
 }
 
