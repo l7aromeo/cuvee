@@ -7,6 +7,12 @@ public enum AppIdentity {
     /// The app's bundle identifier, chosen by the owner.
     public static let bundleIdentifier = "com.cuvee"
 
+    /// The README, which is Cuvee's manual.
+    public static let help = URL(string: "https://github.com/l7aromeo/cuvee#readme")!
+
+    /// Where a problem with Cuvee is reported.
+    public static let problems = URL(string: "https://github.com/l7aromeo/cuvee/issues/new/choose")!
+
     /// Keychain service of the item the release kept its Apple Developer
     /// session in before its secrets vault, which carries it over.
     public static let keychainService = bundleIdentifier + ".apple-developer-session"

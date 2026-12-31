@@ -11,25 +11,27 @@ struct CuveeApp: App {
     var body: some Scene {
         Window("Cuvee", id: "main") {
             LaunchGate(launch: launch) {
-                ContentView(model: model)
-                    .task {
-                        if LaunchArguments.current.showSignIn {
-                            // Signing in waits until the kept session is read.
-                            await model.sessionLoaded()
-                            model.requestSignIn()
+                TermsGate(model: model) {
+                    ContentView(model: model)
+                        .task {
+                            if LaunchArguments.current.showSignIn {
+                                // Signing in waits until the kept session is read.
+                                await model.sessionLoaded()
+                                model.requestSignIn()
+                            }
+                            await model.refresh()
+                            if LaunchArguments.current.addsHandPicked,
+                                let edition = await (model.engine as? SampleWorld)?.handPickedEdition()
+                            {
+                                await model.addRunner(at: edition)
+                            }
+                            if LaunchArguments.current.autoApply { await LaunchArguments.tickEverything(in: model) }
+                            // From here on what changes on the Mac is read again
+                            // as it changes, for as long as the window is open.
+                            await LiveState(model: model, source: LaunchArguments.current.makeLiveSource(for: model))
+                                .run()
                         }
-                        await model.refresh()
-                        if LaunchArguments.current.addsHandPicked,
-                            let edition = await (model.engine as? SampleWorld)?.handPickedEdition()
-                        {
-                            await model.addRunner(at: edition)
-                        }
-                        if LaunchArguments.current.autoApply { await LaunchArguments.tickEverything(in: model) }
-                        // From here on what changes on the Mac is read again
-                        // as it changes, for as long as the window is open.
-                        await LiveState(model: model, source: LaunchArguments.current.makeLiveSource(for: model))
-                            .run()
-                    }
+                }
             }
             .task {
                 // Before any page: a newer release is installed first.
@@ -47,6 +49,8 @@ struct CuveeApp: App {
         // One bar with the window: no title (the sidebar carries the
         // wordmark), and the page runs up under the traffic lights.
         .windowToolbarStyle(.unified(showsTitle: false))
+        .commands { HelpCommands(model: model) }
+        TermsWindow()
     }
 }
 

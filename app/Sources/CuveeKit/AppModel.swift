@@ -386,6 +386,9 @@ public final class AppModel {
     }
 
     let termsStore: any TermsStore
+    /// True until the user has agreed to Cuvee's own terms as they are now.
+    /// The window shows no page before that.
+    public private(set) var isAskingForTerms: Bool
     let cardStore: any CardStore
     /// The card picked for each runner that has one other than the default,
     /// by path; kept in ``cardStore``.
@@ -567,6 +570,8 @@ public final class AppModel {
         self.sessionStore = sessionStore
         self.settings = settings
         self.termsStore = termsStore
+        // A newer Cuvee's terms, agreed to before a step back, hold too.
+        isAskingForTerms = termsStore.agreedTermsVersion < CuveeTerms.version
         self.cardStore = cardStore
         self.runStore = runStore
         picks = cardStore.picks
@@ -1905,6 +1910,16 @@ public final class AppModel {
         } else {
             isSignInRequested = true
         }
+    }
+
+    // MARK: - Cuvee's own terms
+
+    /// The user agrees to Cuvee's terms: kept, and the pages show.
+    public func agreeToTerms() {
+        guard isAskingForTerms else { return }
+        termsStore.agree(toTerms: CuveeTerms.version)
+        isAskingForTerms = false
+        appendLog("Agreed to Cuvee's terms")
     }
 
     // MARK: - Apple's GPTK terms

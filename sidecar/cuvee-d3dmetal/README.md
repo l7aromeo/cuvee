@@ -21,7 +21,8 @@ This folder holds what goes into the app:
 - `cuvee-d3dmetal.dylib`: the library itself. The first build downloads it here;
   git ignores it.
 - `built-from`: its version, the commit it was built from and its SHA-256.
-- `LICENSE`: its terms.
+- `LICENSE`: its terms. Cuvee shows them before its first use, so a changed text
+  fails a test that says when users are asked again.
 - `THIRD_PARTY_NOTICES.txt`: the open-source code in it, with its licences.
   Cuvee's own notices end with them.
 
