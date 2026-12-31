@@ -22,13 +22,13 @@ const WEB: &str = "https://github.com";
 const RELEASE_HOSTS: [&str; 2] = ["github.com", "release-assets.githubusercontent.com"];
 /// HTTPS, the only scheme a real download takes.
 const HTTPS: (&str, u16) = ("https", 443);
-/// DXMT's repository, and the owner's mirror of its CI builds, by owner
+/// DXMT's repository, and Cuvee's own mirror of its CI builds, by owner
 /// and name.
 pub(crate) const DXMT: &str = "3Shain/dxmt";
 pub(crate) const MIRROR: &str = "l7aromeo/dxmt-builds";
 /// DXMT's CI workflow, by its file, whose runs build each commit.
 const WORKFLOW: &str = "ci.yml";
-/// Commit builds offered: the owner's "last 3 commits".
+/// Commit builds offered: the newest, and two to go back to.
 const COMMITS: usize = 3;
 /// Runs asked for in one page. More than [`COMMITS`], so runs the query
 /// lets through but Cuvee does not want still leave three.

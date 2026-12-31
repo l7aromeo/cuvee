@@ -9,12 +9,11 @@ extension AppModel {
     // MARK: - GPTK
 
     /// How many of Apple's versions a GPTK picker offers, the default
-    /// included: the owner's choice, enough to go back a few releases
-    /// without a long menu.
+    /// included: enough to go back a few releases without a long menu.
     static let gptkPickerLimit = 5
 
-    /// The oldest major GPTK version a picker offers, by the owner's
-    /// choice. A prerelease of it, such as 3.0 beta 1, counts.
+    /// The oldest major GPTK version a picker offers, the oldest Cuvee is
+    /// tested with. A prerelease of it, such as 3.0 beta 1, counts.
     static let gptkPickerFloor = 3
 
     /// The versions a GPTK picker offers: Apple's, newest first as the

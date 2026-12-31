@@ -20,8 +20,8 @@
 //! - `CUVEE_BOTTLE`: a bottle of the CrossOver `CUVEE_CROSSOVER_APP` names,
 //!   which what games see is read from in place;
 //! - `CUVEE_DXMT_NVAPI`: the x86_64 `nvapi64.dll` of DXMT v0.80, as its
-//!   release archive ships it or as the owner's local build, or of the
-//!   f0f9000 build, read and patched in memory only;
+//!   release archive ships it or as the earlier scripts signed it, or of
+//!   the f0f9000 build, read and patched in memory only;
 //! - `CUVEE_DXMT_RELEASE`: a DXMT release archive, unpacked, read in place
 //!   and gathered into a temporary folder; v0.81's arm64 `nvapi64.dll` in
 //!   it is patched in memory only;
@@ -1459,10 +1459,9 @@ fn a_bottle_s_trusted_roots_read_as_wine_saved_them_and_a_root_comes_and_goes() 
     assert_eq!(fs::read(&trust.user_reg).unwrap(), original);
 }
 
-/// DXMT v0.80's `nvapi64.dll` as the owner's earlier scripts signed it
-/// ("DXMT Code Signing"); the same file without that signature; and that
-/// one at Cuvee's identity, which is the owner's probed file without the
-/// signature.
+/// DXMT v0.80's `nvapi64.dll` as the earlier scripts signed it ("DXMT Code
+/// Signing"); the same file without that signature; and that one at Cuvee's
+/// identity.
 const NVAPI_V080_SIGNED: &str = "a910e3fd4426c873326d30d38960fb0bc9d703790031de554edf34fd3b27b506";
 const NVAPI_V080: &str = "6bacbc99fd9ddb377d33aad5faa8e69d55b442d426da1f35fa3990d6ed73d7bc";
 const NVAPI_V080_PATCHED: &str = "73bb617adffcf5751323e13fac3ba9a9d09a220976df12a32e85a81c05721130";

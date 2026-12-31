@@ -4,7 +4,8 @@ import Foundation
 /// here once; app/Bundle/Info.plist carries the same value, which a test
 /// checks.
 public enum AppIdentity {
-    /// The app's bundle identifier, chosen by the owner.
+    /// The app's bundle identifier, the same in every version: macOS keeps
+    /// the app's settings and permissions under it.
     public static let bundleIdentifier = "com.cuvee"
 
     /// The README, which is Cuvee's manual.

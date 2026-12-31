@@ -38,9 +38,9 @@ struct WindowSize: ViewModifier {
 /// bar across the bottom of the page.
 ///
 /// The sidebar is Cuvee's own column rather than a NavigationSplitView's:
-/// the split view can only show or hide its sidebar, and the owner wants it
-/// to narrow to a rail of icons. Only the column's width animates; what is
-/// inside it keeps its layout.
+/// the split view can only show or hide its sidebar, and this one narrows to
+/// a rail of icons, so that every runner stays one click away. Only the
+/// column's width animates; what is inside it keeps its layout.
 struct ContentView: View {
     @Bindable var model: AppModel
     @State private var selection: SidebarItem?
