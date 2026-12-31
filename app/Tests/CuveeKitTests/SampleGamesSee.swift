@@ -254,7 +254,7 @@ extension Sample {
         wine.runnerWide = true
         let card = bottle.identity == .set ? bottle.card ?? legacyCard(.crossover) : nil
         if bottle.backend == .d3dmetal {
-            return gamesSee(ofD3DMetal: bottle, under: crossOver, wine: wine, card: card)
+            return gamesSee(ofD3DMetal: bottle, under: crossOver, wine: wine, card: card, picked: picked)
         }
         // DXMT_CONFIG names the card; DXMT's NVIDIA switch, which its DXMT
         // step turns on, gives NVIDIA's vendor.
@@ -265,22 +265,7 @@ extension Sample {
             remedies: (hasDXMTCopies(bottle) ? [] : [.bottleDXMT(bottle.path)]) + [.bottleIdentity(bottle.path)])
         switch bottle.backend {
         case .dxmt:
-            // A copy of a build Cuvee does not know in system32 is read as
-            // it stands, as is DXMT's copy Cuvee put there; the placeholder
-            // CrossOver puts there loads lib/dxmt's.
-            if let reason = ownNVAPI(of: bottle) {
-                return GamesSee(readings: [
-                    wine, dxgi,
-                    LayerReading(
-                        layer: .nvapi, backend: .dxmt, source: "system32/nvapi64.dll", card: Card.rtx4090.title,
-                        driver: shippedDXMTDriver,
-                        leftAsIs: "Cuvee leaves this nvapi64.dll as it is, because \(reason).",
-                        unsupported: UnsupportedFile(file: "nvapi64.dll", detail: reason)),
-                ])
-            }
-            if hasDXMTCopies(bottle) {
-                return GamesSee(readings: [wine, dxgi, copiedNVAPI(of: bottle)])
-            }
+            // Games load lib/dxmt's NVAPI, whichever copy the bottle holds.
             return GamesSee(readings: [wine, dxgi, dxmtNVAPI(of: crossOver, picked: picked)])
         case .other, .unset, .d3dmetal:
             return GamesSee(readings: [
@@ -289,15 +274,6 @@ extension Sample {
                     layer: .dxgi, backend: bottle.backend, whyUnknown: "This bottle sets no graphics backend."),
             ])
         }
-    }
-
-    /// Why the engine does not know the nvapi64.dll in `bottle`'s system32,
-    /// when it does not.
-    private static func ownNVAPI(of bottle: Bottle) -> String? {
-        bottle.mirrorParts.lazy.compactMap { part -> String? in
-            guard part.label == "nvapi64.dll", case .unrecognised(let reason) = part.state else { return nil }
-            return reason
-        }.first
     }
 
     /// Whether `folder` holds D3DMetal 3.0, whose DXGI reports one device
@@ -368,9 +344,9 @@ extension Sample {
     /// A D3DMetal bottle as the engine's rule 10 reads it: NVIDIA's vendor
     /// once its GPTK step turned DLSS on and copied nvngx.dll, else AMD's,
     /// named "AMD Compatibility Mode" unless its identity names the card.
-    private static func gamesSee(ofD3DMetal bottle: Bottle, under crossOver: Runner, wine: LayerReading, card: Card?)
-        -> GamesSee
-    {
+    private static func gamesSee(
+        ofD3DMetal bottle: Bottle, under crossOver: Runner, wine: LayerReading, card: Card?, picked: Card
+    ) -> GamesSee {
         let folder = crossOver.gptkFolders.first ?? GPTKFolder(name: "apple_gptk", version: "4.0b3")
         let source = d3dmetalSource(folder, in: crossOver)
         let runnerCard = d3dmetalCard(folder, in: crossOver)
@@ -396,7 +372,7 @@ extension Sample {
         var remedies: [Remedy] = []
         if (nvidia || v3) && runnerCard == nil { remedies.append(.gpuIdentity) }
         if !nvidia { remedies.append(.bottleGPTK(bottle.path)) }
-        if card == nil { remedies.append(.bottleIdentity(bottle.path)) }
+        if card != picked { remedies.append(.bottleIdentity(bottle.path)) }
         dxgi.remedies = remedies
         let nvapi = LayerReading(
             layer: .nvapi, backend: .d3dmetal, source: source, card: card?.title,
@@ -468,16 +444,6 @@ extension Sample {
     /// nvapi64.dll among them: the sample writes them together.
     private static func hasDXMTCopies(_ bottle: Bottle) -> Bool {
         bottle.mirrorParts.contains { $0.copier == .dxmt }
-    }
-
-    /// The NVAPI of DXMT's copy in a bottle's system32, which games load in
-    /// place of lib/dxmt's: the card it tells, or the RTX 4090 DXMT ships
-    /// when it tells none of Cuvee's. Copying it again fixes it.
-    static func copiedNVAPI(of bottle: Bottle) -> LayerReading {
-        let (card, driver) = bottle.dxmtCard.map { ($0.title, nvapiDriver) } ?? (Card.rtx4090.title, shippedDXMTDriver)
-        return LayerReading(
-            layer: .nvapi, backend: .dxmt, source: "system32", card: card, driver: driver,
-            remedies: [.bottleDXMT(bottle.path)])
     }
 
     /// Whether a runner has a DXMT folder for its NVAPI to be read from.

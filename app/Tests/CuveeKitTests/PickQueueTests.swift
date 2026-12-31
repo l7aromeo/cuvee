@@ -569,5 +569,5 @@ private final class ShrinkingListing: PatchEngine {
     let bottle = try #require(model.bottles.first { $0.path == dxmtBottle })
     #expect(
         model.eligibility(of: bottle, in: .dxmt, on: model.page(Sample.crossOverPreview))
-            == .change("copy Cuvee's DXMT into it again so its NVAPI tells the RTX 4090 instead of the RTX 5090"))
+            == .change("copy Cuvee's DXMT into it again, for the RTX 4090 instead of the RTX 5090"))
 }

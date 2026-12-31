@@ -251,8 +251,8 @@ public struct LeftAsIs: Sendable, Hashable {
 public enum Remedy: Sendable, Hashable {
     /// Applying the runner's GPU identity.
     case gpuIdentity
-    /// Applying the GPU identity with this bottle ticked, which writes its
-    /// DXMT_CONFIG.
+    /// Applying the GPU identity with this bottle ticked, which writes the
+    /// card into its settings.
     case bottleIdentity(URL)
     /// Installing Cuvee's DXMT on the runner, whose NVAPI tells the
     /// runner's card.

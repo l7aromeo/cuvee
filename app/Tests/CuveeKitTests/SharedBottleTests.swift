@@ -93,7 +93,7 @@ private func gptkRow(holding held: String, from wanted: String) -> Eligibility {
 /// What a page's DXMT row offers a bottle holding a copy that tells `told`
 /// while the page's CrossOver tells `wanted`.
 private func copiesAgain(_ wanted: Card, insteadOf told: Card) -> Eligibility {
-    .change("copy Cuvee's DXMT into it again so its NVAPI tells the \(wanted.title) instead of the \(told.title)")
+    .change("copy Cuvee's DXMT into it again, for the \(wanted.title) instead of the \(told.title)")
 }
 
 @Test @MainActor func eachPageShowsItsOwnCrossOversViewOfASharedBottleAndTheSameAgainOnReturn() async throws {

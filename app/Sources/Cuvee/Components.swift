@@ -50,22 +50,6 @@ enum BottleIdentityText {
         let problems = model.identityBottleProblems(of: runner)
         return problems.isEmpty ? nil : problems.joined(separator: "\n")
     }
-
-    /// One sentence for the info popover on what each bottle reports.
-    static func summary(_ model: AppModel, _ runner: Runner) -> String? {
-        let kind = runner.kind
-        let parts = model.runnableBottles(on: runner).map { bottle in
-            switch bottle.identity {
-            case .set: "\(bottle.name) reports the same card"
-            case .ownValues(let keys): "\(bottle.name) keeps its own \(keys.joined(separator: ", "))"
-            case .partial(let missing): "\(bottle.name) is partly set, missing \(missing.joined(separator: ", "))"
-            case .notSet: "\(bottle.name) reports the Apple GPU"
-            case .notApplicable(let reason): "\(bottle.name): \(reason)"
-            }
-        }
-        guard !parts.isEmpty else { return nil }
-        return "\(kind.title) bottles follow this patch. " + parts.joined(separator: "; ") + "."
-    }
 }
 
 /// The card a runner is to report: the two most asked for first, then the
