@@ -2,9 +2,9 @@ import Foundation
 
 /// Putting everything back: the one change the switch at the top of a page
 /// (EverythingSwitch.swift) queues when it is turned off with everything
-/// applied. Apply then runs what Restore Originals does at once, and takes
-/// Cuvee's files out of the page's bottles, but for those another CrossOver
-/// still has Cuvee's GPTK or DXMT for.
+/// applied. Apply then puts back what Restore Originals does at once
+/// (RestoreOriginals.swift): the runner, and Cuvee's files in its bottles,
+/// but for those another CrossOver still has Cuvee's GPTK or DXMT for.
 ///
 /// It is one change for the whole page, never one per row: while it is
 /// queued, the page's rows wait on it, so none can be queued against it.
@@ -78,20 +78,25 @@ extension AppModel {
     /// instead, so each goes back once.
     private func putBackBottles(in section: PatchSection, on runner: Runner) -> [URL] {
         let later = runners.drop { $0.path != runner.path }.dropFirst().filter(isPutBackQueued(on:))
-        return restorableBottles(in: section, on: runner).filter { bottle in
-            !isNeededByAnother(bottle, in: section, than: runner) && !later.contains { $0.runs(bottle) }
+        return bottlesHoldingFiles(of: section, on: runner).filter { bottle in
+            crossOvers(needing: section, in: bottle, besides: runner).allSatisfy(isPutBackQueued(on:))
+                && !later.contains { $0.runs(bottle) }
         }.map(\.path)
     }
 
-    private func restorableBottles(in section: PatchSection, on runner: Runner) -> [Bottle] {
-        bottles(in: section).filter { runner.runs($0) && canRestore(bottle: $0, in: section) }
+    /// The bottles `runner` runs that hold Cuvee's files of `section`. One
+    /// that runs games with something else by now is among them: it has no
+    /// row any more, so nothing else takes them out.
+    func bottlesHoldingFiles(of section: PatchSection, on runner: Runner) -> [Bottle] {
+        guard Self.pagedSections.contains(section) else { return [] }
+        return runnableBottles(on: runner).filter { canRestore(bottle: $0, in: section) }
     }
 
-    /// Whether another CrossOver that runs `bottle` needs Cuvee's files of
-    /// `section` in it: one that has Cuvee's build and is not put back too.
-    private func isNeededByAnother(_ bottle: Bottle, in section: PatchSection, than runner: Runner) -> Bool {
-        runners.contains { other in
-            other.path != runner.path && other.runs(bottle) && !isPutBackQueued(on: other)
+    /// The CrossOvers besides `runner` that run `bottle` and need Cuvee's
+    /// files of `section` in it: they have the build those are copies of.
+    func crossOvers(needing section: PatchSection, in bottle: Bottle, besides runner: Runner) -> [Runner] {
+        runners.filter { other in
+            other.path != runner.path && other.runs(bottle)
                 && Self.isCuveeInstall(section == .gptk ? other.gptk : other.dxmt)
         }
     }
@@ -142,8 +147,8 @@ extension AppModel {
     var putBackItems: [ReviewItem] {
         runners.filter(isPutBackQueued(on:)).map { runner in
             let stay = Self.pagedSections.contains { section in
-                restorableBottles(in: section, on: runner).contains {
-                    isNeededByAnother($0, in: section, than: runner)
+                bottlesHoldingFiles(of: section, on: runner).contains { bottle in
+                    !crossOvers(needing: section, in: bottle, besides: runner).allSatisfy(isPutBackQueued(on:))
                 }
             }
             return ReviewItem(

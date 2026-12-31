@@ -1381,7 +1381,7 @@ fn a_bottle_with_only_the_switch_cuvee_added_has_dxmt_s_restore() {
 #[test]
 fn a_bottle_whose_dxmt_copies_were_replaced_still_has_dxmt_s_restore() {
     // The DLLs are someone else's now, but the root they needed is still
-    // trusted, and DXMT's Restore takes it out.
+    // trusted, and either Restore takes it out.
     let setup = Setup::release();
     let runners = setup.runners();
     let games = setup.bottle("Games", DXMT_ENV);
@@ -1410,7 +1410,7 @@ fn a_bottle_whose_dxmt_copies_were_replaced_still_has_dxmt_s_restore() {
             bottle.trusts_cuvee_ca,
             bottle.restorable
         ),
-        (false, FileState::Patched, vec![Copier::Dxmt])
+        (false, FileState::Patched, vec![Copier::Gptk, Copier::Dxmt])
     );
     let report = engine
         .restore_dxmt(&[], std::slice::from_ref(&games), &Recorder::new(None))

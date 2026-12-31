@@ -15,9 +15,19 @@ extension AppModel {
         "Puts back this bottle's own files, at once, whatever was applied since. The other rows stay as they are."
 
     /// What the line under the row at `key` says of its last run beside the
-    /// outcome: what a Restore put back, then what the engine noted.
+    /// outcome: what a Restore put back or did not get to, then what the
+    /// engine noted.
     public func rowNotes(at key: ResultKey) -> [String] {
-        [restoredLine(at: key)].compactMap { $0 } + (resultNotes[key] ?? [])
+        [restoredLine(at: key), notPutBackLine(at: key)].compactMap { $0 } + (resultNotes[key] ?? [])
+    }
+
+    /// The line where Cancel came before a Restore of the row at `key`; nil
+    /// for any other outcome. A change stopped like this is still queued for
+    /// Apply, and so is a page's Put everything back, but a Restore is not.
+    private func notPutBackLine(at key: ResultKey) -> String? {
+        guard results[key] == .cancelled, restoredRows.contains(key), !pagesPutBack.contains(key.page ?? key.target)
+        else { return nil }
+        return "Cancelled; not put back"
     }
 
     /// What is back in the row at `key`, where its last run put the original

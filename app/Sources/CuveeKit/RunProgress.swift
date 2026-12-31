@@ -92,15 +92,20 @@ extension AppModel {
         }
     }
 
-    /// How the rows `keys` name ended, runners and bottles apart.
+    /// How the rows `keys` name ended, each runner's row and each bottle
+    /// counted once.
     func tally(of keys: [ResultKey]) -> Tally {
         var tally = Tally()
-        var counted = Set<ResultKey>()
-        for key in keys where counted.insert(key).inserted {
-            if let outcome = results[key] {
-                tally.count(outcome, inBottle: !runners.contains { $0.path == key.target })
+        var bottles: [URL: [Outcome]] = [:]
+        for key in Set(keys) {
+            guard let outcome = results[key] else { continue }
+            if runners.contains(where: { $0.path == key.target }) {
+                tally.runners.count(outcome)
+            } else {
+                bottles[key.target, default: []].append(outcome)
             }
         }
+        for outcomes in bottles.values { tally.bottles.count(bottle: outcomes) }
         return tally
     }
 

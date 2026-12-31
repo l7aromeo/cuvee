@@ -74,11 +74,12 @@ private func loaded(
         Issue.record("The run is \(model.run)")
         return
     }
-    // One outcome for every row the run wrote to: each component of the
-    // runner, and the bottles its Wine restore takes the identity from.
+    // One outcome for each component of the runner, and one for each bottle
+    // the run wrote to.
+    let bottles = Set(model.results.keys.map(\.target)).subtracting([preview])
     #expect(
         tally.changed + tally.unchanged + tally.partlyDone + tally.refused + tally.failed + tally.cancelled
-            == model.results.count)
+            == restorable.count + bottles.count)
     #expect(Set(model.results.keys.filter { $0.target == preview }.map(\.section)) == Set(restorable))
 }
 

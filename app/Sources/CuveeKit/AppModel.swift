@@ -185,7 +185,22 @@ public struct BottleReading: Sendable, Hashable {
     }
 }
 
-/// How many rows of a run ended which way.
+extension Outcome {
+    /// How much it tells of a bottle, among the outcomes of its rows: most
+    /// where something is still to do, then where something changed.
+    fileprivate var weight: Int {
+        switch self {
+        case .unchanged: 0
+        case .refused: 1
+        case .done: 2
+        case .cancelled: 3
+        case .partlyDone: 4
+        case .failed: 5
+        }
+    }
+}
+
+/// How many rows or bottles of a run ended which way.
 public struct Count: Sendable, Equatable {
     /// Patched, installed or restored: different from before.
     public var changed = 0
@@ -221,6 +236,12 @@ public struct Count: Sendable, Equatable {
         }
     }
 
+    /// Counts one bottle whose rows ended as `outcomes`, as the outcome that
+    /// tells the most of it.
+    mutating func count(bottle outcomes: [Outcome]) {
+        if let telling = outcomes.max(by: { $0.weight < $1.weight }) { count(telling) }
+    }
+
     var isClean: Bool { partlyDone == 0 && refused == 0 && failed == 0 && cancelled == 0 }
 
     /// "2 changed, 1 failed": only what happened.
@@ -234,8 +255,9 @@ public struct Count: Sendable, Equatable {
     }
 }
 
-/// How a run's rows ended: the runners' components and the bottles apart,
-/// since one queued change to a runner can reach several bottles.
+/// How a run ended: each of the runners' components, and apart from them
+/// each bottle once, since one change to a runner can reach several bottles
+/// and several rows of each.
 public struct Tally: Sendable, Equatable {
     public var runners = Count()
     public var bottles = Count()
@@ -261,15 +283,6 @@ public struct Tally: Sendable, Equatable {
     public var refused: Int { runners.refused + bottles.refused }
     public var failed: Int { runners.failed + bottles.failed }
     public var cancelled: Int { runners.cancelled + bottles.cancelled }
-
-    /// Counts one row's outcome; `inBottle` when the row is a bottle's.
-    mutating func count(_ outcome: Outcome, inBottle: Bool = false) {
-        if inBottle {
-            bottles.count(outcome)
-        } else {
-            runners.count(outcome)
-        }
-    }
 
     /// True when every row ended as asked or was already so.
     public var isClean: Bool { runners.isClean && bottles.isClean }
@@ -1076,8 +1089,15 @@ public final class AppModel {
             guard let copier else { return [bottle.identity, bottle.identityRestorable] }
             // The trusted root has no copier: either copy changes it.
             let parts = bottle.mirrorParts.filter { $0.copier == copier || $0.copier == nil }
-            return copier == .gptk
+            let holds: [AnyHashable] =
+                copier == .gptk
                 ? [bottle.gptk, parts] : [bottle.dxmt, parts, bottle.nvidiaExtension, bottle.nvidiaExtensionAdded]
+            // A row left alone for other CrossOvers says so only while they
+            // need it.
+            guard case .refused = results[key], let page = runners.first(where: { $0.path == key.page }) else {
+                return holds
+            }
+            return holds + [crossOvers(needing: key.section, in: bottle, besides: page).map(\.path)]
         }
         return nil
     }
@@ -2455,14 +2475,17 @@ public final class AppModel {
         await perform([job], labels: [section], asksForSignIn: true, pageOf: { _ in page })
     }
 
-    /// Puts back every component of a runner that Restore can, as one run:
-    /// Cancel ends all of it, and the outcome counts every component.
+    /// Puts back everything on `runner`'s page that Restore Originals can,
+    /// as one run: Cancel ends all of it, and the outcome counts every row,
+    /// also those it leaves alone.
     public func restoreAll(of runner: Runner) async {
-        guard !run.isRunning, restoreWaits(runner: runner) == nil else { return }
-        let sections = restorableSections(of: runner)
-        let jobs = sections.compactMap { restoreJob(runner.path, in: $0) }
-        guard jobs.count == sections.count else { return }
-        await perform(jobs, labels: sections, asksForSignIn: true)
+        guard canRestoreAll(of: runner) else { return }
+        let rows = rowsToRestore(on: runner)
+        let jobs = rows.compactMap { restoreJob($0.target, in: $0.section) }
+        guard jobs.count == rows.count else { return }
+        await perform(
+            jobs, labels: rows.map(\.section), asksForSignIn: true, leftAlone: rowsLeftAlone(on: runner),
+            pageOf: { _ in runner.path })
     }
 
     /// The runner's own rows with something to put back, whether or not
@@ -2545,12 +2568,15 @@ public final class AppModel {
     /// again after it.
     /// The outcome counts every row `continuing` names too, the rows of a
     /// run this one finishes; a row reported again counts once, as it ended.
+    /// It also counts the rows of `leftAlone`, which no job is for, and each
+    /// says why.
     /// `beforeCheck` runs once the jobs have ended, before the check of the
     /// disk.
     /// `pageOf` names the CrossOver page a Restore of bottles ran from.
     private func perform(
         _ jobs: [Job], labels: [PatchSection], asksForSignIn: Bool, continuing: [ResultKey] = [],
-        pageOf: (Job) -> URL? = { _ in nil }, beforeCheck: () -> Void = {}
+        leftAlone: [(row: ResultKey, why: String)] = [], pageOf: (Job) -> URL? = { _ in nil },
+        beforeCheck: () -> Void = {}
     ) async {
         guard !jobs.isEmpty else { return }
         for (job, section) in zip(jobs, labels) {
@@ -2575,6 +2601,12 @@ public final class AppModel {
         let cancellation = Cancellation()
         self.cancellation = cancellation
         var reportedRows = continuing
+        for (row, why) in leftAlone {
+            dropOutcome(row)
+            results[row] = .refused(why)
+            appendLog("\(name(of: row.target)): Left alone: \(why)")
+            reportedRows.append(row)
+        }
 
         for (index, (job, section)) in zip(jobs, labels).enumerated() {
             let page = pageOf(job)

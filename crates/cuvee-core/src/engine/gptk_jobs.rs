@@ -39,10 +39,11 @@
 //!    D3DM_ENABLE_METALFX and DXMT_ENABLE_NVEXT, each where the bottle does
 //!    not set it, noted as relied on by this step. Below macOS 26 both are
 //!    left alone, saying why.
-//! 6. A DXMT bottle is left alone whole: the DXMT job puts DXMT's DLLs
-//!    into it.
-//! 7. Restore puts back what GPTK's copies replaced, leaving DXMT's, then
-//!    takes out Cuvee's roots once no DLL in the bottle is Cuvee's copy.
+//! 6. An install leaves a DXMT bottle alone whole: the DXMT job puts
+//!    DXMT's DLLs into it.
+//! 7. Restore puts back what GPTK's copies replaced, whatever the bottle
+//!    runs games with by then, leaving DXMT's, then takes out Cuvee's
+//!    roots once no DLL in the bottle is Cuvee's copy.
 //!    It takes out each DLSS switch this step added once no other step
 //!    relies on it; a value the bottle sets itself stays.
 //! 8. An image that carries a licence is attached only once the user has
@@ -280,7 +281,7 @@ impl Engine {
             Error::Signing(SigningError::KeyStore("no key store was given".into()))
         })?;
         let paths: Vec<PathBuf> = apps.iter().map(|(app, _)| app.clone()).collect();
-        let (installs, bottles) = self.prepare_gptk(&paths, bottles, true)?;
+        let (installs, bottles) = self.prepare_gptk(&paths, bottles, Purpose::Install)?;
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -395,7 +396,7 @@ impl Engine {
             return Err(Error::NothingNamed);
         }
         let source = self.gptk_source(bottles.source)?;
-        let (_, bottles) = self.prepare_gptk(&[], bottles.bottles, false)?;
+        let (_, bottles) = self.prepare_gptk(&[], bottles.bottles, Purpose::Copy)?;
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -617,7 +618,7 @@ impl Engine {
         if apps.is_empty() && bottles.is_empty() {
             return Err(Error::NothingNamed);
         }
-        let (installs, bottles) = self.prepare_gptk(apps, bottles, false)?;
+        let (installs, bottles) = self.prepare_gptk(apps, bottles, Purpose::Restore)?;
         let installs = installs
             .iter()
             .map(|install| {
@@ -633,15 +634,11 @@ impl Engine {
         let bottles = bottles
             .iter()
             .map(|bottle| {
-                // An Arm bottle may hold what a CrossOver that loads
-                // D3DMetal there put in, and its CrossOver may be gone.
-                let gate =
-                    left_alone(bottle, true).map_or(Ok(()), |r| Err(TargetOutcome::refused(r)));
                 let step = words::putting_back_into(&bottle.name);
                 self.gptk_bottle_step(
                     bottle,
                     &step,
-                    gate,
+                    Ok(()),
                     root.as_ref(),
                     sink,
                     |(), trust, mirror| {
@@ -703,7 +700,7 @@ impl Engine {
             .map(|path| self.gptk_source(path))
             .transpose()?
             .is_some_and(|source| source.d3dmetal_in_arm());
-        let (_, bottles) = self.preflight_gptk(apps, bottles, !apps.is_empty(), volume)?;
+        let (_, bottles) = self.preflight_gptk(apps, bottles, Purpose::installing(apps), volume)?;
         Ok(bottles
             .iter()
             .map(|bottle| left_alone(bottle, arm))
@@ -716,9 +713,9 @@ impl Engine {
         &self,
         apps: &[PathBuf],
         bottles: &[PathBuf],
-        installing: bool,
+        purpose: Purpose,
     ) -> Result<(Vec<CrossOverInstall>, Vec<Bottle>)> {
-        self.prepare_gptk_with(apps, bottles, installing, free_space)
+        self.prepare_gptk_with(apps, bottles, purpose, free_space)
     }
 
     /// [`Engine::prepare_gptk`], with each volume's free space read by
@@ -728,10 +725,10 @@ impl Engine {
         &self,
         apps: &[PathBuf],
         bottles: &[PathBuf],
-        installing: bool,
+        purpose: Purpose,
         volume: impl Fn(&Path) -> Option<(u64, u64)>,
     ) -> Result<(Vec<CrossOverInstall>, Vec<Bottle>)> {
-        let (installs, bottles) = self.preflight_gptk(apps, bottles, installing, volume)?;
+        let (installs, bottles) = self.preflight_gptk(apps, bottles, purpose, volume)?;
         let dirs: Vec<PathBuf> = installs.iter().filter_map(install::current_dir).collect();
         let reasons = self.app_management(&dirs);
         if reasons.is_empty() {
@@ -748,7 +745,7 @@ impl Engine {
         &self,
         apps: &[PathBuf],
         bottles: &[PathBuf],
-        installing: bool,
+        purpose: Purpose,
         volume: impl Fn(&Path) -> Option<(u64, u64)>,
     ) -> Result<(Vec<CrossOverInstall>, Vec<Bottle>)> {
         self.admit(apps.iter().chain(bottles).map(PathBuf::as_path))?;
@@ -790,12 +787,7 @@ impl Engine {
                 ],
             ));
         }
-        // Arm bottles count as changing: the CrossOver they take GPTK from
-        // decides at run time whether they do.
-        let changing: Vec<&Bottle> = bottles
-            .iter()
-            .filter(|b| left_alone(b, true).is_none())
-            .collect();
+        let changing: Vec<&Bottle> = bottles.iter().filter(|b| purpose.changes(b)).collect();
         if !changing.is_empty() {
             reasons.extend(self.others_running(&installs));
         }
@@ -811,7 +803,7 @@ impl Engine {
             reasons.extend(crossover::not_writable(&existing, &created));
         }
         reasons.extend(space_blockers(
-            &space_needs(&self.paths, &installs, installing),
+            &space_needs(&self.paths, &installs, purpose == Purpose::Install),
             volume,
         ));
         if reasons.is_empty() {
@@ -1069,10 +1061,41 @@ fn finished(
     Ok(GptkJobReport { installs, bottles })
 }
 
-/// Why a GPTK job leaves `bottle` alone whole, if it does: an Arm bottle
-/// unless `arm`, its CrossOver loading D3DMetal in Arm bottles; a DXMT
-/// bottle always.
-pub(super) fn left_alone(bottle: &Bottle, arm: bool) -> Option<String> {
+/// What a GPTK job is for, which decides what must hold before it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// GPTK goes into CrossOvers, and into bottles with them.
+    Install,
+    /// Bottles alone take the GPTK a CrossOver holds.
+    Copy,
+    /// What was there before Cuvee's GPTK goes back.
+    Restore,
+}
+
+impl Purpose {
+    /// The purpose of an install into `apps`, or, with none, into bottles
+    /// alone.
+    fn installing(apps: &[PathBuf]) -> Purpose {
+        if apps.is_empty() {
+            Purpose::Copy
+        } else {
+            Purpose::Install
+        }
+    }
+
+    /// Whether the job may change `bottle`. A restore may change any: one
+    /// that runs games with something else now got GPTK's files before. For
+    /// the others an Arm bottle counts: the CrossOver it takes GPTK from
+    /// decides at run time whether it gets any.
+    fn changes(self, bottle: &Bottle) -> bool {
+        self == Purpose::Restore || left_alone(bottle, true).is_none()
+    }
+}
+
+/// Why installing GPTK leaves `bottle` alone whole, if it does: an Arm
+/// bottle unless `arm`, its CrossOver loading D3DMetal in Arm bottles; a
+/// DXMT bottle always.
+fn left_alone(bottle: &Bottle, arm: bool) -> Option<String> {
     if bottle.arch == Arch::Arm && !arm {
         return Some(format!(
             "The bottle “{}” is an Arm bottle, and D3DMetal does not run in Arm bottles, so GPTK \
