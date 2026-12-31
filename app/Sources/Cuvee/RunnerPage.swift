@@ -90,8 +90,8 @@ struct RunnerPage: View {
             }
             Spacer()
             Button("Restore Originals") { Task { await model.restoreAll(of: runner) } }
-                .disabled(restorable.isEmpty || model.run.isRunning)
-                .help(model.busyNote ?? restoreHelp)
+                .disabled(!model.canRestoreAll(of: runner))
+                .help(model.restoreAllHelp(of: runner))
         }
     }
 
@@ -101,25 +101,6 @@ struct RunnerPage: View {
         guard runner.kind.hasBottles, !model.pageBottles(on: runner).isEmpty else { return nil }
         return "Bottles are shared by every \(runner.kind.title) install. "
             + "Here, each shows what games see when this \(runner.kind.title) runs it."
-    }
-
-    /// The runner's components that Restore can put back.
-    private var restorable: [PatchSection] {
-        model.sections(of: runner).filter { model.canRestore(runner: runner, in: $0) }
-    }
-
-    /// What Restore Originals does, or why it waits.
-    private var restoreHelp: String {
-        guard restorable.isEmpty else {
-            return "Puts back what \(runner.kind.title) ships for everything Cuvee changed here, at once, "
-                + "whatever was applied since."
-        }
-        if let waits = model.restoreWaits(runner: runner),
-            model.sections(of: runner).contains(where: { model.hasRestore(runner: runner, in: $0) })
-        {
-            return waits
-        }
-        return "Nothing of Cuvee's on this runner can be put back."
     }
 }
 

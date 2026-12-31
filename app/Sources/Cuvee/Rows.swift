@@ -329,8 +329,8 @@ struct Note: View {
     }
 }
 
-/// How the last run ended for one row. A run that finished says what the
-/// engine noted, where it noted anything; one that did not says why.
+/// How the last run ended for one row. A run that finished or was stopped
+/// says what is noted of it, where anything is; one that failed says why.
 @MainActor
 enum ResultLine {
     static func note(for outcome: Outcome, saying notes: [String] = []) -> Note {
@@ -352,15 +352,17 @@ enum ResultLine {
                 text: FailureLine.headline(why), symbol: "xmark.octagon.fill", tint: .red,
                 details: FailureLine.hasDetails(why) ? why : nil)
         case .cancelled:
-            Note(text: "Cancelled; still queued", symbol: "stop.circle", tint: .orange)
+            Note(
+                text: notes.isEmpty ? "Cancelled; still queued" : notes.joined(separator: " "), symbol: "stop.circle",
+                tint: .orange)
         }
     }
 
     /// True when the line for this outcome carries the run's notes.
     static func saysNotes(_ outcome: Outcome) -> Bool {
         switch outcome {
-        case .done, .unchanged: true
-        case .partlyDone, .refused, .failed, .cancelled: false
+        case .done, .unchanged, .cancelled: true
+        case .partlyDone, .refused, .failed: false
         }
     }
 }

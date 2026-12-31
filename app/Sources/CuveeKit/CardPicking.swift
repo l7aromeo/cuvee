@@ -119,13 +119,21 @@ extension AppModel {
     /// before, the job could only say that it left them alone. `restored` are
     /// the runners the same run restores before.
     func identityRestoreBottles(of runner: Runner, after restored: Set<URL> = []) -> [URL] {
+        let left = Set(bottlesLeftWithIdentity(by: runner, after: restored).map(\.path))
+        return familyBottles(of: runner.kind).filter {
+            takesIdentity($0, from: runner) || left.contains($0.path)
+        }.map(\.path)
+    }
+
+    /// The bottles that hold some of the identity though no Wine reports it
+    /// once `runner` and `restored` are put back; none while another
+    /// CrossOver's does.
+    func bottlesLeftWithIdentity(by runner: Runner, after restored: Set<URL> = []) -> [Bottle] {
         let stillReported = runners.contains {
             $0.kind == runner.kind && $0.path != runner.path && !restored.contains($0.path)
                 && hasRestore(runner: $0, in: .wine)
         }
-        return familyBottles(of: runner.kind).filter {
-            takesIdentity($0, from: runner) || ($0.identityRestorable && !stillReported)
-        }.map(\.path)
+        return stillReported ? [] : familyBottles(of: runner.kind).filter(\.identityRestorable)
     }
 
     /// The sentence `runner`'s page shows while its family's runners pick

@@ -372,17 +372,19 @@ Cuvee changes files inside software you installed. Read this before using it.
 - **Bottles.** It changes `cxbottle.conf` (the card, `D3DM_ENABLE_METALFX`,
   `DXMT_ENABLE_NVEXT`), adds Cuvee's root certificate to `user.reg`, and puts
   DLLs into `system32`. Restore Original takes out only what Cuvee added.
-- **Restore.** *Restore Original* on a row, and *Restore Originals* for
-  the whole runner, run at once; they are not queued for Apply. Only *Put
-  everything back*, which the switch at the top of a page queues, waits for
-  it. All put back what the vendor ships, never an earlier patch, however
-  often you applied since, and each row then says what is back. A row's own
-  button leaves the other rows as they are: with CrossOver's own GPTK back,
-  for one, GPU identity is no longer in its D3DMetal, and What games are
-  told lists that as left to do. Cuvee keeps an original once, before its
-  first change, and takes a file for one only when it knows it as the
-  vendor's: a file Cuvee or another tool changed is never kept. An original
-  goes back only onto the build it came from.
+- **Restore.** *Restore Original* on a row, and *Restore Originals* for the
+  whole page, its bottles too, run at once; they are not queued for Apply.
+  Only *Put everything back*, which the switch at the top of a page queues,
+  waits for it. All put back what was there before Cuvee, never an earlier
+  patch, however often you applied since, and each row then says what is
+  back. A bottle keeps Cuvee's files while another CrossOver has Cuvee's
+  GPTK or DXMT; its row says which one. A row's own button leaves the other
+  rows as they are: with CrossOver's own GPTK back, for one, GPU identity is
+  no longer in its D3DMetal, and What games are told lists that as left to
+  do. Cuvee keeps an original once, before its first change, and takes a file
+  for one only when it knows it as the vendor's: a file Cuvee or another tool
+  changed is never kept. An original goes back only onto the build it came
+  from.
 - **Signing.** Those DLLs are signed by Cuvee's own certificate chain. Its
   key is made on this Mac when first needed and kept in Cuvee's secrets
   file, sealed with a key that only your Keychain holds, never synced.
@@ -538,6 +540,23 @@ The first time, Cuvee shows what it changes on your Mac and what that can cost
 you, and goes on once you agree. Until then it reads and changes nothing of
 your runners. It asks again only when something in that text changes. *Help >
 Cuvee's Terms* shows it any time.
+
+## Remove Cuvee
+
+1. Press *Restore Originals* on each runner's page. Do this first: the
+   originals are in Cuvee's own folder.
+2. Quit Cuvee and move it from the Applications folder to the Trash.
+3. Delete `~/Library/Application Support/Cuvee`. It holds the originals, the
+   downloads and your Apple sign-in.
+
+A few small things stay, and you can delete them too: Cuvee's settings in
+`~/Library/Preferences/com.cuvee.plist`, folders and files named `com.cuvee` in
+`~/Library/Caches`, `~/Library/HTTPStorages` and `~/Library/WebKit`, and in the
+Keychain items whose names begin with `com.cuvee`. The key among them only
+opened Cuvee's secrets file, which is gone with its folder.
+
+If you deleted the folder before you pressed *Restore Originals*, reinstall
+CrossOver: that brings its own files back, and your bottles stay.
 
 ## Build from source
 
