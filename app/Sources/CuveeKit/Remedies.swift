@@ -22,10 +22,14 @@ extension AppModel {
 
     /// Whether the remedy's row can be ticked, with the row's own reason
     /// when it cannot; nil for a setting Cuvee does not change. Nothing
-    /// can while a run goes, as with every other change in the window.
+    /// can while a run goes, as with every other change in the window, and a
+    /// bottle takes no card while its family's runners pick different ones.
     public func eligibility(of remedy: Remedy, on runner: Runner) -> Eligibility? {
         guard let row = row(of: remedy, on: runner) else { return nil }
         if run.isRunning { return .unavailable(busyNote ?? Self.remedyWaitsForRun) }
+        if leavesBottle(remedy, on: runner) {
+            return .unavailable("Needs the same card picked for every \(runner.kind.title) first.")
+        }
         if row.target == runner.path { return eligibility(of: runner, in: row.section) }
         guard let bottle = bottles.first(where: { $0.path == row.target }) else {
             return .unavailable(Self.remedyBottleGone)
@@ -52,9 +56,18 @@ extension AppModel {
         return reason
     }
 
-    /// Whether the remedy's row is ticked, with its card picked.
+    /// Whether `remedy` gives a bottle its card while the runners that share
+    /// it pick different ones: applying the GPU identity then leaves every
+    /// bottle as it is.
+    private func leavesBottle(_ remedy: Remedy, on runner: Runner) -> Bool {
+        if case .bottleIdentity = remedy { cardConflict(of: runner.kind) != nil } else { false }
+    }
+
+    /// Whether the remedy's row is ticked, with its card picked, and does what
+    /// the remedy says.
     public func isQueued(_ remedy: Remedy, on runner: Runner) -> Bool {
         if case .card(let card) = remedy, card != self.card(for: runner) { return false }
+        if leavesBottle(remedy, on: runner) { return false }
         guard let row = row(of: remedy, on: runner) else { return false }
         return row.target == runner.path
             ? isSelected(row.target, in: row.section) : isSelected(row.target, in: row.section, on: runner.path)
@@ -74,6 +87,16 @@ extension AppModel {
         }
     }
 
+    /// What fixes everything `games` leaves to do, as `runner`'s page lists it.
+    /// Giving a bottle its card applies the whole GPU identity, so its line
+    /// stands for the plain one too.
+    public func remedies(of games: GamesSee, on runner: Runner) -> [Remedy] {
+        let givesCard = games.remedies.contains {
+            if case .bottleIdentity = $0 { !leavesBottle($0, on: runner) } else { false }
+        }
+        return givesCard ? games.remedies.filter { $0 != .gpuIdentity } : games.remedies
+    }
+
     /// What the remedy does on `runner`'s page, naming the row it ticks, or
     /// the setting and file that cause the disagreement.
     public func title(of remedy: Remedy, on runner: Runner) -> String {
@@ -81,7 +104,8 @@ extension AppModel {
         case .gpuIdentity:
             "Apply the GPU identity."
         case .bottleIdentity(let bottle):
-            "Apply the GPU identity, which sets DXMT_CONFIG in \(Self.theBottle(bottleName(bottle)))."
+            "Apply the GPU identity, which sets the \(card(for: runner).title) in "
+                + "\(Self.theBottle(bottleName(bottle)))."
         case .dxmt:
             "Install Cuvee's DXMT, whose NVAPI tells the runner's card."
         case .bottleDXMT(let bottle):

@@ -117,7 +117,9 @@ struct GamesSeeCard: View {
             }
             .accessibilityElement(children: .contain)
             if !games.leftToDo.isEmpty {
-                LeftToDoBlock(model: model, runner: runner, items: games.leftToDo, remedies: games.remedies)
+                LeftToDoBlock(
+                    model: model, runner: runner, items: games.leftToDo, remedies: model.remedies(of: games, on: runner)
+                )
             }
         }
         // On a page the card spans the column like the cards below it.

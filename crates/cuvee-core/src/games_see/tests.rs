@@ -1771,11 +1771,56 @@ fn a_dxmt_bottle_s_own_switch_off_is_named_where_it_is_set() {
     );
 }
 
+/// Applying the GPU identity replaces a card Cuvee wrote into a bottle.
+#[test]
+fn a_bottle_holding_another_of_cuvee_s_cards_is_fixed_by_its_identity() {
+    let d3dmetal = Bottle::dlss(
+        "\"D3DM_DEVICE_ID\" = \"0x2684\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4090\"\n",
+    );
+    d3dmetal.c.put_all(current);
+    let dxmt = Bottle::new(
+        &format!(
+            "{DXMT_ENV}{NVEXT_ENV}\"DXMT_CONFIG\" = \"dxgi.customDeviceId=2684;dxgi.customDeviceDesc=\\\"NVIDIA GeForce RTX 4090\\\"\"\n"
+        ),
+        true,
+    );
+    current_wine(&dxmt.c);
+    for (b, backend) in [(d3dmetal, D3DMETAL), (dxmt, DXMT)] {
+        assert_eq!(
+            remedies(&b.see(), Layer::Dxgi, backend),
+            [Remedy::BottleIdentity {
+                bottle: b.dir.clone()
+            }]
+        );
+    }
+}
+
+#[test]
+fn a_bottle_s_card_that_is_cuvee_s_in_part_is_named_where_the_rest_is_set() {
+    // The id is one Cuvee writes, the name is not.
+    let b = Bottle::dlss(
+        "\"D3DM_DEVICE_ID\" = \"0x2684\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"My RTX 4090\"\n",
+    );
+    b.c.put_all(current);
+    assert_eq!(
+        remedies(&b.see(), Layer::Dxgi, D3DMETAL),
+        [
+            Remedy::BottleIdentity {
+                bottle: b.dir.clone()
+            },
+            Remedy::Setting {
+                setting: "D3DM_DEVICE_DESCRIPTION".into(),
+                file: b.conf()
+            }
+        ]
+    );
+}
+
 #[test]
 fn a_dxmt_config_id_of_the_bottle_s_own_is_named_where_it_is_set() {
     let b = Bottle::new(
         &format!(
-            "{DXMT_ENV}{NVEXT_ENV}\"DXMT_CONFIG\" = \"dxgi.customDeviceId=2684;dxgi.customDeviceDesc=\\\"NVIDIA GeForce RTX 5090\\\"\"\n"
+            "{DXMT_ENV}{NVEXT_ENV}\"DXMT_CONFIG\" = \"dxgi.customDeviceId=2782;dxgi.customDeviceDesc=\\\"NVIDIA GeForce RTX 5090\\\"\"\n"
         ),
         true,
     );
@@ -1791,8 +1836,9 @@ fn a_dxmt_config_id_of_the_bottle_s_own_is_named_where_it_is_set() {
 
 #[test]
 fn a_d3dmetal_bottle_s_own_settings_are_named_where_they_are_set() {
+    // Cuvee writes the RTX 4090's id as 0x2684, and no RTX 4070 Ti.
     let b = Bottle::dlss(
-        "\"D3DM_DEVICE_ID\" = \"0x2684\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4090\"\n",
+        "\"D3DM_DEVICE_ID\" = \"9860\"\n\"D3DM_DEVICE_DESCRIPTION\" = \"NVIDIA GeForce RTX 4070 Ti\"\n",
     );
     b.c.put_all(current);
     let setting = |name: &str| Remedy::Setting {

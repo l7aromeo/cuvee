@@ -275,7 +275,7 @@ private struct ComponentRow: View {
     private var details: [String] {
         switch section {
         case .wine:
-            runner.wineDetails + [BottleIdentityText.summary(model, runner)].compactMap { $0 }
+            runner.wineDetails + [model.identityBottlesNote(of: runner)].compactMap { $0 }
         case .gptk:
             [
                 RunnerText.gptkOriginalNote(runner), RunnerText.gptkFoldersNote(runner.gptkFolders),

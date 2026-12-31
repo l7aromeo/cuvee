@@ -469,6 +469,15 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     #expect(try sampleDXGI(model, bottle).remedies == [.bottleGPTK(bottle.path), .bottleIdentity(bottle.path)])
 }
 
+@Test @MainActor func aSampleBottleHoldingAnotherCardTakesTheGPUIdentity() async throws {
+    let model = await loaded(.twoCrossOvers)
+    for backend in [GraphicsBackend.d3dmetal, .dxmt] {
+        var bottle = try #require(model.bottles.first { $0.backend == backend })
+        (bottle.identity, bottle.card) = (.set, .rtx5090)
+        #expect(try sampleDXGI(model, bottle).remedies.contains(.bottleIdentity(bottle.path)))
+    }
+}
+
 @Test @MainActor func everyRunnerAndEachBottleUnderEachCrossOverIsReadOnACheck() async {
     let model = await loaded(.twoCrossOvers)
     #expect(Set(model.gamesSee.keys) == Set(model.runners.map(\.path)))

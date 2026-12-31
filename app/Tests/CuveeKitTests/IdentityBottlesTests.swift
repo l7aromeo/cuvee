@@ -54,6 +54,23 @@ private func applyIdentity(_ model: AppModel, to runner: Runner = crossOver) asy
     await model.apply()
 }
 
+@Test @MainActor func theInfoTextSaysWhatEachBottleHolds() async {
+    // A bottle can hold another card than its CrossOver: Apply leaves it so
+    // while two CrossOvers want different ones.
+    let bottles = [
+        bottle("Games", .d3dmetal, .set, card: .rtx5090), bottle("Old", .dxmt, .set, card: .rtx4090),
+        bottle("New", .d3dmetal), bottle("Own", .d3dmetal, .ownValues(keys: ["D3DM_DEVICE_ID"])),
+        bottle("Half", .d3dmetal, .partial(missing: ["D3DM_DEVICE_DESCRIPTION"])), onAuto("Auto"),
+    ]
+    let model = await loaded(Shelf(runners: [crossOver], bottles: bottles))
+    #expect(
+        model.identityBottlesNote(of: crossOver)
+            == "CrossOver bottles follow this patch. Games holds the RTX 5090; Old holds the RTX 4090; "
+            + "New holds no card of Cuvee's; Own keeps its own D3DM_DEVICE_ID; "
+            + "Half is partly set, missing D3DM_DEVICE_DESCRIPTION; Auto: \(noBackend).")
+    #expect(await loaded(Shelf(runners: [crossOver], bottles: [])).identityBottlesNote(of: crossOver) == nil)
+}
+
 // MARK: - Apply
 
 @Test(arguments: [GraphicsBackend.unset, .other("dxvk"), .other("wined3d"), .other("made-up")])

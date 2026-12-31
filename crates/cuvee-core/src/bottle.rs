@@ -187,6 +187,27 @@ pub(crate) struct GpuSettings {
     pub dxmt_config: Option<String>,
 }
 
+impl GpuSettings {
+    /// Whether `key`, a variable of D3DMetal's or an option in DXMT_CONFIG,
+    /// holds what set writes for one of `family`'s cards. Set replaces such
+    /// a value and leaves any other.
+    pub(crate) fn holds_a_card(&self, key: &str, family: &[GpuIdentity]) -> bool {
+        let options = dxmt_options(self.dxmt_config.as_deref().unwrap_or_default());
+        let value = match key {
+            D3DMETAL_ID_KEY => self.d3dmetal_id.as_deref(),
+            D3DMETAL_NAME_KEY => self.d3dmetal_name.as_deref(),
+            _ => options
+                .iter()
+                .find(|(option, _)| option == key)
+                .map(|(_, value)| value.as_str()),
+        };
+        family
+            .iter()
+            .flat_map(|card| d3dmetal_wanted(card).into_iter().chain(dxmt_wanted(card)))
+            .any(|(wanted, card)| wanted == key && value == Some(card.as_str()))
+    }
+}
+
 /// The GPU settings of the bottle at `dir`; a bottle without an
 /// environment section sets none.
 pub(crate) fn gpu_settings(dir: &Path) -> Result<GpuSettings> {

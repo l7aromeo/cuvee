@@ -132,7 +132,7 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
 }
 
 @Test @MainActor func aBottleRemedyNamesTheBottle() async throws {
-    let model = await loaded(.typical)
+    let model = await loaded(.typical, picks: [Sample.crossOverPreview: .rtx4090])
     let runner = try preview(model)
     let bottle = try dxmtBottle(model)
     #expect(model.title(of: .bottleDXMT(bottle.path), on: runner).hasPrefix("Add DXMT to the bottle “\(bottle.name)”,"))
@@ -140,9 +140,44 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     #expect(
         model.title(of: .bottleGPTK(d3dmetal.path), on: runner)
             == "Add GPTK to the bottle “\(d3dmetal.name)”, which turns on its DLSS switch and copies nvngx.dll.")
-    #expect(
-        model.title(of: .bottleIdentity(bottle.path), on: runner).contains(
-            "sets DXMT_CONFIG in the bottle “\(bottle.name)”"))
+    // Each backend reads the card from a setting of its own.
+    for bottle in [bottle, d3dmetal] {
+        #expect(
+            model.title(of: .bottleIdentity(bottle.path), on: runner)
+                == "Apply the GPU identity, which sets the RTX 4090 in the bottle “\(bottle.name)”.")
+    }
+}
+
+@Test @MainActor func aBottlesCardWaitsWhileCrossOversPickDifferentCards() async throws {
+    let model = await loaded(.twoCrossOvers, picks: [Sample.crossOverPreview: .rtx5090])
+    let runner = try #require(model.runners.first { $0.path == Sample.crossOver })
+    let bottle = try d3dmetalBottle(model).path
+    let waits = "Needs the same card picked for every CrossOver first."
+    #expect(model.eligibility(of: .bottleIdentity(bottle), on: runner) == .unavailable(waits))
+    #expect(model.hold(of: .bottleIdentity(bottle), on: runner) == waits)
+    await model.queue(.bottleIdentity(bottle), on: runner)
+    #expect(!model.isSelected(runner.path, in: .wine))
+    // The runner's own files take their card, and the bottles keep theirs.
+    await model.queue(.gpuIdentity, on: runner)
+    #expect(model.isQueued(.gpuIdentity, on: runner))
+    #expect(!model.isQueued(.bottleIdentity(bottle), on: runner))
+}
+
+@Test @MainActor func aBottlesCardStandsForTheGPUIdentityItComesWith() async throws {
+    let bottle = URL(filePath: "/Bottles/Games", directoryHint: .isDirectory)
+    let games = CuveeKit.GamesSee(readings: [
+        LayerReading(layer: .dxgi, verdict: .other, shortOfCard: "first", remedies: [.bottleIdentity(bottle)]),
+        LayerReading(layer: .nvapi, verdict: .other, shortOfCard: "second", remedies: [.gpuIdentity, .dxmt]),
+    ])
+    let runner = CuveeKit.GamesSee(readings: [
+        LayerReading(layer: .nvapi, verdict: .other, shortOfCard: "only", remedies: [.gpuIdentity])
+    ])
+    let one = await loaded(.typical)
+    #expect(one.remedies(of: games, on: try preview(one)) == [.bottleIdentity(bottle), .dxmt])
+    #expect(one.remedies(of: runner, on: try preview(one)) == [.gpuIdentity])
+    // Then only the runner's own files can take the card.
+    let two = await loaded(.twoCrossOvers, picks: previewOn5090)
+    #expect(two.remedies(of: games, on: try preview(two)) == [.bottleIdentity(bottle), .gpuIdentity, .dxmt])
 }
 
 // MARK: - In the sample, end to end

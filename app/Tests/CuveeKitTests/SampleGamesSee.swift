@@ -254,7 +254,7 @@ extension Sample {
         wine.runnerWide = true
         let card = bottle.identity == .set ? bottle.card ?? legacyCard(.crossover) : nil
         if bottle.backend == .d3dmetal {
-            return gamesSee(ofD3DMetal: bottle, under: crossOver, wine: wine, card: card)
+            return gamesSee(ofD3DMetal: bottle, under: crossOver, wine: wine, card: card, picked: picked)
         }
         // DXMT_CONFIG names the card; DXMT's NVIDIA switch, which its DXMT
         // step turns on, gives NVIDIA's vendor.
@@ -344,9 +344,9 @@ extension Sample {
     /// A D3DMetal bottle as the engine's rule 10 reads it: NVIDIA's vendor
     /// once its GPTK step turned DLSS on and copied nvngx.dll, else AMD's,
     /// named "AMD Compatibility Mode" unless its identity names the card.
-    private static func gamesSee(ofD3DMetal bottle: Bottle, under crossOver: Runner, wine: LayerReading, card: Card?)
-        -> GamesSee
-    {
+    private static func gamesSee(
+        ofD3DMetal bottle: Bottle, under crossOver: Runner, wine: LayerReading, card: Card?, picked: Card
+    ) -> GamesSee {
         let folder = crossOver.gptkFolders.first ?? GPTKFolder(name: "apple_gptk", version: "4.0b3")
         let source = d3dmetalSource(folder, in: crossOver)
         let runnerCard = d3dmetalCard(folder, in: crossOver)
@@ -372,7 +372,7 @@ extension Sample {
         var remedies: [Remedy] = []
         if (nvidia || v3) && runnerCard == nil { remedies.append(.gpuIdentity) }
         if !nvidia { remedies.append(.bottleGPTK(bottle.path)) }
-        if card == nil { remedies.append(.bottleIdentity(bottle.path)) }
+        if card != picked { remedies.append(.bottleIdentity(bottle.path)) }
         dxgi.remedies = remedies
         let nvapi = LayerReading(
             layer: .nvapi, backend: .d3dmetal, source: source, card: card?.title,

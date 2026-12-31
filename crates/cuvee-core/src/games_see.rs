@@ -65,9 +65,10 @@
 //!    by whatever gives the row that value: the GPU identity for Wine's and
 //!    D3DMetal's binaries, Yaagl's dxmt.conf and NVIDIA mode; the runner's
 //!    DXMT for DXMT's NVAPI; a bottle's DXMT step for DXMT's NVIDIA
-//!    switch; the GPU identity with the bottle ticked for DXMT_CONFIG's id
-//!    and name. A value a setting holds that Cuvee did not write, and does
-//!    not overwrite, is named with its file instead.
+//!    switch; the GPU identity with the bottle ticked for the card in the
+//!    bottle's settings, where they name none or another of Cuvee's. A
+//!    value a setting holds that Cuvee does not write, and so does not
+//!    overwrite, is named with its file instead.
 //! 8. A DXMT `nvapi64.dll` Cuvee cannot patch, whatever place's rule
 //!    refuses it, still tells games the card it names: the one card name
 //!    Cuvee knows that it holds, however many times, with the driver of
@@ -116,7 +117,8 @@ use crate::dxmt::nvapi::{self, NvapiState};
 use crate::gptk::install as gptk_install;
 use crate::gptk::mirror::{self as gptk_mirror, NVAPI_DLL};
 use crate::identity::{
-    CROSSOVER_EARLIER, Card, DriverVersion, EarlierIdentity, Field, GpuIdentity, NVIDIA_VENDOR_ID,
+    CROSSOVER_EARLIER, CROSSOVER_IDENTITIES, Card, DriverVersion, EarlierIdentity, Field,
+    GpuIdentity, NVIDIA_VENDOR_ID,
 };
 use crate::patch::{Held, Inspection, Site, Target};
 use crate::paths::Paths;
@@ -168,6 +170,8 @@ const NO_DXMT_ARM: &str = "This CrossOver's DXMT has no Arm files.";
 /// CrossOver ships it.
 const ARM_KEPT: &str = "Cuvee leaves this nvapi64.dll as CrossOver ships it, because the DXMT build in this CrossOver has no Arm files.";
 const NO_WINE: &str = "This runner's Wine libraries were not found.";
+/// The cards Cuvee writes into a bottle's settings.
+const CARDS: &[GpuIdentity] = &CROSSOVER_IDENTITIES;
 const NO_BACKEND: &str = "This bottle sets no graphics backend.";
 const NO_NVAPI_IN_BOTTLE: &str = "nvapi64.dll is not in the bottle, so games find no NVAPI.";
 /// Dot-separated groups in Windows' form of a driver, `32.0.19.9999`.
@@ -297,7 +301,7 @@ pub enum Remedy {
     /// Applying the runner's GPU identity.
     GpuIdentity,
     /// Applying the runner's GPU identity with the bottle at `bottle`
-    /// ticked, which writes its DXMT_CONFIG.
+    /// ticked, which writes the card into its settings.
     BottleIdentity { bottle: PathBuf },
     /// Installing Cuvee's DXMT on the runner, whose NVAPI tells the
     /// runner's card.
@@ -1590,6 +1594,9 @@ fn remedy(row: &LayerReport, told: Told, scope: &Scope) -> Remedy {
             };
             let bottle = dir.to_path_buf();
             match (told, option_for(told, &options)) {
+                (_, Some(key)) if settings.holds_a_card(key, CARDS) => {
+                    Remedy::BottleIdentity { bottle }
+                }
                 (_, Some(key)) => setting(format!("{key} in {DXMT_CONFIG_KEY}")),
                 (Told::Vendor, None) if settings.nvidia_extension_written => {
                     setting(DXMT_NVIDIA_SWITCH.0.to_owned())
@@ -1642,21 +1649,29 @@ fn d3dmetal_remedy(
             }
         }
     };
+    let identity = || Remedy::BottleIdentity {
+        bottle: dir.to_path_buf(),
+    };
+    let card = |key: &str| {
+        if settings.holds_a_card(key, CARDS) {
+            identity()
+        } else {
+            setting(key)
+        }
+    };
     let not_nvidia = row.vendor_id != Some(NVIDIA_VENDOR_ID);
     match told {
         Told::Vendor => vendor(),
-        Told::Device if settings.d3dmetal_id.is_some() => setting(D3DMETAL_ID_KEY),
+        Told::Device if settings.d3dmetal_id.is_some() => card(D3DMETAL_ID_KEY),
         Told::Name
             if settings
                 .d3dmetal_name
                 .as_deref()
                 .is_some_and(|n| !n.is_empty()) =>
         {
-            setting(D3DMETAL_NAME_KEY)
+            card(D3DMETAL_NAME_KEY)
         }
-        Told::Name => Remedy::BottleIdentity {
-            bottle: dir.to_path_buf(),
-        },
+        Told::Name => identity(),
         Told::Device | Told::Driver if not_nvidia && per_vendor => vendor(),
         Told::Device | Told::Driver => Remedy::GpuIdentity,
     }

@@ -223,7 +223,7 @@ private func withBottleCopies() async throws -> AppModel {
             == "Add DXMT to the bottle “DXMT”, which copies Cuvee's DLLs.")
     #expect(
         model.title(of: .bottleIdentity(dxmtBottle), on: runner)
-            == "Apply the GPU identity, which sets DXMT_CONFIG in the bottle “DXMT”.")
+            == "Apply the GPU identity, which sets the RTX 5090 in the bottle “DXMT”.")
 }
 
 @Test @MainActor func aBottleWithoutTheNVIDIAExtensionIsToldItIsTurnedOn() async throws {

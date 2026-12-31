@@ -164,6 +164,21 @@ extension AppModel {
         }
     }
 
+    /// What each bottle `runner` can run holds of the GPU identity, for the
+    /// row's info text; nil where there is no bottle.
+    public func identityBottlesNote(of runner: Runner) -> String? {
+        let held = runnableBottles(on: runner).map { bottle in
+            switch bottle.identity {
+            case .set, .notSet: "\(bottle.name) holds \(bottle.card.map { "the \($0.title)" } ?? "no card of Cuvee's")"
+            case .ownValues(let keys): "\(bottle.name) keeps its own \(keys.joined(separator: ", "))"
+            case .partial(let missing): "\(bottle.name) is partly set, missing \(missing.joined(separator: ", "))"
+            case .notApplicable(let reason): "\(bottle.name): \(reason)"
+            }
+        }
+        guard !held.isEmpty else { return nil }
+        return "\(runner.kind.title) bottles follow this patch. " + held.joined(separator: "; ") + "."
+    }
+
     /// The sections in which a runner has something to change: GPU
     /// identity always, GPTK and DXMT where it has a place for them, and
     /// the Fixes and features switches on CrossOver.
