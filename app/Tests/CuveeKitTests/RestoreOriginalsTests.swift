@@ -154,11 +154,12 @@ private func help(_ model: AppModel, _ path: URL = Sample.crossOver) throws -> S
     let why = "CrossOver Preview still has Cuvee's GPTK."
     #expect(model.results[row] == .refused(why))
     #expect(model.log.contains { $0.text == "Games: Left alone: \(why)" })
+    // The card went out of both bottles, so both changed.
     guard case .finished(let tally) = model.run else {
         Issue.record("The run is \(model.run)")
         return
     }
-    #expect(tally.bottles.refused == 1)
+    #expect(tally.bottles == Count(changed: 2))
     // This CrossOver is as it ships now; the other still needs the bottle's.
     shelf.runners = [original, other]
     await model.refresh()

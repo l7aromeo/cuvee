@@ -185,7 +185,22 @@ public struct BottleReading: Sendable, Hashable {
     }
 }
 
-/// How many rows of a run ended which way.
+extension Outcome {
+    /// How much it tells of a bottle, among the outcomes of its rows: most
+    /// where something is still to do, then where something changed.
+    fileprivate var weight: Int {
+        switch self {
+        case .unchanged: 0
+        case .refused: 1
+        case .done: 2
+        case .cancelled: 3
+        case .partlyDone: 4
+        case .failed: 5
+        }
+    }
+}
+
+/// How many rows or bottles of a run ended which way.
 public struct Count: Sendable, Equatable {
     /// Patched, installed or restored: different from before.
     public var changed = 0
@@ -221,6 +236,12 @@ public struct Count: Sendable, Equatable {
         }
     }
 
+    /// Counts one bottle whose rows ended as `outcomes`, as the outcome that
+    /// tells the most of it.
+    mutating func count(bottle outcomes: [Outcome]) {
+        if let telling = outcomes.max(by: { $0.weight < $1.weight }) { count(telling) }
+    }
+
     var isClean: Bool { partlyDone == 0 && refused == 0 && failed == 0 && cancelled == 0 }
 
     /// "2 changed, 1 failed": only what happened.
@@ -234,8 +255,9 @@ public struct Count: Sendable, Equatable {
     }
 }
 
-/// How a run's rows ended: the runners' components and the bottles apart,
-/// since one queued change to a runner can reach several bottles.
+/// How a run ended: each of the runners' components, and apart from them
+/// each bottle once, since one change to a runner can reach several bottles
+/// and several rows of each.
 public struct Tally: Sendable, Equatable {
     public var runners = Count()
     public var bottles = Count()
@@ -261,15 +283,6 @@ public struct Tally: Sendable, Equatable {
     public var refused: Int { runners.refused + bottles.refused }
     public var failed: Int { runners.failed + bottles.failed }
     public var cancelled: Int { runners.cancelled + bottles.cancelled }
-
-    /// Counts one row's outcome; `inBottle` when the row is a bottle's.
-    mutating func count(_ outcome: Outcome, inBottle: Bool = false) {
-        if inBottle {
-            bottles.count(outcome)
-        } else {
-            runners.count(outcome)
-        }
-    }
 
     /// True when every row ended as asked or was already so.
     public var isClean: Bool { runners.isClean && bottles.isClean }
