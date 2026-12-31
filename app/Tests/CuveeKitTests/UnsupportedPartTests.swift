@@ -37,20 +37,6 @@ extension PreviewEngine {
         guard let index = runners.firstIndex(where: { $0.path == Sample.crossOver }) else { return }
         runners[index].dxmt = .installed(version: "v0.80")
     }
-
-    /// Gives the sample's DXMT bottle its own nvapi64.dll of a build the
-    /// engine does not know, and the runner DXMT's as shipped.
-    fileprivate func ownNVAPIInDXMTBottle() {
-        guard let runner = runners.firstIndex(where: { $0.path == Sample.crossOver }),
-            let bottle = bottles.firstIndex(where: { $0.backend == .dxmt })
-        else { return }
-        runners[runner].dxmtNotes = []
-        bottles[bottle].mirrorParts = [
-            WinePart(BackendEngine.trustedRoot, .original),
-            WinePart("nvapi64.dll", .unrecognised(reason: Sample.nameFoundTwice)),
-            WinePart("nvngx.dll", .original),
-        ]
-    }
 }
 
 private let wineLine = "CrossOver 27.1's Wine: not supported yet, left as shipped."
@@ -199,16 +185,21 @@ func aSwitchsFileTakesTheEnginesReasonAsItsSecondSentence(_ reason: String, _ li
             == ["CrossOver 27.1's Wine: not supported yet, left as shipped. It tells games RTX 4090."])
 }
 
-@Test @MainActor func aPartOnlyABottlesOwnFileNamesIsSaidOnItsRunnersPage() async throws {
-    let engine = PreviewEngine(scenario: .unsupportedBuild, stepDelay: .zero)
-    await engine.ownNVAPIInDXMTBottle()
-    let model = await loaded(engine)
-    // The runner's own NVAPI is DXMT's as shipped; the bottle's copy is the
-    // one Cuvee does not know.
-    let runner = try crossOver(model)
-    #expect(
-        model.gamesSee[runner.path]?.value?.readings.contains { $0.backend == .dxmt && $0.unsupported != nil } == false)
-    #expect(model.unsupportedParts(of: runner).map(\.line) == [wineLine, d3dmetalLine, nvapiLine])
+@Test @MainActor func aPartOnlyABottlesReadingNamesIsSaidOnItsRunnersPage() async throws {
+    let engine = Forwarding(PreviewEngine(scenario: .unsupportedBuild, stepDelay: .zero))
+    // The runner's DXMT has no NVAPI, so games load the bottle's own, which
+    // Cuvee does not know.
+    engine.runnerReading = GamesSee(readings: [
+        LayerReading(layer: .nvapi, backend: .dxmt, whyUnknown: "nvapi64.dll was not found.")
+    ])
+    engine.bottleReadings[Sample.crossOver] = GamesSee(readings: [
+        LayerReading(
+            layer: .nvapi, backend: .dxmt, source: "system32/nvapi64.dll", verdict: .tells, tells: "RTX 4090",
+            unsupported: UnsupportedFile(file: "nvapi64.dll", detail: Sample.nameFoundTwice))
+    ])
+    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
+    await model.refresh()
+    #expect(model.unsupportedParts(of: try crossOver(model)).map(\.line) == [nvapiLine])
 }
 
 @Test @MainActor func theRunnersRowSaysItsWineInTheSameLine() async throws {

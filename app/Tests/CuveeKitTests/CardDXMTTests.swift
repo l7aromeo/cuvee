@@ -104,7 +104,7 @@ private func withBottleCopies() async throws -> AppModel {
     #expect(model.isSelected(dxmtBottle, in: .dxmt))
     #expect(
         model.eligibility(of: try bottle(model), in: .dxmt, on: model.page(Sample.crossOverPreview))
-            == .change("copy Cuvee's DXMT into it again so its NVAPI tells the RTX 4090 instead of the RTX 5090"))
+            == .change("copy Cuvee's DXMT into it again, for the RTX 4090 instead of the RTX 5090"))
     #expect(dxmtInstall(model)?.bottles == [dxmtBottle])
 }
 
@@ -159,7 +159,7 @@ private func withBottleCopies() async throws -> AppModel {
     #expect(
         items.map(\.does) == [
             "Installs v0.80 again so its NVAPI tells the RTX 4090 instead of the RTX 5090.",
-            "Copies Cuvee's DXMT into it again so its NVAPI tells the RTX 4090 instead of the RTX 5090.",
+            "Copies Cuvee's DXMT into it again, for the RTX 4090 instead of the RTX 5090.",
         ])
     #expect(items.map(\.target) == ["CrossOver Preview", "Bottle “DXMT”, with CrossOver Preview's DXMT"])
 }
@@ -170,8 +170,7 @@ private func withBottleCopies() async throws -> AppModel {
     await model.apply()
     let header =
         "DXMT for CrossOver Preview: install v0.80 again so its NVAPI tells the RTX 4090 instead of the RTX 5090; "
-        + "for the bottle “DXMT”: copy Cuvee's DXMT into it again so its NVAPI tells the RTX 4090 instead of "
-        + "the RTX 5090."
+        + "for the bottle “DXMT”: copy Cuvee's DXMT into it again, for the RTX 4090 instead of the RTX 5090."
     let lines = model.log.map(\.text)
     #expect(lines.contains(header), "\(lines)")
     // The run's own card under Runs says it too.
@@ -192,20 +191,20 @@ private func withBottleCopies() async throws -> AppModel {
     #expect(try bottle(model).dxmtCard == .rtx4090)
 }
 
-@Test @MainActor func aBottleCopyLeftOnTheEarlierCardIsFixedByCopyingItAgain() async throws {
+@Test @MainActor func aBottleCopyLeftOnTheEarlierCardIsOfferedAgainThoughGamesAreToldTheNewOne() async throws {
     let model = try await withBottleCopies()
     await model.pick(.rtx4090, for: try runner(model))
     model.setSelected(false, dxmtBottle, in: .dxmt, on: Sample.crossOverPreview)
     await model.apply()
     let sees = try #require(model.gamesSee(of: try bottle(model), on: try runner(model))?.value)
     let nvapi = try #require(sees.readings.first { $0.layer == .nvapi })
-    #expect(nvapi.card == Card.rtx5090.title)
-    #expect(nvapi.remedies == [.bottleDXMT(dxmtBottle)])
+    #expect(nvapi.card == Card.rtx4090.title)
+    #expect(sees.status(of: .nvapi) == .tells)
     // With no CrossOver ticked, the copies come from the one with Cuvee's
     // DXMT, which now tells the RTX 4090.
     #expect(
         model.eligibility(of: try bottle(model), in: .dxmt, on: model.page(Sample.crossOverPreview))
-            == .change("copy Cuvee's DXMT into it again so its NVAPI tells the RTX 4090 instead of the RTX 5090"))
+            == .change("copy Cuvee's DXMT into it again, for the RTX 4090 instead of the RTX 5090"))
 }
 
 @Test @MainActor func restoringABottlesDXMTForgetsItsCopysCard() async throws {
@@ -236,12 +235,16 @@ private func withBottleCopies() async throws -> AppModel {
             == "Add DXMT to the bottle “DXMT”, which turns on its NVIDIA extension and copies Cuvee's DLLs.")
 }
 
-@Test @MainActor func aBottleWithCuveesCopiesIsToldTheyAreCopiedAgainForTheCard() async throws {
-    let model = try await withBottleCopies()
-    await model.pick(.rtx4090, for: try runner(model))
+@Test @MainActor func aBottleWithCuveesCopiesIsToldOnlyItsNVIDIAExtensionIsTurnedOn() async throws {
+    let engine = PreviewEngine(scenario: .typical, stepDelay: .zero)
+    let model = await onRTX5090(engine)
+    model.setSelected(true, dxmtBottle, in: .dxmt, on: Sample.crossOverPreview)
+    await model.apply()
+    await engine.turnOffNVIDIAExtension()
+    await model.refresh()
     #expect(
         model.title(of: .bottleDXMT(dxmtBottle), on: try runner(model))
-            == "Copy Cuvee's DXMT into the bottle “DXMT” again so its NVAPI tells the RTX 4090.")
+            == "Add DXMT to the bottle “DXMT” again, which turns on its NVIDIA extension.")
 }
 
 // MARK: - GPU identity first, DXMT later

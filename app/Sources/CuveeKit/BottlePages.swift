@@ -66,14 +66,15 @@ extension AppModel {
         ResultKey(section, bottle, page: Self.pagedSections.contains(section) ? page : nil)
     }
 
-    /// What `bottle`'s DXMT copies would tell once copied from `source`,
-    /// against what they tell now: the phrase its row gives when the two
-    /// differ; nil when they agree, or when its copy is not Cuvee's.
+    /// The card of `bottle`'s DXMT copies once copied from `source`,
+    /// against the one they have now: the phrase its row gives when the two
+    /// differ; nil when they agree, or when its copy is not Cuvee's. Games
+    /// are told the card of `source`'s own DXMT either way.
     func bottleNVAPICardChange(of bottle: Bottle, from source: Runner) -> String? {
         guard let told = bottle.dxmtCard, let wanted = nvapiCardAfterApply(of: source), wanted != told else {
             return nil
         }
-        return "copy Cuvee's DXMT into it again so its NVAPI tells the \(wanted.title) instead of the \(told.title)"
+        return "copy Cuvee's DXMT into it again, for the \(wanted.title) instead of the \(told.title)"
     }
 
     /// The build a bottle's DXMT copies from `source` would be: the one

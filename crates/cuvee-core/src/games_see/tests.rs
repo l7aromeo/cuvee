@@ -753,10 +753,9 @@ fn d3dmetal_s_device_id_is_read_as_strtoull_reads_it() {
     }
 }
 
-/// GPTK's nvapi64.dll in a made-up GPTK folder: any bytes do, since the
-/// bottle's copy is matched against them.
+/// GPTK's nvapi64.dll in a made-up GPTK folder: any bytes do, since what it
+/// answers is read from D3DMetal.
 const GPTK_NVAPI: &[u8] = b"GPTK nvapi64 forwarder";
-const OTHER_NVAPI: &[u8] = b"another nvapi64";
 
 struct Bottle {
     c: CrossOver,
@@ -1141,60 +1140,30 @@ fn a_bottle_s_vendor_id_is_pointed_at_itself() {
 }
 
 #[test]
-fn a_copy_of_a_gptk_folder_s_nvapi_tells_that_folder_s_d3dmetal() {
-    let b = Bottle::new(D3DMETAL_ENV, false);
-    // A second folder, patched, whose NVAPI the bottle holds.
-    let second = b.c.d3dmetal("apple_gptk3");
-    fs::create_dir_all(second.parent().unwrap()).unwrap();
-    fs::write(&second, d3dmetal_original()).unwrap();
-    put(&second, &crossover_sites(sites::d3dmetal), current);
-    let nvapi =
+fn a_d3dmetal_bottle_s_own_nvapi_is_not_the_one_games_load() {
+    let b = Bottle::new(D3DMETAL_ENV, true);
+    // Another GPTK folder, whose D3DMetal tells the picked card.
+    let other = b.c.d3dmetal("apple_gptk3");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, d3dmetal_original()).unwrap();
+    put(&other, &crossover_sites(sites::d3dmetal), current);
+    let other_nvapi =
         b.c.lib()
             .join("apple_gptk3/wine/x86_64-windows/nvapi64.dll");
-    fs::create_dir_all(nvapi.parent().unwrap()).unwrap();
-    fs::write(nvapi, OTHER_NVAPI).unwrap();
-    b.nvapi(Some(OTHER_NVAPI));
-    let row = row(&b.see(), Layer::Nvapi, D3DMETAL);
-    assert_eq!(row.source, Some(second));
-    assert_eq!(row.card.as_deref(), Some("RTX 5090"));
-}
-
-#[test]
-fn a_d3dmetal_bottle_with_an_nvapi_no_gptk_folder_has_is_unknown() {
-    let b = Bottle::new(D3DMETAL_ENV, false);
-    b.nvapi(Some(OTHER_NVAPI));
-    assert_eq!(
-        row(&b.see(), Layer::Nvapi, D3DMETAL),
-        LayerReport::unknown(
-            Layer::Nvapi,
-            D3DMETAL,
-            Some(b.system32_nvapi()),
-            NOT_GPTK_NVAPI
-        )
-    );
-}
-
-#[test]
-fn a_bottle_s_nvapi_that_gptk_folders_reading_alike_hold_is_one_row() {
-    let b = Bottle::new(D3DMETAL_ENV, false);
-    // A second GPTK folder as the first: the same D3DMetal and NVAPI.
-    let second = b.c.d3dmetal("apple_gptk3");
-    fs::create_dir_all(second.parent().unwrap()).unwrap();
-    fs::copy(b.c.d3dmetal("apple_gptk"), &second).unwrap();
-    let nvapi =
-        b.c.lib()
-            .join("apple_gptk3/wine/x86_64-windows/nvapi64.dll");
-    fs::create_dir_all(nvapi.parent().unwrap()).unwrap();
-    fs::write(nvapi, GPTK_NVAPI).unwrap();
-    // GPTK's own NVAPI in system32, not a placeholder: both folders hold it.
-    b.nvapi(Some(GPTK_NVAPI));
-    let rows: Vec<LayerReport> = b
-        .see()
-        .into_iter()
-        .filter(|r| r.layer == Layer::Nvapi)
-        .collect();
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].source, Some(b.c.d3dmetal("apple_gptk")));
+    fs::create_dir_all(other_nvapi.parent().unwrap()).unwrap();
+    fs::write(other_nvapi, b"the other folder's nvapi64").unwrap();
+    let placeholder = row(&b.see(), Layer::Nvapi, D3DMETAL);
+    assert_eq!(placeholder.source, Some(b.c.d3dmetal("apple_gptk")));
+    let dxmt = fs::read(b.c.nvapi()).unwrap();
+    for own in [
+        GPTK_NVAPI,
+        b"the other folder's nvapi64",
+        &nvapi::patch(&dxmt, &CROSSOVER).unwrap(),
+        b"no DLL of any runner",
+    ] {
+        b.nvapi(Some(own));
+        assert_eq!(row(&b.see(), Layer::Nvapi, D3DMETAL), placeholder);
+    }
 }
 
 #[test]
@@ -1225,14 +1194,40 @@ fn a_dxmt_bottle_s_placeholder_loads_dxmt_s_nvapi_behind_its_switch() {
     );
 }
 
+/// After Cuvee's DXMT leaves the CrossOver, by a restore or an update of
+/// it, the bottle can still hold the copy that tells the picked card.
 #[test]
-fn a_dxmt_bottle_s_own_nvapi_is_read_itself() {
+fn a_dxmt_bottle_s_own_nvapi_is_not_the_one_games_load() {
+    let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
+    let patched = nvapi::patch(&fs::read(b.c.nvapi()).unwrap(), &CROSSOVER).unwrap();
+    fs::write(b.c.nvapi(), no_card_nvapi()).unwrap();
+    b.nvapi(Some(&patched));
+    let nvapi = row(&b.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.source, Some(b.c.nvapi()));
+    assert_eq!(nvapi.card, None);
+    assert_eq!(nvapi.tells.as_deref(), Some("no card"));
+    assert_eq!(nvapi.verdict, Verdict::Other);
+    assert_eq!(nvapi.remedies, [Remedy::Dxmt]);
+}
+
+#[test]
+fn where_dxmt_has_no_nvapi_a_bottle_s_own_is_the_one_games_load() {
     let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
     let shipped = fs::read(b.c.nvapi()).unwrap();
-    b.nvapi(Some(&nvapi::patch(&shipped, &CROSSOVER).unwrap()));
+    fs::remove_file(b.c.nvapi()).unwrap();
+    // CrossOver's placeholder is none.
+    let nvapi = row(&b.see(), Layer::Nvapi, DXMT);
+    assert_eq!(nvapi.source, Some(b.c.nvapi()));
+    assert_eq!(nvapi.verdict, Verdict::Unread);
+    b.nvapi(Some(&shipped));
     let nvapi = row(&b.see(), Layer::Nvapi, DXMT);
     assert_eq!(nvapi.source, Some(b.system32_nvapi()));
-    assert_eq!(nvapi.card.as_deref(), Some("RTX 5090"));
+    assert_eq!(
+        nvapi.short_of_card.as_deref(),
+        Some("DXMT's NVAPI reports RTX 4090, not the RTX 5090.")
+    );
+    // The bottle's DXMT step would copy the CrossOver's, which has none.
+    assert_eq!(nvapi.remedies, [Remedy::Dxmt]);
 }
 
 #[test]
@@ -1617,24 +1612,6 @@ fn a_dxmt_bottle_s_placeholder_tells_the_card_cuvee_patched_into_lib_dxmt() {
 }
 
 #[test]
-fn a_bottle_s_own_nvapi_is_judged_against_the_pick() {
-    let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
-    put(
-        &b.c.unix(WINEMAC),
-        &crossover_sites(sites::winemac),
-        current,
-    );
-    put(&b.c.unix(WIN32U), &crossover_sites(sites::win32u), current);
-    b.nvapi(Some(&Dll::shipped().bytes()));
-    let nvapi = row(&b.see(), Layer::Nvapi, DXMT);
-    assert_eq!(nvapi.source, Some(b.system32_nvapi()));
-    assert_eq!(
-        nvapi.short_of_card.as_deref(),
-        Some("DXMT's NVAPI reports RTX 4090, not the RTX 5090.")
-    );
-}
-
-#[test]
 fn drivers_are_read_as_nvidia_numbers_them() {
     for (text, number) in [
         ("999.99 (r999_99)", Some(99_999)),
@@ -1744,19 +1721,6 @@ fn a_dxmt_bottle_s_placeholder_is_fixed_by_the_runner_s_dxmt() {
     let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
     current_wine(&b.c);
     assert_eq!(remedies(&b.see(), Layer::Nvapi, DXMT), [Remedy::Dxmt]);
-}
-
-#[test]
-fn a_dxmt_bottle_s_own_nvapi_is_fixed_by_its_dxmt_step() {
-    let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
-    current_wine(&b.c);
-    b.nvapi(Some(&Dll::shipped().bytes()));
-    assert_eq!(
-        remedies(&b.see(), Layer::Nvapi, DXMT),
-        [Remedy::BottleDxmt {
-            bottle: b.dir.clone()
-        }]
-    );
 }
 
 #[test]
@@ -2122,10 +2086,10 @@ fn a_file_left_as_is_naming_the_picked_card_is_not_offered_that_card() {
 }
 
 #[test]
-fn a_dxmt_bottle_s_own_copy_cuvee_cannot_patch_is_not_fixed_by_its_dxmt_step() {
+fn a_dxmt_bottle_s_nvapi_cuvee_cannot_patch_is_fixed_by_its_card_or_another_build() {
     let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
     current_wine(&b.c);
-    b.nvapi(Some(&name_twice()));
+    fs::write(b.c.nvapi(), name_twice()).unwrap();
     let nvapi = row(&b.see(), Layer::Nvapi, DXMT);
     assert_eq!(nvapi.left_as_is.as_deref(), Some(LEFT_AS_IS));
     assert_eq!(
@@ -2492,21 +2456,6 @@ fn an_nvapi_that_names_no_card_is_short_of_the_pick_and_fixed_by_cuvee_s_dxmt() 
 }
 
 #[test]
-fn a_dxmt_bottle_s_own_nvapi_naming_no_card_is_fixed_by_its_dxmt_step() {
-    let b = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
-    current_wine(&b.c);
-    b.nvapi(Some(&no_card_nvapi()));
-    let layers = b.see();
-    assert_eq!(row(&layers, Layer::Nvapi, DXMT).verdict, Verdict::Other);
-    assert_eq!(
-        remedies(&layers, Layer::Nvapi, DXMT),
-        [Remedy::BottleDxmt {
-            bottle: b.dir.clone()
-        }]
-    );
-}
-
-#[test]
 fn crossover_26_s_wine_is_read_by_its_own_layout() {
     use crate::macho::testing::image;
     use crate::patch::testing::VENDOR;
@@ -2716,6 +2665,9 @@ fn an_arm_bottle_reads_the_arm_wine_and_dxmt_s_arm_nvapi() {
     let nvapi = row(&layers, Layer::Nvapi, DXMT);
     assert_eq!(nvapi.source, Some(arm64_nvapi(&b.c.app)));
     assert_eq!(nvapi.card.as_deref(), Some("RTX 5090"));
+    // A copy in the bottle is not the one games load.
+    b.nvapi(Some(&data));
+    assert_eq!(row(&b.see(), Layer::Nvapi, DXMT), nvapi);
     // The same bottle as an Intel one reads the x86_64 files.
     let intel = Bottle::new(&format!("{DXMT_ENV}{NVEXT_ENV}"), true);
     arm_side(&intel.c.app);
@@ -2759,18 +2711,13 @@ fn an_arm_bottle_reads_d3dmetal_where_its_crossover_loads_it_there() {
     let dxgi = row(&layers, Layer::Dxgi, D3DMETAL);
     assert_eq!(dxgi.why_unknown, None);
     assert_eq!(dxgi.source, runner[1].source, "DXGI is D3DMetal's own");
-    // The placeholder loads GPTK's NVAPI; a copy of its Arm DLL reads the
-    // same, and one of its x86_64 DLL does not.
+    // Games load GPTK's own NVAPI, whichever DLL the bottle holds.
     let placeholder = row(&layers, Layer::Nvapi, D3DMETAL);
     assert_eq!(placeholder.why_unknown, None);
-    b.nvapi(Some(GPTK_ARM_NVAPI));
-    assert_eq!(row(&b.see(), Layer::Nvapi, D3DMETAL).card, placeholder.card);
-    assert_eq!(row(&b.see(), Layer::Nvapi, D3DMETAL).why_unknown, None);
-    b.nvapi(Some(GPTK_NVAPI));
-    assert_eq!(
-        row(&b.see(), Layer::Nvapi, D3DMETAL).why_unknown.as_deref(),
-        Some(NOT_GPTK_NVAPI)
-    );
+    for own in [GPTK_ARM_NVAPI, GPTK_NVAPI] {
+        b.nvapi(Some(own));
+        assert_eq!(row(&b.see(), Layer::Nvapi, D3DMETAL), placeholder);
+    }
 }
 
 #[test]

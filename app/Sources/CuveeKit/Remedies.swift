@@ -85,7 +85,7 @@ extension AppModel {
         case .dxmt:
             "Install Cuvee's DXMT, whose NVAPI tells the runner's card."
         case .bottleDXMT(let bottle):
-            bottleDXMTTitle(bottle, on: runner)
+            bottleDXMTTitle(bottle)
         case .bottleGPTK(let bottle):
             "Add GPTK to \(Self.theBottle(bottleName(bottle))), which turns on its DLSS switch and copies nvngx.dll."
         case .setting(Self.dlssSwitch, let file):
@@ -104,15 +104,15 @@ extension AppModel {
         }
     }
 
-    /// What adding DXMT to `url` does, as far as the bottle needs it: into
-    /// a bottle that has Cuvee's copies, they are copied again for the
-    /// runner's card; into one without, they are added, and DXMT's NVIDIA
-    /// extension is turned on only where it is off.
-    private func bottleDXMTTitle(_ url: URL, on runner: Runner) -> String {
+    /// What adding DXMT to `url` does, as far as the bottle needs it: a
+    /// bottle that has Cuvee's copies only needs DXMT's NVIDIA extension
+    /// turned on; one without gets the copies too, and the extension only
+    /// where it is off.
+    private func bottleDXMTTitle(_ url: URL) -> String {
         let bottle = bottles.first { $0.path == url }
         let named = Self.theBottle(bottleName(url))
         if bottle?.dxmtFiles == .patched {
-            return "Copy Cuvee's DXMT into \(named) again so its NVAPI tells the \(card(for: runner).title)."
+            return "Add DXMT to \(named) again, which turns on its NVIDIA extension."
         }
         if bottle?.nvidiaExtension == true {
             return "Add DXMT to \(named), which copies Cuvee's DLLs."
