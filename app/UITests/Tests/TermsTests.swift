@@ -4,11 +4,10 @@ import XCTest
 /// Cuvee's terms, on a sample Mac where nobody has agreed to them yet.
 final class TermsTests: UITestCase {
     static let agree = "Agree and Continue"
-    static let title = "Before you start"
 
     func testThePagesShowOnlyOnceTheTermsAreAgreedTo() throws {
         let app = try launch(["--sample-terms", Self.atMinimum])
-        XCTAssertTrue(app.staticTexts.showing(Self.title).waitForExistence(timeout: Self.timeout))
+        XCTAssertTrue(terms(in: app).waitForExistence(timeout: Self.timeout))
         for name in Self.typicalRunners {
             XCTAssertFalse(app.buttons.labeled(name).exists, "\(name) is listed before the terms are agreed to")
         }
@@ -26,7 +25,7 @@ final class TermsTests: UITestCase {
         for name in Self.typicalRunners {
             XCTAssertTrue(app.buttons.labeled(name).waitForExistence(timeout: Self.timeout), "no sidebar row \(name)")
         }
-        XCTAssertFalse(app.staticTexts.showing(Self.title).exists)
+        XCTAssertFalse(terms(in: app).exists)
     }
 
     func testQuittingAtTheTermsQuitsCuvee() throws {
@@ -41,12 +40,15 @@ final class TermsTests: UITestCase {
         let app = try launchListed()
         app.menuBars.menuBarItems["Help"].click()
         app.menuItems["Cuvee's Terms"].click()
-        XCTAssertTrue(
-            app.descendants(matching: .any).identified(AccessibilityID.terms)
-                .waitForExistence(timeout: Self.timeout))
-        app.buttons.labeled("Read its terms").click()
+        XCTAssertTrue(terms(in: app).waitForExistence(timeout: Self.timeout))
+        app.links.labeled("Read its terms").click()
         XCTAssertTrue(app.staticTexts.showing("cuvee-d3dmetal.dylib").waitForExistence(timeout: Self.timeout))
         app.buttons.labeled("Done").click()
         XCTAssertTrue(app.staticTexts.showing("cuvee-d3dmetal.dylib").waitForNonExistence(timeout: Self.timeout))
+    }
+
+    /// The text of the terms, at the first start or in the window of its own.
+    private func terms(in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).identified(AccessibilityID.terms)
     }
 }
