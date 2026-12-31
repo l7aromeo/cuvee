@@ -915,9 +915,34 @@ ui-test *names: bundle ui-test-build sample-disks
     # Runs the tests the options after the first name, or all, and keeps what
     # they saw in the result bundle named first. xcodebuild passes
     # TEST_RUNNER_ variables to the tests, without the prefix.
+    #
+    # A Mac can come to a point where it opens no app any more, and each test
+    # left then waits for its whole limit. So two in a row that the Mac
+    # stopped end the run. xcodebuild still writes its result bundle when it
+    # is interrupted.
     run() {
         rm -rf "$1"
-        TEST_RUNNER_CUVEE_APP="$PWD/build/Cuvee.app" xcodebuild test-without-building -project {{ui_test_project}} -scheme CuveeUITests -destination '{{ui_test_destination}}' -derivedDataPath {{ui_test_build}} -test-timeouts-enabled YES -default-test-execution-time-allowance {{ui_test_limit}} -maximum-test-execution-time-allowance {{ui_test_limit}} -resultBundlePath "$@"
+        local said={{ui_test_build}}/said line stopped=0 stuck=
+        rm -f "$said"
+        mkfifo "$said"
+        TEST_RUNNER_CUVEE_APP="$PWD/build/Cuvee.app" xcodebuild test-without-building -project {{ui_test_project}} -scheme CuveeUITests -destination '{{ui_test_destination}}' -derivedDataPath {{ui_test_build}} -test-timeouts-enabled YES -default-test-execution-time-allowance {{ui_test_limit}} -maximum-test-execution-time-allowance {{ui_test_limit}} -resultBundlePath "$@" > "$said" 2>&1 &
+        local tests=$!
+        while IFS= read -r line; do
+            printf '%s\n' "$line"
+            case $line in
+                *" exceeded execution time allowance "* | *" does not have a process ID") ((stopped += 1)) ;;
+                "Test Case "*" passed ("*) stopped=0 ;;
+                *) continue ;;
+            esac
+            if ((stopped == 2)) && [[ -z $stuck ]]; then
+                stuck=1
+                just _ui-tests-on-a-stuck-mac
+                kill -INT "$tests"
+            fi
+        done < "$said"
+        rm -f "$said"
+        [[ -z $stuck ]] || exit 1
+        wait "$tests"
     }
     # bash 3.2, macOS's own, calls an empty array unbound under set -u, hence
     # the ${only[@]+…} form.
@@ -931,6 +956,17 @@ ui-test *names: bundle ui-test-build sample-disks
         again+=("-only-testing:CuveeUITests/$name")
     done <<< "$stopped"
     run {{ui_test_build}}/results-again.xcresult "${again[@]}"
+
+# Says that the UI tests end because the Mac stopped two in a row. In CI it
+# also keeps what every process is doing, to find what holds such a Mac:
+# asking for that takes root, which GitHub's machines give without a password.
+_ui-tests-on-a-stuck-mac:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "${GITHUB_ACTIONS:+::error::}Two UI tests in a row hung or could not open the app, so the others are not run. Most likely this Mac opens no app any more: run them again on another one, or after a restart. If the same two stop again there, it is Cuvee." >&2
+    [[ -n ${GITHUB_ACTIONS:-} ]] || exit 0
+    ps -axo pid,ppid,stat,wchan,etime,command > {{ui_test_build}}/stuck-processes.txt
+    sudo -n spindump -notarget 5 -o {{ui_test_build}}/stuck-stacks.txt || echo "::warning::spindump kept nothing" >&2
 
 # Prints the UI tests in a result bundle that the Mac itself stopped, a name
 # a line: one that hung past `ui_test_limit`, such as in a click macOS never
