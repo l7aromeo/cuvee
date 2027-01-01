@@ -1,3 +1,4 @@
+import CuveeIdentifiers
 import CuveeKit
 import SwiftUI
 
@@ -11,7 +12,7 @@ extension View {
     }
 }
 
-/// The `i` beside a checkbox: hovering shows the text as a tooltip, clicking
+/// The `i` beside a switch: hovering shows the text as a tooltip, clicking
 /// (or pressing Space when focused) opens it in a popover that stays. The
 /// popover also holds the facts a row keeps off its face.
 struct InfoButton: View {
@@ -20,6 +21,8 @@ struct InfoButton: View {
     /// What the engine found that the row does not show, said after the
     /// text.
     var details: [String] = []
+    /// A button the popover ends those facts with.
+    var action: InfoAction? = nil
     @State private var isShown = false
 
     var body: some View {
@@ -34,7 +37,9 @@ struct InfoButton: View {
         .accessibilityLabel("About \(subject)")
         // Below the button, or above where there is no room below. One too
         // tall for either goes beside it.
-        .popover(isPresented: $isShown, arrowEdge: .top) { InfoPopover(text: text, details: details) }
+        .popover(isPresented: $isShown, arrowEdge: .top) {
+            InfoPopover(text: text, details: details, action: action)
+        }
     }
 }
 
@@ -51,8 +56,10 @@ extension VerticalAlignment {
 /// The space between a switch and its text.
 private let switchGap: CGFloat = 8
 
-/// Sets a switch that belongs to the one above it in to where that one's text
-/// starts: past a switch, as wide as macOS draws it, and its gap.
+/// Sets what belongs to a switch, a picker or another switch, in to where that
+/// one's text starts: past a switch, as wide as macOS draws it, and its gap.
+/// It stands under the switch's row, never among its lines: a switch in
+/// those would pull the row's own down to it.
 struct UnderSwitchTitle<Content: View>: View {
     @ViewBuilder let content: Content
 
@@ -75,6 +82,10 @@ struct UnderSwitchTitle<Content: View>: View {
 struct SwitchRow<Trailing: View, Lines: View>: View {
     let title: String
     let info: String
+    /// What the engine found that the row does not show, in the info.
+    var details: [String] = []
+    /// A button in the info.
+    var action: InfoAction? = nil
     @Binding var isOn: Bool
     let isHeld: Bool
     /// Why the switch is held, as its help and for VoiceOver.
@@ -99,7 +110,7 @@ struct SwitchRow<Trailing: View, Lines: View>: View {
                 HStack(spacing: 8) {
                     // The switch is already named for VoiceOver.
                     Text(title).accessibilityHidden(true)
-                    InfoButton(subject: title, text: info)
+                    InfoButton(subject: title, text: info, details: details, action: action)
                     Spacer(minLength: 12)
                     trailing
                 }
@@ -208,109 +219,105 @@ struct StateBadge: View {
     }
 }
 
-/// One checkbox row: its title, what the engine found, a way back, and one
-/// secondary line at most, the most pressing of how the last run ended,
-/// why it cannot be ticked, what its queued change does, the row's own
-/// note and what ticking it again does. What the line leaves out is in the info popover.
+/// The button beside a switch's badge that puts right or updates what is in
+/// place, or takes that back.
+struct UpdateButton: View {
+    let update: SwitchUpdate
+    /// The switch's title.
+    let subject: String
+    let press: () -> Void
+
+    var body: some View {
+        Button(update.title, action: press)
+            .controlSize(.small)
+            .disabled(update.hint != nil)
+            .help(update.hint ?? update.does ?? "")
+            .accessibilityLabel("\(update.title) \(subject)")
+            .accessibilityHint(update.hint ?? update.does ?? "")
+            .accessibilityIdentifier(AccessibilityID.switchUpdate)
+    }
+}
+
+/// A row for GPU identity, GPTK or DXMT, a runner's or a bottle's: its
+/// switch, what the engine found, the button that brings it up to date, and
+/// one line at most, the most pressing of what its queued change does, how
+/// the last run ended, why it cannot be turned on or made whole, what it
+/// keeps and its own note. What the line leaves out is in the info, with the
+/// button that does the row again.
 struct PatchRow: View {
+    let model: AppModel
+    let section: PatchSection
+    let owner: RowOwner
     let title: String
-    /// What the component is, in a few words; heads the info popover.
+    /// What the component is, in a few words; heads the info.
     let summary: String
     let info: String
     let badge: StateBadge
-    let eligibility: Eligibility
-    @Binding var isOn: Bool
-    /// True when the row has something Restore can put back.
-    let canRestore: Bool
-    /// What Restore Original puts back, said as its help.
-    let restoreDoes: String
-    /// Why it waits, said as its help while it is disabled.
-    var restoreWaits: String? = nil
-    let isBusy: Bool
-    /// What the row's queued change does; nil when it is not ticked.
-    var queued: String? = nil
-    let result: Outcome?
-    /// What the engine said of the row in the last run, beside its outcome.
-    var resultNotes: [String] = []
+    /// The switch's accessibility identifier.
+    let identifier: String
     var note: String? = nil
-    /// Facts for the info popover only.
+    /// Facts for the info only.
     var details: [String] = []
-    /// True when the page already says why nothing in it can be ticked,
-    /// so the row need not repeat it.
+    /// True when the page already says why nothing in it can be turned, so
+    /// the row need not repeat it.
     var hidesReason = false
-    let restore: () -> Void
+
+    private var key: ResultKey { model.rowKey(section, of: owner) }
+    private var hint: String? { model.rowHint(section, of: owner) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center, spacing: 8) {
-                Toggle(isOn: $isOn) {
-                    Text(title).font(PageType.body).foregroundStyle(Palette.ink)
-                }
-                .toggleStyle(.checkbox)
-                // A ticked row can always be unticked, as one held while
-                // its runner runs.
-                .disabled((!eligibility.canTick && !isOn) || isBusy)
-                // The page may say why in a line that is scrolled away.
-                .help(unavailableReason ?? "")
-                .accessibilityValue(accessibilityState)
-                InfoButton(subject: title, text: info, details: [summary] + popoverLines + details)
-                Spacer(minLength: 12)
-                badge
-                if canRestore {
-                    Button("Restore Original", action: restore)
-                        .controlSize(.small)
-                        .disabled(isBusy || restoreWaits != nil)
-                        .help(restoreWaits ?? restoreDoes)
-                        .accessibilityLabel("Restore Original \(title)")
-                        .accessibilityHint(restoreWaits ?? restoreDoes)
-                }
+        SwitchRow(
+            title: title, info: info, details: [summary] + infoLines + details, action: again,
+            isOn: Binding(
+                get: { model.rowShown(section, of: owner) }, set: { model.setRowShown($0, section, of: owner) }),
+            isHeld: hint != nil, hint: hint, identifier: identifier
+        ) {
+            badge
+            if let update = model.rowUpdate(section, of: owner) {
+                UpdateButton(update: update, subject: title) { model.toggleRowUpdate(section, of: owner) }
             }
-            if let line = lines.first {
-                line
-            }
+        } lines: {
+            if let line = lines.first { line }
         }
         .padding(.vertical, 2)
+    }
+
+    private var again: InfoAction? {
+        model.rowAgain(section, of: owner).map { again in
+            InfoAction(title: again.title, says: again.says, identifier: AccessibilityID.rowAgain) {
+                model.doRowAgain(section, of: owner)
+            }
+        }
     }
 
     /// Every line the row could show, most pressing first: a change queued
     /// now comes before how the last run ended.
     private var lines: [Note] {
         var lines: [Note] = []
-        if let queued { lines.append(Note(text: queued, symbol: "arrow.right.circle.fill", tint: Palette.goldInk)) }
-        if let result { lines.append(ResultLine.note(for: result, saying: resultNotes)) }
-        if case .unavailable(let reason) = eligibility, !hidesReason {
-            lines.append(Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange))
+        if let queued = model.rowQueuedNote(section, of: owner) {
+            lines.append(Note(text: queued, symbol: "arrow.right.circle.fill", tint: Palette.goldInk))
         }
-        if case .keeps(let state) = eligibility, !hidesReason {
-            lines.append(Note(text: state, symbol: "info.circle", tint: .secondary))
+        if let result = model.results[key] {
+            lines.append(ResultLine.note(for: result, saying: model.rowNotes(at: key)))
+        }
+        if !hidesReason {
+            if let reason = model.rowReason(section, of: owner) {
+                lines.append(Note(text: reason, symbol: "exclamationmark.triangle", tint: .orange))
+            }
+            if let keeps = model.rowKeeps(section, of: owner) {
+                lines.append(Note(text: keeps, symbol: "info.circle", tint: .secondary))
+            }
         }
         if let note { lines.append(Note(text: note, symbol: "info.circle", tint: .secondary)) }
-        // What ticking it again does, until it is ticked.
-        if case .redo(let sentence) = eligibility, queued == nil {
-            lines.append(Note(text: sentence, symbol: "arrow.clockwise", tint: .secondary))
-        }
         return lines
     }
 
-    /// What the row's line leaves out, for the info popover: the other
-    /// lines, and the last run's notes when the line gave its outcome.
-    private var popoverLines: [String] {
+    /// What the row's line leaves out: the other lines, and the last run's
+    /// notes unless the line gave its outcome, which says them.
+    private var infoLines: [String] {
         let rest = lines.dropFirst().map(\.text)
-        if let result, ResultLine.saysNotes(result) { return rest }
-        return resultNotes + rest
-    }
-
-    private var unavailableReason: String? {
-        if case .unavailable(let why) = eligibility { why } else { nil }
-    }
-
-    private var accessibilityState: String {
-        switch eligibility {
-        case .available, .change: [badge.text, queued].compactMap { $0 }.joined(separator: ". ")
-        case .redo(let why): "\(badge.text). \(queued ?? why)"
-        case .unavailable(let why): "\(badge.text). Unavailable: \(why)"
-        case .keeps(let state): "\(badge.text). \(state)"
-        }
+        if let result = model.results[key], ResultLine.saysNotes(result) { return rest }
+        return model.rowNotes(at: key) + rest
     }
 }
 
@@ -346,7 +353,6 @@ struct Note: View {
         }
         .font(PageType.secondary)
         .foregroundStyle(Palette.secondaryInk)
-        .padding(.leading, 22)
     }
 }
 

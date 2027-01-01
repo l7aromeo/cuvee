@@ -1,19 +1,9 @@
 import Foundation
 
-/// What Restore Original puts back, in words: beside its button before it
-/// runs, and in the row's line after. It always goes back to what the vendor
-/// ships, never to what an earlier Apply left, and it runs at once.
+/// What putting a row back left there, in the words of its line: a row turned
+/// off and applied, or Restore Originals. It always goes back to what the
+/// vendor ships, never to what an earlier Apply left.
 extension AppModel {
-    /// What Restore Original does to a row of `runner`, as its button's help.
-    nonisolated public static func restoreDoes(_ runner: Runner) -> String {
-        "Puts back what \(runner.kind.title) ships here, at once, whatever was applied since. The other rows stay as "
-            + "they are."
-    }
-
-    /// The same for a bottle's row.
-    nonisolated public static let restoreDoesInBottle =
-        "Puts back this bottle's own files, at once, whatever was applied since. The other rows stay as they are."
-
     /// What the line under the row at `key` says of its last run beside the
     /// outcome: what a Restore put back or did not get to, then what the
     /// engine noted.
@@ -21,11 +11,13 @@ extension AppModel {
         [restoredLine(at: key), notPutBackLine(at: key)].compactMap { $0 } + (resultNotes[key] ?? [])
     }
 
-    /// The line where Cancel came before a Restore of the row at `key`; nil
-    /// for any other outcome. A change stopped like this is still queued for
-    /// Apply, and so is a page's Put everything back, but a Restore is not.
+    /// The line where Cancel came before Restore Originals put the row at
+    /// `key` back; nil for any other outcome. A change stopped like this is
+    /// still queued for Apply, and so are a row turned off and a page's Put
+    /// everything back, but what Restore Originals does at once is not.
     private func notPutBackLine(at key: ResultKey) -> String? {
-        guard results[key] == .cancelled, restoredRows.contains(key), !pagesPutBack.contains(key.page ?? key.target)
+        guard results[key] == .cancelled, restoredRows.contains(key), !rowsTurnedOff.contains(key),
+            !pagesPutBack.contains(key.page ?? key.target)
         else { return nil }
         return "Cancelled; not put back"
     }

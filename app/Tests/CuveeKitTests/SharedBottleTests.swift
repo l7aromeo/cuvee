@@ -86,7 +86,7 @@ private struct Row: Equatable {
 /// page's CrossOver holds `wanted`.
 private func gptkRow(holding held: String, from wanted: String) -> Eligibility {
     held == wanted
-        ? .redo("Already has \(held). Ticking it installs it again from scratch.")
+        ? .redo("Already has \(held).")
         : .change("install \(wanted) in place of \(held)")
 }
 
@@ -215,7 +215,7 @@ private func copiesAgain(_ wanted: Card, insteadOf told: Card) -> Eligibility {
         let model = await loaded()
         model.setSelected(true, intel, in: .dxmt, on: first)
         await model.apply()
-        await model.restore(intel, in: .dxmt, on: second)
+        await model.putBack(intel, in: .dxmt, on: second)
         #expect(result(model, intel, on: second) == .done)
         #expect(result(model, intel, on: first) == nil)
         #expect(
@@ -475,7 +475,7 @@ private func copiesAgain(_ wanted: Card, insteadOf told: Card) -> Eligibility {
         let model = await loaded()
         model.setSelected(true, games, in: .gptk, on: first)
         await model.apply()
-        await model.restore(games, in: .gptk, on: second)
+        await model.putBack(games, in: .gptk, on: second)
         #expect(result(model, games, in: .gptk, on: second) == .done)
         #expect(result(model, games, in: .gptk, on: first) == nil)
         #expect(try bottle(model, games).gptk == .absent)

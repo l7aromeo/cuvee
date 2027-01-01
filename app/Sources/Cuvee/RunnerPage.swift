@@ -129,9 +129,9 @@ struct Card<Content: View>: View {
     }
 }
 
-/// One component of a runner: its checkbox row and what belongs with it.
+/// One component of a runner: its row and the controls that belong with it.
 private struct ComponentRow: View {
-    @Bindable var model: AppModel
+    let model: AppModel
     let runner: Runner
     let section: PatchSection
 
@@ -141,53 +141,39 @@ private struct ComponentRow: View {
                 NotYetNote(text: reason)
             }
             PatchRow(
-                title: title,
-                summary: summary,
-                info: info,
-                badge: badge,
-                eligibility: model.eligibility(of: runner, in: section),
-                isOn: Binding(
-                    get: { model.isSelected(runner.path, in: section) },
-                    set: { model.setSelected($0, runner.path, in: section) }),
-                canRestore: model.hasRestore(runner: runner, in: section),
-                restoreDoes: AppModel.restoreDoes(runner),
-                restoreWaits: model.restoreWaits(runner: runner),
-                isBusy: model.run.isRunning,
-                queued: model.queuedNote(of: runner.path, in: section),
-                result: model.results[ResultKey(section, runner.path)],
-                resultNotes: model.rowNotes(at: ResultKey(section, runner.path)),
-                note: note,
-                details: details,
-                hidesReason: model.unavailableReason(section) != nil || model.pageSaysWhy(of: runner),
-                restore: { Task { await model.restore(runner.path, in: section) } }
-            )
+                model: model, section: section, owner: .runner(runner), title: title, summary: summary, info: info,
+                badge: badge, identifier: identifier, note: note, details: details,
+                hidesReason: model.unavailableReason(section) != nil || model.pageSaysWhy(of: runner))
             extras
             if model.downloadRow(onPageOf: runner) == ResultKey(section, runner.path), let download = model.download {
-                DownloadRow(model: model, progress: download.progress).padding(.leading, 22)
+                UnderSwitchTitle { DownloadRow(model: model, progress: download.progress) }
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
 
+    /// The row's pickers and what belongs to them.
     @ViewBuilder private var extras: some View {
         switch section {
         case .wine:
-            VStack(alignment: .leading, spacing: 10) {
-                CardPicker(model: model, runner: runner)
-                if let conflict = model.cardConflictNote(on: runner) {
-                    Note(text: conflict, symbol: "square.stack.3d.up.trianglebadge.exclamationmark", tint: .orange)
-                        .padding(.leading, -22)
+            UnderSwitchTitle {
+                VStack(alignment: .leading, spacing: 10) {
+                    CardPicker(model: model, runner: runner)
+                    if let conflict = model.cardConflictNote(on: runner) {
+                        Note(text: conflict, symbol: "square.stack.3d.up.trianglebadge.exclamationmark", tint: .orange)
+                    }
                 }
             }
-            .padding(.leading, 22)
         case .gptk:
             if model.unavailableReason(.gptk) == nil {
-                GPTKVersionPicker(model: model, runner: runner).padding(.leading, 22)
+                UnderSwitchTitle { GPTKVersionPicker(model: model, runner: runner) }
             }
         case .dxmt:
             if model.unavailableReason(.dxmt) == nil {
-                DXMTControls(model: model, runner: runner).padding(.leading, 22)
+                UnderSwitchTitle {
+                    VStack(alignment: .leading, spacing: 10) { DXMTControls(model: model, runner: runner) }
+                }
             }
         case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
             .framePacing:
@@ -196,6 +182,14 @@ private struct ComponentRow: View {
     }
 
     private var title: String { section.title }
+
+    private var identifier: String {
+        switch section {
+        case .gptk: AccessibilityID.gptkSwitch
+        case .dxmt: AccessibilityID.dxmtSwitch
+        default: AccessibilityID.identitySwitch
+        }
+    }
 
     private var summary: String {
         switch section {
@@ -319,9 +313,7 @@ struct BottlesCard: View {
             // cannot run them.
             if let hidden = model.hiddenArmBottlesNote(on: runner) {
                 RowSeparator()
-                // Its icon at the card's edge, as a bottle's name is.
                 Note(text: hidden, symbol: "info.circle", tint: .secondary)
-                    .padding(.leading, -22)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
             }
@@ -343,7 +335,7 @@ struct BottlesCard: View {
 
 /// One bottle: a row per component it can take.
 private struct BottleRow: View {
-    @Bindable var model: AppModel
+    let model: AppModel
     /// The runner whose page shows the bottle: what games see is read as it
     /// runs the bottle.
     let runner: Runner
@@ -373,28 +365,17 @@ private struct BottleRow: View {
             }
             ForEach(sections, id: \.self) { section in
                 PatchRow(
-                    title: section == .gptk ? "Game Porting Toolkit" : "DXMT",
+                    model: model, section: section, owner: .bottle(bottle, on: runner), title: section.title,
                     summary: "NVIDIA DLLs in system32",
-                    info: section == .gptk ? InfoText.gptkBottle : InfoText.dxmtBottle,
-                    badge: badge(section),
-                    eligibility: model.eligibility(of: bottle, in: section, on: runner),
-                    isOn: Binding(
-                        get: { model.isSelected(bottle.path, in: section, on: runner.path) },
-                        set: { model.setSelected($0, bottle.path, in: section, on: runner.path) }),
-                    canRestore: model.canRestore(bottle: bottle, in: section),
-                    restoreDoes: AppModel.restoreDoesInBottle,
-                    restoreWaits: model.waitsForPutBack(on: runner),
-                    isBusy: model.run.isRunning,
-                    queued: model.queuedNote(of: bottle.path, in: section, on: runner.path),
-                    result: model.results[key(section)],
-                    resultNotes: model.rowNotes(at: key(section)),
+                    info: section == .gptk ? InfoText.gptkBottle : InfoText.dxmtBottle, badge: badge(section),
+                    identifier: section == .gptk ? AccessibilityID.bottleGPTKSwitch : AccessibilityID.bottleDXMTSwitch,
                     note: notes(section).first,
                     details: notes(section).dropFirst() + bottle.details(of: Self.copier(section)),
-                    hidesReason: model.unavailableReason(section) != nil || model.isPutBackQueued(on: runner),
-                    restore: { Task { await model.restore(bottle.path, in: section, on: runner.path) } }
-                )
-                if downloadRow == key(section), let download = model.download {
-                    DownloadRow(model: model, progress: download.progress).padding(.leading, 22)
+                    hidesReason: model.unavailableReason(section) != nil || model.isPutBackQueued(on: runner))
+                if downloadRow == model.resultKey(of: bottle.path, in: section, on: runner.path),
+                    let download = model.download
+                {
+                    UnderSwitchTitle { DownloadRow(model: model, progress: download.progress) }
                 }
             }
         }
@@ -404,11 +385,6 @@ private struct BottleRow: View {
 
     private var sections: [PatchSection] {
         PatchSection.allCases.filter { model.bottles(in: $0).contains(bottle) }
-    }
-
-    /// Where the row's last run is kept for this page.
-    private func key(_ section: PatchSection) -> ResultKey {
-        model.resultKey(of: bottle.path, in: section, on: runner.path)
     }
 
     /// The badge of an Arm bottle that keeps CrossOver's own DXMT.

@@ -193,7 +193,7 @@ private let previewOn5090: [URL: CuveeKit.Card] = [Sample.crossOverPreview: .rtx
     let model = await loaded(.typical, picks: previewOn5090)
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
     await model.apply()
-    await model.restore(Sample.crossOverPreview, in: .dxmt)
+    await model.putBack(Sample.crossOverPreview, in: .dxmt)
     let runner = try preview(model)
     let bottle = try dxmtBottle(model)
     let before = try #require(model.gamesSee(of: bottle, on: runner)?.value)

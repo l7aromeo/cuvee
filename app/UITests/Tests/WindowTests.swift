@@ -5,7 +5,7 @@ import XCTest
 /// The window's flows on the sample's typical Mac: CrossOver Preview and two
 /// Yaagl editions, of which Yaagl ZZZ OS has its Wine as shipped.
 final class WindowTests: UITestCase {
-    /// The runner whose GPU identity is not patched yet, so ticking it
+    /// The runner whose GPU identity is not patched yet, so turning it on
     /// queues a change.
     static let unpatched = "Yaagl ZZZ OS"
     /// The size the window opens at with no saved frame, which sample mode
@@ -51,16 +51,16 @@ final class WindowTests: UITestCase {
         XCTAssertTrue(app.buttons.labeled("Copy Log").waitForExistence(timeout: Self.timeout))
     }
 
-    func testTickingARowCountsItInTheFooter() throws {
+    func testTurningARowOnCountsItInTheFooter() throws {
         let app = try launchListed()
-        try tickGPUIdentity(of: Self.unpatched, in: app)
+        try turnOnGPUIdentity(of: Self.unpatched, in: app)
         XCTAssertTrue(
             app.staticTexts.showing("1 change queued for \(Self.unpatched)").waitForExistence(timeout: Self.timeout))
     }
 
     func testApplyMakesTheQueuedChangeAndSaysSo() throws {
         let app = try launchListed()
-        try tickGPUIdentity(of: Self.unpatched, in: app)
+        try turnOnGPUIdentity(of: Self.unpatched, in: app)
         app.buttons.labeled("Apply").click()
         // The footer's outcome: the one runner change made.
         XCTAssertTrue(app.staticTexts.showing("1 changed").waitForExistence(timeout: Self.timeout))

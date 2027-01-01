@@ -201,7 +201,7 @@ private func pickedBottle(in world: MadeUpWorld) throws -> URL {
     await model.apply()
 
     // Restore changes the row the first run left; its own outcome stays.
-    await model.restore(Sample.yaaglZZZ, in: .wine)
+    await model.putBack(Sample.yaaglZZZ, in: .wine)
 
     #expect(model.results[ResultKey(.wine, Sample.yaaglZZZ)] == .done)
     #expect(model.runners.first { $0.path == Sample.yaaglZZZ }?.wine == .original)

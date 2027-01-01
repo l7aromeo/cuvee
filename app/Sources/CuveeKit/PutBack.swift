@@ -93,11 +93,12 @@ extension AppModel {
     }
 
     /// The CrossOvers besides `runner` that run `bottle` and need Cuvee's
-    /// files of `section` in it: they have the build those are copies of.
+    /// files of `section` in it: they have the build those are copies of, and
+    /// keep it.
     func crossOvers(needing section: PatchSection, in bottle: Bottle, besides runner: Runner) -> [Runner] {
         runners.filter { other in
             other.path != runner.path && other.runs(bottle)
-                && Self.isCuveeInstall(section == .gptk ? other.gptk : other.dxmt)
+                && Self.isCuveeInstall(section == .gptk ? other.gptk : other.dxmt) && !goesBack(section, other.path)
         }
     }
 

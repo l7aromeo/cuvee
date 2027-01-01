@@ -2,14 +2,15 @@ import Foundation
 
 /// The Review sheet: each queued change in full, from what the engine read.
 extension AppModel {
-    /// Every queued change Apply would make now: the pages put back, then
-    /// the rows in section order, runners before bottles.
+    /// Every queued change Apply would make now: the pages put back, the rows
+    /// turned off, then those ticked, in section order, runners before
+    /// bottles.
     public var reviewItems: [ReviewItem] {
         let planned = Set(
             plannedJobs().flatMap { job in
                 job.targets.map { rowKey(Self.section(of: job), $0, of: job, restoredOn: nil) }
             })
-        return putBackItems
+        return putBackItems + turnedOffItems
             + PatchSection.allCases.flatMap { section in
                 let (runnerPaths, bottlePaths) = ticked(in: section)
                 let runnerItems = runnerPaths.compactMap { path in
@@ -20,6 +21,69 @@ extension AppModel {
                 }
                 return (runnerItems + bottleItems).filter { planned.contains($0.key) }
             }
+    }
+
+    // MARK: - Rows turned off
+
+    private var turnedOffItems: [ReviewItem] {
+        plannedTurnedOff.compactMap { key, job in
+            if let bottle = bottles.first(where: { $0.path == key.target }), let copier = key.section.copier {
+                return turnedOffItem(key, of: bottle, copier)
+            }
+            return runners.first { $0.path == key.target }.map { turnedOffItem(key, of: $0, bottles: job.bottles) }
+        }
+    }
+
+    private func turnedOffItem(_ key: ResultKey, of runner: Runner, bottles: [URL]) -> ReviewItem {
+        let vendor = runner.kind.title
+        let holding = self.bottles.filter { bottles.contains($0.path) && $0.identityRestorable }.count
+        let replaces: String? =
+            switch key.section {
+            case .wine:
+                Self.joined(
+                    "Puts back \(vendor)'s own Wine files, kept before Cuvee's first change.",
+                    holding == 0 ? nil : "\(holding == 1 ? "1 bottle gives" : "\(holding) bottles give") the card back."
+                )
+            case .gptk: "Puts back what CrossOver ships in lib/apple_gptk, kept before Cuvee's first change."
+            default: "Puts back what \(vendor) ships, kept before Cuvee's first change."
+            }
+        return ReviewItem(
+            key: key, title: key.section.title, target: runner.name,
+            does: Self.sentence(goingBack(key.section, .runner(runner))), downloads: nil, replaces: replaces,
+            keeps: Self.joined(
+                key.section == .gptk ? whatNeedsGPTK(on: runner) : nil, bottlesThatStay(key.section, on: runner)),
+            cannotKeep: nil)
+    }
+
+    /// The switches that stay on without the D3DMetal they may need.
+    private func whatNeedsGPTK(on runner: Runner) -> String? {
+        let names = [PatchSection.rayTracing, .frameGeneration].filter { switchShown($0, for: runner) }.map(\.title)
+        guard !names.isEmpty else { return nil }
+        return
+            "\(Self.sentenceList(names)) \(names.count == 1 ? "has" : "have") no effect after it where CrossOver's own "
+            + "D3DMetal is too old."
+    }
+
+    /// The bottles on `runner`'s page that keep the files they were given of
+    /// its GPTK or DXMT, which only their own rows take out.
+    private func bottlesThatStay(_ section: PatchSection, on runner: Runner) -> String? {
+        guard let copier = section.copier else { return nil }
+        let shown = bottlesHoldingFiles(of: section, on: runner).filter { bottle in
+            !goesBack(section, bottle.path) && bottles(in: section).contains { $0.path == bottle.path }
+        }
+        return Self.counted(
+            shown.count, "bottle keeps \(copier.title)'s files until turned off in its own row.",
+            "bottles keep \(copier.title)'s files until turned off in their own rows.")
+    }
+
+    private func turnedOffItem(_ key: ResultKey, of bottle: Bottle, _ copier: DLLCopier) -> ReviewItem {
+        ReviewItem(
+            key: key, title: key.section.title, target: "Bottle “\(bottle.name)”",
+            does: "Takes \(copier.title)'s files out of it.", downloads: nil,
+            replaces: "Puts back its own nvapi64.dll and nvngx.dll, kept before Cuvee's first change.",
+            keeps: copier == .dxmt && bottle.nvidiaExtensionAdded
+                ? "Turns DXMT's NVIDIA extension off again in its settings." : nil,
+            cannotKeep: nil)
     }
 
     // MARK: - Runners
@@ -224,7 +288,7 @@ extension AppModel {
         }
     }
 
-    private static func gptkCannotKeep(_ runner: Runner) -> String? {
+    static func gptkCannotKeep(_ runner: Runner) -> String? {
         switch (runner.gptk, runner.gptkOriginalKept) {
         case (.present, _):
             "The D3DMetal in place is another tool's, not CrossOver's own: it is not kept, and Restore cannot "
@@ -293,7 +357,7 @@ extension AppModel {
 
     /// What a DXMT install cannot keep: an earlier tool's build in place,
     /// or, with Cuvee's in place, the runner's own that was never kept.
-    private static func dxmtCannotKeep(_ runner: Runner) -> String? {
+    static func dxmtCannotKeep(_ runner: Runner) -> String? {
         guard !runner.dxmtRestorable else { return nil }
         return switch runner.dxmt {
         case .present:

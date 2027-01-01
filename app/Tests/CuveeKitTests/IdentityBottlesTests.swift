@@ -194,7 +194,7 @@ private func applyIdentity(_ model: AppModel, to runner: Runner = crossOver) asy
     let left = onAuto("Left", restorable: true)
     let shelf = Shelf(runners: [crossOver], bottles: [d3dMetal, onAuto("Clean"), dxmt, left])
     let model = await loaded(shelf)
-    await model.restore(crossOver.path, in: .wine)
+    await model.putBack(crossOver.path, in: .wine)
     #expect(
         shelf.jobs == [
             .restoreWineIdentity(runner: crossOver.path, bottles: [d3dMetal.path, dxmt.path, left.path])
@@ -216,7 +216,7 @@ private func applyIdentity(_ model: AppModel, to runner: Runner = crossOver) asy
     let shelf = Shelf(
         runners: [crossOver, preview], bottles: [shown, arm, bottle("Clean Arm", .dxmt, arch: .arm), left])
     let model = await loaded(shelf)
-    await model.restore(crossOver.path, in: .wine)
+    await model.putBack(crossOver.path, in: .wine)
     let named = other == .original ? [shown.path, arm.path, left.path] : [shown.path]
     #expect(shelf.jobs == [.restoreWineIdentity(runner: crossOver.path, bottles: named)])
 }
@@ -232,11 +232,11 @@ private let stillReported = "Left alone, because Wine of CrossOver Preview still
     let shelf = Shelf(runners: [crossOver, previewWithArmWine], bottles: [left])
     let model = await loaded(shelf, picks: [previewWithArmWine.path: .rtx5090])
     shelf.refusal = stillReported
-    await model.restore(crossOver.path, in: .wine)
+    await model.putBack(crossOver.path, in: .wine)
     #expect(model.run == .finished(Tally(runners: Count(changed: 1), bottles: Count(refused: 1))))
     #expect(model.identityBottleProblems(of: crossOver) == ["Left: left alone: \(stillReported)"])
     // Neither a job of another section nor another runner's speaks for it.
-    await model.restore(crossOver.path, in: .dxmt)
+    await model.putBack(crossOver.path, in: .dxmt)
     await applyIdentity(model, to: previewWithArmWine)
     #expect(model.identityBottleProblems(of: crossOver) == ["Left: left alone: \(stillReported)"])
     await applyIdentity(model)
@@ -247,7 +247,7 @@ private let stillReported = "Left alone, because Wine of CrossOver Preview still
     let shelf = Shelf(runners: [crossOver], bottles: [onAuto("Left", restorable: true)])
     let model = await loaded(shelf)
     shelf.refusal = stillReported
-    await model.restore(crossOver.path, in: .wine)
+    await model.putBack(crossOver.path, in: .wine)
     #expect(!model.identityBottleProblems(of: crossOver).isEmpty)
     // Taken out in the bottle's own file since.
     shelf.bottles = [onAuto("Left")]
@@ -272,7 +272,7 @@ private let stillReported = "Left alone, because Wine of CrossOver Preview still
     await model.refresh()
     #expect(model.bottles.map(\.backend) == [.unset])
     #expect(model.bottles.map(\.identityRestorable) == [true])
-    await model.restore(world.crossOver, in: .wine)
+    await model.restoreAll(of: try #require(model.runners.first))
     #expect(
         model.log.map(\.text).filter { $0.hasPrefix("Bottle Games") }
             == ["Bottle Games: removed D3DM_DEVICE_ID, D3DM_DEVICE_DESCRIPTION"])

@@ -17,20 +17,20 @@ private let shippedCrossOver = Runner(
     kind: .crossover, name: "CrossOver", path: crossOver, version: "26.3.0", wine: .original,
     gptk: .stock(version: "3.0"), dxmt: .stock(version: nil))
 
-private let gptkWaits = "Copies Cuvee's GPTK from CrossOver: tick Game Porting Toolkit in Components first."
-private let dxmtWaits = "Copies Cuvee's DXMT from CrossOver: tick DXMT in Components first."
+private let gptkWaits = "Copies Cuvee's GPTK from CrossOver: turn on Game Porting Toolkit in Components first."
+private let dxmtWaits = "Copies Cuvee's DXMT from CrossOver: turn on DXMT in Components first."
 private let gptkPutBackWaits =
     "CrossOver put its own nvapi64.dll and nvngx.dll back when it updated this bottle. "
-    + "To copy GPTK's again, tick Game Porting Toolkit in Components first."
+    + "To copy GPTK's again, turn on Game Porting Toolkit in Components first."
 private let gptkPutBackTicks =
     "CrossOver put its own nvapi64.dll and nvngx.dll back when it updated this bottle. "
-    + "Ticking the row copies GPTK's again."
+    + "Finish copies GPTK's again."
 private let dxmtPutBackWaits =
     "CrossOver put its own nvapi64.dll and nvngx.dll back when it updated this bottle. "
-    + "To copy DXMT's again, tick DXMT in Components first."
+    + "To copy DXMT's again, turn on DXMT in Components first."
 private let dxmtPutBackTicks =
     "CrossOver put its own nvapi64.dll and nvngx.dll back when it updated this bottle. "
-    + "Ticking the row copies DXMT's again."
+    + "Finish copies DXMT's again."
 private let putBackAlone = "CrossOver put its own nvapi64.dll and nvngx.dll back when it updated this bottle."
 
 /// A disk with the runners and bottles the test gives, and DXMT's listing
@@ -116,7 +116,7 @@ private func bottle(_ copier: DLLCopier, putBack: Bool, unreadable: String? = ni
 @Test @MainActor func aGPTKBottlePutBackWithNoCuveeGPTKSaysWhatHappenedAndTheStep() async throws {
     let (model, shown) = try await loaded(bottle(.gptk, putBack: true))
     #expect(model.eligibility(of: shown, in: .gptk, on: try page(model)) == .unavailable(gptkPutBackWaits))
-    #expect(try !everyLine(model, shown, .gptk).contains { $0.contains("Ticking the row") })
+    #expect(try !everyLine(model, shown, .gptk).contains { $0.contains("Finish copies") })
 }
 
 @Test @MainActor func aGPTKBottlePutBackOffersTheTickOnceACrossOverGetsCuveesGPTK() async throws {
@@ -131,7 +131,7 @@ private func bottle(_ copier: DLLCopier, putBack: Bool, unreadable: String? = ni
 @Test @MainActor func aDXMTBottlePutBackWithNoCuveeDXMTSaysWhatHappenedAndTheStep() async throws {
     let (model, shown) = try await loaded(bottle(.dxmt, putBack: true))
     #expect(model.eligibility(of: shown, in: .dxmt, on: try page(model)) == .unavailable(dxmtPutBackWaits))
-    #expect(try !everyLine(model, shown, .dxmt).contains { $0.contains("Ticking the row") })
+    #expect(try !everyLine(model, shown, .dxmt).contains { $0.contains("Finish copies") })
 }
 
 @Test @MainActor func aDXMTBottlePutBackOffersTheTickOnceACrossOverGetsCuveesDXMT() async throws {
@@ -153,7 +153,7 @@ private func bottle(_ copier: DLLCopier, putBack: Bool, unreadable: String? = ni
     let (model, shown) = try await loaded(bottle(.gptk, putBack: true, unreadable: "made-up error"), on: cuvees)
     #expect(!model.eligibility(of: shown, in: .gptk, on: try page(model)).canTick)
     #expect(model.putBackLine(of: shown, in: .gptk, on: try page(model)) == putBackAlone)
-    #expect(try !everyLine(model, shown, .gptk).contains { $0.contains("Ticking the row") })
+    #expect(try !everyLine(model, shown, .gptk).contains { $0.contains("Finish copies") })
 }
 
 @Test @MainActor func aBottleCrossOverPutNothingBackInHasNoPutBackLine() async throws {

@@ -127,7 +127,7 @@ private let unoffered: [(PreviewEngine.AppleAnswer, String)] = [
 
 @Test @MainActor func nothingTickedBlocksApply() async {
     let (model, _) = await loaded()
-    #expect(model.applyBlockedReason == "Tick what you want to patch.")
+    #expect(model.applyBlockedReason == AppModel.nothingQueued)
 }
 
 @Test @MainActor func gptkAndDXMTBothLeftOutNameBoth() async {

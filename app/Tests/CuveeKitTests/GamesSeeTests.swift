@@ -595,7 +595,7 @@ private struct FailingGamesSee: PatchEngine {
     let model = await loaded(.typical, picks: previewOn5090)
     model.setSelected(true, Sample.crossOverPreview, in: .wine)
     await model.apply()
-    await model.restore(Sample.crossOverPreview, in: .dxmt)
+    await model.putBack(Sample.crossOverPreview, in: .dxmt)
     let bottle = try #require(model.bottles.first { $0.backend == .dxmt })
     let games = try seen(model, bottle, under: Sample.crossOverPreview)
     #expect(games.status(of: .dxgi) == .tells)

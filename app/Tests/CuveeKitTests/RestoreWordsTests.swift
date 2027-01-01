@@ -1,11 +1,12 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import CuveeKit
 
-// Restore Original goes back to what the vendor ships, never to what an
-// earlier Apply left. Its help says so before, and the row's line says after
-// what is back, by what the disk then holds.
+// A row turned off goes back to what the vendor ships, never to what an
+// earlier Apply left. Its line says after what is back, by what the disk then
+// holds.
 
 private let preview = Sample.crossOverPreview
 
@@ -48,23 +49,17 @@ func theWordsNameWhatTheDiskHolds(_ runner: Runner, _ section: PatchSection, _ w
     #expect(AppModel.restoredWords(section, of: runner) == words)
 }
 
-@Test func theHelpSaysItGoesBackToWhatTheVendorShips() {
-    #expect(
-        AppModel.restoreDoes(holding(.yaagl))
-            == "Puts back what Yaagl ships here, at once, whatever was applied since. The other rows stay as they are.")
-}
-
 @Test @MainActor func afterRestoreTheRowSaysWhatIsBack() async throws {
     let model = await loaded()
     let key = ResultKey(.wine, preview)
     #expect(model.hasRestore(runner: try runner(model), in: .wine))
-    await model.restore(preview, in: .wine)
+    await model.putBack(preview, in: .wine)
     #expect(model.results[key] == .done)
     #expect(model.rowNotes(at: key).first == "CrossOver's own Wine files are back.")
 }
 
-/// Patched twice, as another card the second time: Restore still goes back
-/// to CrossOver's own, not to the first card.
+/// Patched twice, as another card the second time: turned off, it still goes
+/// back to CrossOver's own, not to the first card.
 @Test @MainActor func afterASecondPatchRestoreStillGoesBackToTheOriginal() async throws {
     let model = await loaded()
     for card in [Card.rtx4090, .rtx4070] {
@@ -73,7 +68,7 @@ func theWordsNameWhatTheDiskHolds(_ runner: Runner, _ section: PatchSection, _ w
         await model.apply()
         #expect(try runner(model).card == card)
     }
-    await model.restore(preview, in: .wine)
+    await model.putBack(preview, in: .wine)
     #expect(try runner(model).wine == .original)
     #expect(model.rowNotes(at: ResultKey(.wine, preview)).first == "CrossOver's own Wine files are back.")
 }
@@ -81,7 +76,7 @@ func theWordsNameWhatTheDiskHolds(_ runner: Runner, _ section: PatchSection, _ w
 @Test @MainActor func anApplyIsNoRestore() async throws {
     let model = await loaded()
     let key = ResultKey(.wine, preview)
-    await model.restore(preview, in: .wine)
+    await model.putBack(preview, in: .wine)
     model.setSelected(true, preview, in: .wine)
     await model.apply()
     #expect(model.results[key] == .done)
@@ -93,7 +88,7 @@ func theWordsNameWhatTheDiskHolds(_ runner: Runner, _ section: PatchSection, _ w
         engine: PreviewEngine(scenario: .typical, stepDelay: .zero, deniesAppManagement: true),
         sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
-    await model.restore(preview, in: .wine)
+    await model.putBack(preview, in: .wine)
     #expect(model.results[ResultKey(.wine, preview)] != .done)
     #expect(model.restoredLine(at: ResultKey(.wine, preview)) == nil)
 }
@@ -116,11 +111,18 @@ func theWordsNameWhatTheDiskHolds(_ runner: Runner, _ section: PatchSection, _ w
 }
 
 /// Says every job is done and leaves the disk as it is, with one bottle's
-/// GPTK still to be put back and CrossOver Preview's Wine as `wine` has it.
-private struct Untouched: PatchEngine {
+/// GPTK still to be put back and CrossOver Preview's Wine patched, until it is
+/// put back where `putsWineBack`.
+private final class Untouched: PatchEngine {
     let inner = PreviewEngine(scenario: .typical, stepDelay: .zero)
     let bottle: URL
-    let wine: PatchState
+    let putsWineBack: Bool
+    private let wine = Mutex(PatchState.patched)
+
+    init(bottle: URL, putsWineBack: Bool) {
+        self.bottle = bottle
+        self.putsWineBack = putsWineBack
+    }
 
     func listRunners() async throws -> [Runner] { try await inner.listRunners().map(held) }
     func inspectRunner(at url: URL) async throws -> Runner { held(try await inner.inspectRunner(at: url)) }
@@ -131,7 +133,8 @@ private struct Untouched: PatchEngine {
         await inner.listGPTKVersions(session: session)
     }
     func run(_ job: Job) -> AsyncThrowingStream<JobEvent, any Error> {
-        AsyncThrowingStream { continuation in
+        if putsWineBack, case .restoreWineIdentity = job { wine.withLock { $0 = .original } }
+        return AsyncThrowingStream { continuation in
             for target in job.targets { continuation.yield(.finished(target: target, .done)) }
             continuation.finish()
         }
@@ -140,7 +143,7 @@ private struct Untouched: PatchEngine {
     private func held(_ found: Runner) -> Runner {
         guard found.path == preview else { return found }
         var runner = found
-        runner.wine = wine
+        runner.wine = wine.withLock { $0 }
         return runner
     }
 
@@ -153,11 +156,12 @@ private struct Untouched: PatchEngine {
 }
 
 @MainActor
-private func untouched(wine: PatchState) async throws -> (AppModel, Bottle) {
+private func untouched(putsWineBack: Bool) async throws -> (AppModel, Bottle) {
     let probe = PreviewEngine(scenario: .typical, stepDelay: .zero)
     let games = try #require(try await probe.listBottles().first { $0.runner == .crossover && $0.unreadable == nil })
     let model = AppModel(
-        engine: Untouched(bottle: games.path, wine: wine), sessionStore: MemorySessionStore(), isSampleData: true)
+        engine: Untouched(bottle: games.path, putsWineBack: putsWineBack), sessionStore: MemorySessionStore(),
+        isSampleData: true)
     await model.refresh()
     return (model, games)
 }
@@ -165,12 +169,12 @@ private func untouched(wine: PatchState) async throws -> (AppModel, Bottle) {
 /// The line goes by the disk, not by the outcome: a row that still holds
 /// something of Cuvee's is not said to be back.
 @Test @MainActor func aRowThatIsNotBackIsNotSaidToBe() async throws {
-    let (model, games) = try await untouched(wine: .patched)
-    await model.restore(games.path, in: .gptk, on: preview)
+    let (model, games) = try await untouched(putsWineBack: false)
+    await model.putBack(games.path, in: .gptk, on: preview)
     let bottleRow = model.resultKey(of: games.path, in: .gptk, on: preview)
     #expect(model.results[bottleRow] == .done)
     #expect(model.restoredLine(at: bottleRow) == nil)
-    await model.restore(preview, in: .wine)
+    await model.putBack(preview, in: .wine)
     #expect(model.results[ResultKey(.wine, preview)] == .done)
     #expect(model.restoredLine(at: ResultKey(.wine, preview)) == nil)
 }
@@ -178,9 +182,9 @@ private func untouched(wine: PatchState) async throws -> (AppModel, Bottle) {
 /// Nor by the disk alone: an Apply that ends with the original in place is
 /// no Restore, also right after one.
 @Test @MainActor func anApplyAfterARestoreIsNotSaidToBeOne() async throws {
-    let (model, _) = try await untouched(wine: .original)
+    let (model, _) = try await untouched(putsWineBack: true)
     let row = ResultKey(.wine, preview)
-    await model.restore(preview, in: .wine)
+    await model.putBack(preview, in: .wine)
     #expect(model.restoredLine(at: row) == "CrossOver's own Wine files are back.")
     model.setSelected(true, preview, in: .wine)
     await model.apply()

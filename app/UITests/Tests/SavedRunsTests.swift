@@ -4,12 +4,12 @@ import XCTest
 /// Activity's runs as they are kept across launches. The sample keeps them in
 /// memory, so nothing here writes to Cuvee's caches.
 final class SavedRunsTests: UITestCase {
-    /// A runner whose GPU identity is patched, so ticking it redoes it.
+    /// A runner whose GPU identity is patched, so it can be done again.
     static let patched = "Yaagl OS"
 
     func testClearRunsAsksFirstThenEmptiesRunsAndLeavesTheLog() throws {
         let app = try launchListed()
-        try tickGPUIdentity(of: Self.patched, in: app)
+        try patchGPUIdentityAgain(of: Self.patched, in: app)
         app.buttons.labeled("Apply").click()
         app.buttons.labeled("Activity").click()
         let run = app.disclosureTriangles.labeled("Show log")

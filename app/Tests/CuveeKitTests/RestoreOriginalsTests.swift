@@ -175,7 +175,7 @@ private func help(_ model: AppModel, _ path: URL = Sample.crossOver) throws -> S
 @Test @MainActor func aRowLeftAloneNoLongerTellsOfItsEarlierRun() async throws {
     let (model, _) = await page([changed, preview(changed)], [games])
     let row = ResultKey(.gptk, games.path, page: Sample.crossOver)
-    await model.restore(games.path, in: .gptk, on: Sample.crossOver)
+    await model.putBack(games.path, in: .gptk, on: Sample.crossOver)
     #expect(model.results[row] == .done)
     try await press(model)
     #expect(model.results[row] == .refused("CrossOver Preview still has Cuvee's GPTK."))

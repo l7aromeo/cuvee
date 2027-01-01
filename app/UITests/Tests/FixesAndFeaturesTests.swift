@@ -55,9 +55,6 @@ final class FixesAndFeaturesTests: UITestCase {
     static let all = [wineloader, launcherEnv, cpuFeatures, videoDecoder, shaderCache, rayTracing, frameGeneration]
 
     static let crossOver = "CrossOver"
-    /// The titles of the rows around Fixes and features.
-    static let gpuIdentity = "GPU identity"
-    static let gptk = "Game Porting Toolkit"
     /// The row's own title.
     static let rowTitle = "Fixes and features"
     /// How far apart two left edges may be and still count as one: frames
@@ -692,7 +689,8 @@ final class FixesAndFeaturesTests: UITestCase {
     func testYaaglHasNoneOfTheSwitches() throws {
         let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
         app.buttons.labeled("Yaagl OS").click()
-        XCTAssertTrue(app.checkBoxes.labeled(Self.gpuIdentity).waitForExistence(timeout: Self.timeout))
+        XCTAssertTrue(
+            rowSwitch(AccessibilityID.identitySwitch, in: app).waitForExistence(timeout: Self.timeout))
         for item in Self.all {
             XCTAssertFalse(app.descendants(matching: .any).identified(item.toggle).exists, "Yaagl has \(item.name)")
         }
@@ -837,17 +835,15 @@ final class FixesAndFeaturesTests: UITestCase {
         let row = app.descendants(matching: .any).identified(AccessibilityID.fixesAndFeaturesRow)
         XCTAssertTrue(row.waitForExistence(timeout: Self.timeout), "no Fixes and features row", line: line)
         // Right below GPU identity and above Game Porting Toolkit, where
-        // the runner has one, by where each starts on the page. The first
-        // checkbox of each name is the runner's: Components comes before
-        // Bottles.
-        let gpuIdentity = app.checkBoxes.labeled(Self.gpuIdentity)
-        let gptk = app.checkBoxes.labeled(Self.gptk)
+        // the runner has one, by where each starts on the page.
+        let gpuIdentity = rowSwitch(AccessibilityID.identitySwitch, in: app)
+        let gptk = rowSwitch(AccessibilityID.gptkSwitch, in: app)
         XCTAssertLessThan(gpuIdentity.frame.minY, row.frame.minY, "not below GPU identity", line: line)
         if gptk.exists {
             XCTAssertLessThan(row.frame.minY, gptk.frame.minY, "not above Game Porting Toolkit", line: line)
         }
-        // Its title starts where GPU identity's checkbox does, as a peer
-        // of that row rather than nested under it.
+        // Its title starts where GPU identity's switch does, as a peer of
+        // that row rather than nested under it.
         let title = row.staticTexts.showing(Self.rowTitle)
         XCTAssertEqual(
             title.frame.minX, gpuIdentity.frame.minX, accuracy: Self.edgeSlack,
@@ -856,7 +852,8 @@ final class FixesAndFeaturesTests: UITestCase {
     }
 
     /// Checks `item`'s switch and badge in `row`, and that the switch sits
-    /// below the title, indented past it; returns the switch.
+    /// below the title, in the column of the other rows' switches; returns
+    /// the switch.
     @discardableResult
     private func expect(
         _ item: Switch, in row: XCUIElement, of runner: String, on: Bool, badge: String, line: UInt = #line
@@ -865,7 +862,8 @@ final class FixesAndFeaturesTests: UITestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: Self.timeout), "\(item.name) is not in the row", line: line)
         let title = row.staticTexts.showing(Self.rowTitle)
         XCTAssertLessThan(title.frame.maxY, toggle.frame.minY + Self.edgeSlack, "not below the title", line: line)
-        XCTAssertGreaterThan(toggle.frame.minX, title.frame.minX, "not indented past the title", line: line)
+        XCTAssertEqual(
+            toggle.frame.minX, title.frame.minX, accuracy: Self.edgeSlack, "not in the rows' column", line: line)
         XCTAssertEqual(toggle.label, item.name, "the switch is not named for VoiceOver", line: line)
         XCTAssertEqual(toggle.value as? Int, on ? 1 : 0, "\(runner)'s \(item.name)", line: line)
         let shown = row.descendants(matching: .any).identified(item.badge)

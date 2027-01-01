@@ -21,7 +21,7 @@ final class ArmBottleTests: UITestCase {
     /// What the Arm D3DMetal bottle's GPTK row says on CrossOver Preview,
     /// which loads D3DMetal in Arm bottles but has no GPTK of Cuvee's yet.
     static let gptkFromPreview =
-        "Copies Cuvee's GPTK from CrossOver Preview: tick Game Porting Toolkit in Components first."
+        "Copies Cuvee's GPTK from CrossOver Preview: turn on Game Porting Toolkit in Components first."
     /// What it would say on a CrossOver that does not load D3DMetal there.
     static let gptkNotInArm = "D3DMetal does not run in Arm bottles, so GPTK leaves this bottle alone."
     /// What the Arm DXMT bottle's DXMT row says.
@@ -72,43 +72,42 @@ final class ArmBottleTests: UITestCase {
     }
 
     /// A bottle shared by both CrossOvers, which takes the DXMT of the page
-    /// it is ticked on, and what the other page and the footer say of it.
-    static let dxmt = "DXMT"
+    /// it is turned on from, and what the other page and the footer say of it.
     static let queuedOnPreview = "Queued on CrossOver Preview's page, with its DXMT."
     static let withPreviewsDXMT = "1 bottle with CrossOver Preview's DXMT"
 
-    func testABottleTickedOnOnePageStaysThereAndTheOtherPageSaysWhere() throws {
+    func testABottleTurnedOnFromOnePageStaysThereAndTheOtherPageSaysWhere() throws {
         let app = try launchListed(["--sample=armBottles"], runners: Self.runners)
         app.buttons.labeled(Self.preview).click()
-        let intel = try tickableBottleRow(Self.dxmt, in: app)
+        let intel = try freeBottleRow(in: app)
         clickInView(intel, in: app)
         XCTAssertTrue(
             app.staticTexts.containing(Self.withPreviewsDXMT).waitForExistence(timeout: Self.timeout),
             "the footer does not name whose DXMT the bottle takes")
 
-        // CrossOver's page shows the same bottle unticked and says where
-        // its tick is.
+        // CrossOver's page shows the same bottle as it is and says where its
+        // change is.
         app.buttons.labeled(Self.crossOver).click()
         XCTAssertTrue(
             app.staticTexts.showing(Self.queuedOnPreview).waitForExistence(timeout: Self.timeout),
             "CrossOver's page does not say the bottle is queued on CrossOver Preview's")
         XCTAssertTrue(app.staticTexts.containing(Self.withPreviewsDXMT).exists, "the footer lost the change")
 
-        // Back on CrossOver Preview's page the tick is still its own.
+        // Back on CrossOver Preview's page the change is still its own.
         app.buttons.labeled(Self.preview).click()
         XCTAssertTrue(
             app.staticTexts.showing(Self.queuedOnPreview).waitForNonExistence(timeout: Self.timeout),
-            "CrossOver Preview's page says its own tick is elsewhere")
+            "CrossOver Preview's page says its own change is elsewhere")
         XCTAssertTrue(app.staticTexts.containing(Self.withPreviewsDXMT).exists, "the footer lost the change")
     }
 
-    /// The first bottle row titled `title` on the page that takes a tick;
-    /// the page's own row comes first.
-    private func tickableBottleRow(_ title: String, in app: XCUIApplication) throws -> XCUIElement {
-        let rows = app.checkBoxes.matching(NSPredicate(format: "label == %@", title))
-        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: Self.timeout), "no bottle has a \(title) row")
-        let row = (1..<rows.count).map { rows.element(boundBy: $0) }.first { $0.isEnabled }
-        return try XCTUnwrap(row, "no bottle's \(title) row takes a tick")
+    /// The first bottle's DXMT row on the page that is off and can be turned
+    /// on. An Arm bottle's keeps CrossOver's own DXMT, and cannot.
+    private func freeBottleRow(in app: XCUIApplication) throws -> XCUIElement {
+        let rows = app.descendants(matching: .any).matching(identifier: AccessibilityID.bottleDXMTSwitch)
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: Self.timeout), "no bottle has a DXMT row")
+        let row = (0..<rows.count).map { rows.element(boundBy: $0) }.first { $0.isEnabled && $0.value as? Int == 0 }
+        return try XCTUnwrap(row, "no bottle's DXMT row can be turned on")
     }
 
     /// The sample's recent builds of main by the start of their titles:

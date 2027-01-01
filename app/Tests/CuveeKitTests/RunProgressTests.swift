@@ -84,7 +84,7 @@ private func steps(of job: Job) async throws -> [String] {
 
 @Test @MainActor func aRestoreSaysSo() async throws {
     let model = await model()
-    await model.restore(preview, in: .dxmt)
+    await model.putBack(preview, in: .dxmt)
     #expect(model.runJobs.map(\.title) == ["Restore DXMT"])
 }
 
@@ -93,7 +93,7 @@ private func steps(of job: Job) async throws -> [String] {
     #expect(model.history.isEmpty)
     model.setSelected(true, zzz, in: .wine)
     await model.apply()
-    await model.restore(preview, in: .dxmt)
+    await model.putBack(preview, in: .dxmt)
     #expect(model.history.map(\.id) == [0, 1])
     #expect(model.history.map { $0.jobs.map(\.title) } == [["GPU identity"], ["Restore DXMT"]])
     guard case .finished(let tally) = model.run else {

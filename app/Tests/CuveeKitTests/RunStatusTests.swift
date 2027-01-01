@@ -181,7 +181,7 @@ private let longFailure =
     await model.apply()
     let runner = try #require(model.runners.first { $0.path == preview })
     let blocker = try #require(runner.blockers.first)
-    #expect(!model.canRestore(runner: runner, in: .wine))
+    #expect(!model.canTurnOff(.runner(runner), in: .wine))
     #expect(model.hasRestore(runner: runner, in: .wine))
     #expect(model.restoreWaits(runner: runner) == blocker.message)
 }

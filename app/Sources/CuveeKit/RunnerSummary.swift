@@ -41,7 +41,9 @@ extension AppModel {
         let bottleRows = pageBottles(on: runner).reduce(0) { count, bottle in
             count + PatchSection.allCases.filter { isSelected(bottle.path, in: $0) }.count
         }
-        return ownRows + bottleRows + (isPutBackQueued(on: runner) ? 1 : 0)
+        let shown = Set([runner.path] + pageBottles(on: runner).map(\.path))
+        let turnedOff = rowsTurnedOff.filter { shown.contains($0.target) }.count
+        return ownRows + bottleRows + turnedOff + (isPutBackQueued(on: runner) ? 1 : 0)
     }
 
     /// Whether the runner's reading, or a bottle on its page as the runner
@@ -118,15 +120,18 @@ extension AppModel {
     }
 
     /// What a runner's Wine state means for the user, where the badge
-    /// alone is terse. An earlier tool's identity names the card applying
-    /// moves it to: the one picked, or with none, the one it holds.
+    /// alone is terse, and what the button beside it does. An earlier tool's
+    /// identity names the card that moves it to: the one picked, or with none,
+    /// the one it holds.
     public func wineNote(of runner: Runner) -> String? {
         switch runner.wine {
         case .patchedEarlierIdentity:
-            "Patched by the earlier scripts (driver \(Self.earlierScriptsDriver)). Applying moves it to the "
+            "Patched by the earlier scripts (driver \(Self.earlierScriptsDriver)). \(Self.switchUpdateEarlier) moves it to the "
                 + "\(card(for: runner).title) with driver \(Self.cuveeDriver)."
-        case .partlyPatched: "Some of its files are patched and others not. Applying finishes the job."
-        case .patchedUnsigned: "Patched, but not signed: CrossOver cannot load it. Apply signs it."
+        case .partlyPatched:
+            "Some of its files are patched and others not. \(Self.switchUpdatePartly) patches the rest."
+        case .patchedUnsigned:
+            "Patched, but not signed: CrossOver cannot load it. \(Self.switchUpdateUnsigned) makes it load."
         default: nil
         }
     }

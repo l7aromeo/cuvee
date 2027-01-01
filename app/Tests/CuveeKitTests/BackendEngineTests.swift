@@ -186,7 +186,7 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
     #expect(model.bottles.map(\.identity) == [.set])
 
     // No Wine reports the identity, so restoring takes it out of the bottle.
-    await model.restore(world.crossOver, in: .wine)
+    await model.restoreAll(of: try #require(model.runners.first))
 
     let bottleLines = model.log.map(\.text).filter { $0.hasPrefix("Bottle Games") }
     #expect(
@@ -271,7 +271,7 @@ private func isFailure(_ error: any Error, containing text: String) -> Bool {
 
     model.setSelected(true, world.yaagl, in: .wine)
     await model.apply()
-    await model.restore(world.yaagl, in: .wine)
+    await model.putBack(world.yaagl, in: .wine)
 
     #expect(!model.log.contains { $0.text.contains("cannot be part of a job") })
     #expect(model.results[ResultKey(.wine, world.yaagl)] != nil)
@@ -977,7 +977,7 @@ private struct StampedEngine: PatchEngine {
     #expect(model.chosenGPTKVersion(for: runner) == madeUpVersion)
     #expect(
         model.eligibility(of: runner, in: .gptk)
-            == .redo("Already has 4.0 beta 3. Ticking it installs it again from scratch."))
+            == .redo("Already has 4.0 beta 3."))
 }
 
 private func current(_ source: GptkSource, version: String?) -> GptkFolder {

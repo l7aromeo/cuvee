@@ -53,6 +53,16 @@ public enum PatchState: Sendable, Hashable {
     case anotherVersion(reason: String)
     /// None of the files exists.
     case missing
+
+    /// True while some of the patch is there, whole or not: games may use it,
+    /// and the originals can be put back. What another version wrote, this
+    /// one can't take out.
+    public var isInPlace: Bool {
+        switch self {
+        case .patched, .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned: true
+        case .original, .unsupported, .anotherVersion, .missing: false
+        }
+    }
 }
 
 /// Something that stops the engine from writing to an install right now.

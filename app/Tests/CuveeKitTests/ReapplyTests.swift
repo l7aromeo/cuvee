@@ -27,13 +27,13 @@ import Testing
     let yaagl = try #require(model.runners.first { $0.path == Sample.yaagl })
     #expect(
         model.eligibility(of: yaagl, in: .wine)
-            == .redo("Already reports the RTX 4090. Ticking it patches it again from scratch."))
+            == .redo("Already reports the RTX 4090."))
 }
 
 @Test @MainActor func aBottleWithItsIdentitySaysTickingItSetsItAgain() async throws {
     let model = await loaded(.typical)
     let bottle = try #require(model.bottles.first { $0.name == "D3DMetal" })
-    #expect(model.eligibility(of: bottle, in: .wine) == .redo("Identity already set. Ticking it sets it again."))
+    #expect(model.eligibility(of: bottle, in: .wine) == .redo("Identity already set."))
 }
 
 @Test @MainActor func dxmtAtTheChosenBuildSaysTickingItInstallsItAgain() async throws {
@@ -42,7 +42,7 @@ import Testing
     await model.loadDXMTBuilds()
     let runner = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
     #expect(model.chosenDXMTBuild(for: runner)?.shortName == "v0.80")
-    let sentence = "Already has v0.80. Ticking it installs it again from scratch."
+    let sentence = "Already has v0.80."
     #expect(model.eligibility(of: runner, in: .dxmt) == .redo(sentence))
 }
 

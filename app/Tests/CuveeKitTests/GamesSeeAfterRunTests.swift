@@ -82,7 +82,7 @@ private func dxmtNVAPICard(_ seen: Loadable<GamesSee>?) -> String? {
     await model.refresh()
     model.setSelected(true, preview, in: .wine)
     await model.apply()
-    await model.restore(preview, in: .dxmt)
+    await model.putBack(preview, in: .dxmt)
     let bottle = try #require(model.bottles.first { $0.backend == .dxmt })
     let runner = try #require(model.runners.first { $0.path == preview })
     // DXMT as it ships tells the RTX 4090; Cuvee's DXMT tells the picked

@@ -131,7 +131,7 @@ import Testing
     #expect(model.statusLabel(of: crossOver) == "Patched")
     #expect(
         model.eligibility(of: crossOver, in: .wine)
-            == .redo("Already reports the RTX 5090. Ticking it patches it again from scratch."))
+            == .redo("Already reports the RTX 5090."))
 }
 
 @Test @MainActor func aJobOnARunnerWithNoPickCarriesTheCardItsWineIsPatchedAs() async throws {
@@ -172,7 +172,7 @@ import Testing
     #expect(model.picks[Sample.crossOverPreview] == nil)
     #expect(
         model.wineNote(of: preview)
-            == "Patched by the earlier scripts (driver 621.24). Applying moves it to the RTX 5090 with driver 999.99.")
+            == "Patched by the earlier scripts (driver 621.24). Update moves it to the RTX 5090 with driver 999.99.")
     // Picking what it holds is no pick.
     await model.pick(.rtx5090, for: preview)
     #expect(model.picks[Sample.crossOverPreview] == nil)
@@ -194,7 +194,7 @@ import Testing
     #expect(model.card(for: preview) == .rtx4090)
     #expect(
         model.wineNote(of: preview)
-            == "Patched by the earlier scripts (driver 621.24). Applying moves it to the RTX 4090 with driver 999.99.")
+            == "Patched by the earlier scripts (driver 621.24). Update moves it to the RTX 4090 with driver 999.99.")
     #expect(model.isSelected(Sample.crossOverPreview, in: .wine))
     let job = try #require(model.plannedJobs().first)
     #expect(job.card(for: Sample.crossOverPreview) == .rtx4090)
@@ -202,7 +202,7 @@ import Testing
 
 @Test @MainActor func afterRestoreARunnerWithNoPickReportsTheDefaultCardAndQueuesNothing() async throws {
     let model = await loaded(.dxmtD3D12)
-    await model.restore(Sample.crossOver, in: .wine)
+    await model.putBack(Sample.crossOver, in: .wine)
     let crossOver = try runner(model, Sample.crossOver)
     #expect(crossOver.wine == .original)
     #expect(model.card(for: crossOver) == .rtx4090)
@@ -242,7 +242,7 @@ import Testing
     #expect(model.statusLabel(of: crossOver) == "Patched")
     #expect(
         model.eligibility(of: crossOver, in: .wine)
-            == .redo("Already reports the RTX 5090. Ticking it patches it again from scratch."))
+            == .redo("Already reports the RTX 5090."))
 }
 
 @Test @MainActor func aNewPickReadsWhatGamesSeeAgainTowardIt() async throws {
@@ -250,7 +250,7 @@ import Testing
     // RTX 5090: unpicked it reports the 5090 its Wine holds, so DXMT is what
     // to change; with the 4090 picked, Wine is.
     let model = await loaded(.twoCrossOvers)
-    await model.restore(Sample.crossOverPreview, in: .dxmt)
+    await model.putBack(Sample.crossOverPreview, in: .dxmt)
     let preview = try runner(model, Sample.crossOverPreview)
     let before = try #require(model.gamesSee[Sample.crossOverPreview]?.value)
     #expect(before.remedies == [.dxmt])

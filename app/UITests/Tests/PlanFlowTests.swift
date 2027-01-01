@@ -6,7 +6,7 @@ import XCTest
 /// what the What games are told card says Cuvee leaves as it is, and the
 /// notes at a runner page's foot.
 final class PlanFlowTests: UITestCase {
-    /// The runner whose GPU identity is not patched yet, so ticking it
+    /// The runner whose GPU identity is not patched yet, so turning it on
     /// queues a change.
     static let unpatched = "Yaagl ZZZ OS"
     /// What the footer says with that one change queued.
@@ -37,7 +37,7 @@ final class PlanFlowTests: UITestCase {
 
     func testReviewShowsTheQueuedChangeAndReturnAppliesFromIt() throws {
         let app = try launchListed()
-        try tickGPUIdentity(of: Self.unpatched, in: app)
+        try turnOnGPUIdentity(of: Self.unpatched, in: app)
         app.buttons.labeled("Review…").click()
         let sheet = app.sheets.firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: Self.timeout))
@@ -49,36 +49,42 @@ final class PlanFlowTests: UITestCase {
 
     func testReturnOnThePageAppliesNothing() throws {
         let app = try launchListed()
-        try tickGPUIdentity(of: Self.unpatched, in: app)
+        try turnOnGPUIdentity(of: Self.unpatched, in: app)
         app.typeKey(.return, modifierFlags: [])
         XCTAssertFalse(app.staticTexts.showing(Self.changed).waitForExistence(timeout: Self.returnGrace))
         XCTAssertTrue(app.staticTexts.showing(Self.queued).exists)
     }
 
-    // MARK: - Restore
+    // MARK: - Turning a row off
 
-    /// Restore Original runs at once, without Apply, and the row then says
-    /// whose files are back and offers it no more.
-    func testRestoreOriginalRunsAtOnceAndSaysWhatIsBack() throws {
+    /// A row that is on is queued to go back by its switch, which takes that
+    /// back too; Apply puts the original back, and the row says whose it is.
+    func testARowTurnedOffGoesBackWithApplyAndSaysWhatIsBack() throws {
         let app = try launchListed()
-        try tickGPUIdentity(of: Self.unpatched, in: app)
+        try turnOnGPUIdentity(of: Self.unpatched, in: app)
         app.buttons.labeled("Apply").click()
         XCTAssertTrue(app.staticTexts.showing(Self.changed).waitForExistence(timeout: Self.timeout))
-        let restore = app.buttons.labeled("Restore Original GPU identity")
-        XCTAssertTrue(restore.waitForExistence(timeout: Self.timeout), "a patched row offers no Restore Original")
-        restore.click()
+        let toggle = rowSwitch(AccessibilityID.identitySwitch, in: app)
+        XCTAssertTrue(wait { toggle.isEnabled && toggle.value as? Int == 1 }, "a patched row does not read on")
+        let goes = app.staticTexts.showing("Queued to report the Apple GPU again, putting back Yaagl's own files.")
+        for (on, footer) in [(0, Self.queued), (1, "No changes queued"), (0, Self.queued)] {
+            clickInView(toggle, in: app)
+            XCTAssertTrue(wait { toggle.value as? Int == on }, "the switch does not turn")
+            XCTAssertTrue(app.staticTexts.showing(footer).waitForExistence(timeout: Self.timeout), "no \(footer)")
+            XCTAssertEqual(goes.exists, on == 0, "the row's line does not follow its switch")
+        }
+        app.buttons.labeled("Apply").click()
         XCTAssertTrue(
             app.staticTexts.showing("Yaagl's own Wine files are back.").waitForExistence(timeout: Self.timeout),
             "the row does not say what is back")
-        XCTAssertTrue(
-            restore.waitForNonExistence(timeout: Self.timeout), "Restore Original is offered with nothing to restore")
+        XCTAssertEqual(toggle.value as? Int, 0, "the row reads on with the original back")
     }
 
     // MARK: - Activity
 
     func testARunsLogStaysOpenAcrossTheLogAndKeepsItsLinesAfterClearLog() throws {
         let app = try launchListed()
-        try tickGPUIdentity(of: Self.unpatched, in: app)
+        try turnOnGPUIdentity(of: Self.unpatched, in: app)
         app.buttons.labeled("Apply").click()
         XCTAssertTrue(app.staticTexts.showing(Self.changed).waitForExistence(timeout: Self.timeout))
         app.buttons.labeled("Activity").click()
@@ -103,7 +109,7 @@ final class PlanFlowTests: UITestCase {
 
     func testARedoThatChangesNothingSaysSoInItsRunsLog() throws {
         let app = try launchListed()
-        try tickGPUIdentity(of: Self.patched, in: app)
+        try patchGPUIdentityAgain(of: Self.patched, in: app)
         app.buttons.labeled("Apply").click()
         app.buttons.labeled("Activity").click()
         let show = app.disclosureTriangles.labeled("Show log")
