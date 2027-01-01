@@ -48,6 +48,27 @@ extension VerticalAlignment {
     fileprivate static let switchTitle = VerticalAlignment(SwitchTitle.self)
 }
 
+/// The space between a switch and its text.
+private let switchGap: CGFloat = 8
+
+/// Sets a switch that belongs to the one above it in to where that one's text
+/// starts: past a switch, as wide as macOS draws it, and its gap.
+struct UnderSwitchTitle<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(alignment: .switchTitle, spacing: switchGap) {
+            // Only its width counts: hidden, it takes no click and is not
+            // read out.
+            Toggle("", isOn: .constant(false))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .hidden()
+            content
+        }
+    }
+}
+
 /// A switch with its text: the switch first, so switches line up however
 /// long their texts are, then the title, its info and, at the right, what
 /// the caller adds. Lines under it start where the title does.
@@ -64,7 +85,7 @@ struct SwitchRow<Trailing: View, Lines: View>: View {
     @ViewBuilder let lines: Lines
 
     var body: some View {
-        HStack(alignment: .switchTitle, spacing: 8) {
+        HStack(alignment: .switchTitle, spacing: switchGap) {
             Toggle(title, isOn: $isOn)
                 .labelsHidden()
                 .toggleStyle(.switch)

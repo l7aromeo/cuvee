@@ -475,9 +475,13 @@ struct FixesAndFeaturesRow: View {
             Text(Self.title).font(PageType.body).foregroundStyle(Palette.ink)
                 .padding(.vertical, 2)
             ForEach(sections, id: \.self) { section in
-                // Pacing sits under multi frame generation, a step further in.
-                RunnerSwitch(model: model, runner: runner, section: section)
-                    .padding(.leading, section == .framePacing ? 44 : 22)
+                let row = RunnerSwitch(model: model, runner: runner, section: section)
+                Group {
+                    // Pacing belongs to multi frame generation, so it sits
+                    // under that one's text.
+                    if section == .framePacing { UnderSwitchTitle { row } } else { row }
+                }
+                .padding(.leading, 22)
             }
         }
         .padding(.horizontal, 16)
