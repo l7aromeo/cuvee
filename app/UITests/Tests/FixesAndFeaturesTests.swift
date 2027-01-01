@@ -494,7 +494,11 @@ final class FixesAndFeaturesTests: UITestCase {
         XCTAssertEqual(badge.value as? String, "Default", "the pacing badge")
         let generation = row.descendants(matching: .any).identified(Self.frameGeneration.toggle)
         XCTAssertGreaterThan(toggle.frame.minY, generation.frame.minY, "pacing does not sit under frame generation")
-        XCTAssertGreaterThan(toggle.frame.minX, generation.frame.minX, "pacing is not set in under frame generation")
+        // Its chips start where its text does.
+        let chips = row.descendants(matching: .any).identified(AccessibilityID.frameGenerationReach)
+        XCTAssertEqual(
+            toggle.frame.minX, chips.frame.minX, accuracy: Self.edgeSlack,
+            "pacing does not start where frame generation's text does")
         clickInView(toggle, in: app)
         let line = row.descendants(matching: .any).identified(AccessibilityID.framePacingLine)
         XCTAssertTrue(
