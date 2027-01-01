@@ -40,10 +40,21 @@ public enum AccessibilityID {
     /// A runner's Direct3D 12 switch. Its label, Direct3D 12, is also the
     /// text of its title beside it, which a search by label finds as well.
     public static let dxmtD3D12Switch = "runner-page.dxmt-d3d12"
+    /// A runner's GPU identity, GPTK and DXMT switches. Each is also found by
+    /// its label, which its title beside it reads too.
+    public static let identitySwitch = "runner-page.identity"
+    public static let gptkSwitch = "runner-page.gptk"
+    public static let dxmtSwitch = "runner-page.dxmt"
+    /// A bottle's GPTK and DXMT switches: one of each for every bottle of
+    /// that backend.
+    public static let bottleGPTKSwitch = "runner-page.bottle-gptk"
+    public static let bottleDXMTSwitch = "runner-page.bottle-dxmt"
+    /// The button in a row's info that does the row again from scratch.
+    public static let rowAgain = "runner-page.row-again"
     /// A CrossOver's Fixes and features row in its Components card,
-    /// holding everything the row shows. The rows with a checkbox have no
-    /// such container, which would be found as a second checkbox of the
-    /// same name.
+    /// holding everything the row shows. The rows with a switch of their own
+    /// have no such container, which would be found as a second switch of
+    /// the same name.
     public static let fixesAndFeaturesRow = "runner-page.fixes-and-features"
     /// A CrossOver's switch that hides WINELOADER from games, in its Fixes and
     /// features row.
@@ -105,8 +116,8 @@ public enum AccessibilityID {
     public static let frameGenerationWarning = "runner-page.frame-generation-warning"
     /// A note under that switch: the card games need for 3x and 4x, or DLSS.
     public static let frameGenerationNote = "runner-page.frame-generation-note"
-    /// The button beside a Fixes and features switch's badge where its patch
-    /// is in place but not whole or not this version's.
+    /// The button beside a switch's badge where its patch is in place but not
+    /// whole, not this version's or not what is picked.
     public static let switchUpdate = "runner-page.switch-update"
     /// The line under a Fixes and features switch naming a file of a build
     /// Cuvee does not support, which the switch leaves as shipped.

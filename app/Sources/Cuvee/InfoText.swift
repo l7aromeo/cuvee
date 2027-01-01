@@ -1,6 +1,6 @@
 import CuveeKit
 
-/// What each checkbox changes on disk and how to undo it, in plain words.
+/// What each switch changes on disk and how to undo it, in plain words.
 /// Shown by the info button beside it.
 enum InfoText {
     static func wine(_ kind: RunnerKind) -> String {
@@ -16,9 +16,9 @@ enum InfoText {
             \(cardPick)
 
             The original files are kept in ~/Library/Application Support/Cuvee, once, before the first \
-            change. Restore Original puts them back at once, however often the card changed since; a \
-            bottle keeps the card name while another CrossOver still reports it. Updating CrossOver \
-            also replaces the patched files.
+            change. Turning it off puts them back, however often the card changed since; a bottle keeps \
+            the card name while another CrossOver still reports it. Updating CrossOver also replaces \
+            the patched files.
             """
         case .yaagl:
             """
@@ -37,10 +37,10 @@ enum InfoText {
 
             \(cardPick)
 
-            Quit the edition before Apply or Restore Original. That puts back its Wine's original \
-            libraries at once, however often the card changed since: they are kept in \
-            ~/Library/Application Support/Cuvee, once, before the first change. It also removes every \
-            setting Cuvee added, leaving your own settings as they were. Use it if a game misbehaves.
+            Quit the edition before Apply. Turning it off puts back its Wine's original libraries, \
+            however often the card changed since: they are kept in ~/Library/Application Support/Cuvee, \
+            once, before the first change. It also removes every setting Cuvee added, leaving your own \
+            settings as they were. Turn it off if a game misbehaves.
             """
         }
     }
@@ -93,8 +93,8 @@ enum InfoText {
         before each use, so installing one again downloads nothing.
 
         Before the first install, CrossOver's own copy is kept in ~/Library/Application Support/Cuvee. \
-        Restore Original puts it back at once, whichever toolkits were installed since. A copy \
-        another tool had already replaced is not CrossOver's own and is not kept.
+        Turning it off puts that back, whichever toolkits were installed since. A copy another tool \
+        had already replaced is not CrossOver's own and is not kept.
         """
 
     static let gptkTerms = """
@@ -106,13 +106,13 @@ enum InfoText {
     static let gptkBottle = """
         Copies GPTK's nvapi64.dll and nvngx.dll into this bottle and makes the bottle trust Cuvee's \
         certificate, for games that check the DLL in system32. Copies them from the CrossOver whose page \
-        it is ticked on, which needs Cuvee's GPTK.
+        this is, which needs Cuvee's GPTK.
 
         On macOS 26 or later it also turns DLSS on, as CrossOver's own setting does \
         (D3DM_ENABLE_METALFX=1 and DXMT_ENABLE_NVEXT=1), unless the bottle sets it itself. Without it \
         D3DMetal reports an AMD card.
 
-        The files they replace are kept. Restore Original puts them back and turns DLSS off only \
+        The files they replace are kept. Turning it off puts them back, and turns DLSS off only \
         where Cuvee turned it on.
         """
 
@@ -305,12 +305,12 @@ enum InfoText {
         for Intel bottles only, so Arm bottles get none. Until a DXMT change is queued, the switch shows whether Direct3D 12 is installed now; turning it the other \
         way queues DXMT on this runner.
 
-        Restore Original puts back what the runner shipped with.
+        Turning DXMT off takes it away too, and puts back what the runner shipped with.
         """
 
-    /// What installing DXMT does, and what Restore puts back: the runner's
-    /// own DXMT where it can, nothing where an earlier tool's build was
-    /// replaced, which the row's own note explains.
+    /// What installing DXMT does, and what turning it off puts back: the
+    /// runner's own DXMT where it can, nothing where an earlier tool's build
+    /// was replaced, which the row's line explains.
     static func dxmtInstall(restorable: Bool) -> String {
         let replaces = """
             Replaces the DXMT files inside the runner (lib/dxmt for CrossOver, the dxmt folder and Wine's \
@@ -323,7 +323,7 @@ enum InfoText {
         guard restorable else { return replaces }
         return replaces
             + "\n\nThe runner's own files are kept in ~/Library/Application Support/Cuvee before the first install. "
-            + "Restore Original puts them back at once, whichever builds were installed since."
+            + "Turning it off puts them back, whichever builds were installed since."
     }
 
     static let dxmtBottle = """
@@ -332,7 +332,7 @@ enum InfoText {
         (DXMT_ENABLE_NVEXT=1) unless the bottle sets it itself. Games that look these DLLs up by path \
         then find DXMT's. An Arm bottle gets the Arm DLLs, once that CrossOver's DXMT has them.
 
-        Restore Original puts back what DXMT's copies replaced, leaves GPTK's, and turns the \
+        Turning it off puts back what DXMT's copies replaced, leaves GPTK's, and turns the \
         extension off only where Cuvee turned it on.
         """
 }

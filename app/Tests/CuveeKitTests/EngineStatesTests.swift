@@ -78,7 +78,7 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
         engine: ScriptedEngine(unavailableSections: reasons), sessionStore: MemorySessionStore(), isSampleData: true)
 
     for section in [PatchSection.gptk, .dxmt] {
-        #expect(model.canRestore(runner: gptkRunner, in: section) == !unavailable)
+        #expect(model.canTurnOff(.runner(gptkRunner), in: section) == !unavailable)
     }
     for section in [PatchSection.gptk, .dxmt] {
         #expect(model.canRestore(bottle: bottle, in: section) == !unavailable)
@@ -96,7 +96,7 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
 @Test(arguments: [PatchState.patched, .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned])
 @MainActor func statesWithAPatchCanBeRestored(_ state: PatchState) async {
     let model = AppModel(engine: ScriptedEngine(), sessionStore: MemorySessionStore(), isSampleData: true)
-    #expect(model.canRestore(runner: runner(state, at: "/A.app"), in: .wine))
+    #expect(model.canTurnOff(.runner(runner(state, at: "/A.app")), in: .wine))
 }
 
 @Test @MainActor func blockerShowsTheEngineSentenceAsItIs() async {
@@ -105,7 +105,7 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
     let sentence = "CrossOver Preview: could not check whether it is running (ps failed). Try again."
     blocked.blockers = [Blocker(.cannotCheckRunning, sentence)]
     #expect(model.eligibility(of: blocked, in: .wine) == .unavailable(sentence))
-    #expect(!model.canRestore(runner: blocked, in: .wine))
+    #expect(!model.canTurnOff(.runner(blocked), in: .wine))
 }
 
 // MARK: - Bottles in Wine jobs
@@ -132,7 +132,7 @@ private final class ScriptedEngine: PatchEngine, @unchecked Sendable {
         outcomes: [.done, .refused(kept), .refused(kept), .refused(kept)])
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
-    await model.restore(restoring.path, in: .wine)
+    await model.putBack(restoring.path, in: .wine)
     #expect(
         engine.jobs == [
             .restoreWineIdentity(
@@ -168,7 +168,7 @@ private enum Mixed {
     static let crossOver = runner(.original, at: "/A.app")
     static let yaagl = Runner(
         kind: .yaagl, name: "Yaagl OS", path: URL(filePath: "/Support/Yaagl OS", directoryHint: .isDirectory),
-        version: nil, wine: .original)
+        version: nil, wine: .patched)
     static func bottle(_ name: String, _ kind: RunnerKind) -> Bottle {
         Bottle(
             name: name, path: URL(filePath: "/bottles/\(name)", directoryHint: .isDirectory), runner: kind,
@@ -200,7 +200,7 @@ private enum Mixed {
 
 @Test @MainActor func restoringYaaglNamesNoBottles() async {
     let (model, engine) = await Mixed.model()
-    await model.restore(Mixed.yaagl.path, in: .wine)
+    await model.putBack(Mixed.yaagl.path, in: .wine)
     #expect(engine.jobs == [.restoreWineIdentity(runner: Mixed.yaagl.path, bottles: [])])
 }
 
@@ -241,7 +241,7 @@ private func yaagl(
     #expect(runner.wineDetails == ["dxmt.conf: Keeps your own value for dxgi.customDeviceId, dxgi.customDeviceDesc."])
     let model = AppModel(engine: ScriptedEngine(), sessionStore: MemorySessionStore(), isSampleData: true)
     #expect(model.eligibility(of: runner, in: .wine) == model.eligibility(of: yaagl(.patched), in: .wine))
-    #expect(model.canRestore(runner: runner, in: .wine))
+    #expect(model.canTurnOff(.runner(runner), in: .wine))
 }
 
 @Test func partsThatMatchTheSummarySayNothing() {

@@ -93,7 +93,7 @@ func aBottlesGPTKFilesReadAsOneState(_ bottle: Bottle, _ files: PatchState) {
     let (model, shown) = try await shown(bottle(.patched, .patched, .patched))
     #expect(
         model.eligibility(of: shown, in: .gptk, on: try page(model))
-            == .redo("Already has GPTK's files. Ticking it copies them again."))
+            == .redo("Already has GPTK's files."))
 }
 
 @Test @MainActor func aBottleWithNoneOfThemCanBeSetUp() async throws {

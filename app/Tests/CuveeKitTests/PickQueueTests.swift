@@ -420,7 +420,7 @@ private func previewDXMT(_ state: ComponentState, d3d12: Bool = false) -> @Senda
     model.pickDXMTBuild(try build("f0f9000").id, for: page)
     #expect(
         model.eligibility(of: page, in: .dxmt)
-            == .redo("Already has f0f9000. Ticking it installs it again from scratch."))
+            == .redo("Already has f0f9000."))
 }
 
 // MARK: - Checks of the disk

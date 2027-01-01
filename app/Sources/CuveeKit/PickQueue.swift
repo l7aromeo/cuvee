@@ -14,11 +14,13 @@ struct PickState: Equatable {
 /// the footer. A GPTK or DXMT picker resting on its default queues nothing,
 /// whatever the runner has. A pick that goes back unticks the row, but only
 /// when a pick ticked it: a card pick back to the card before it, a version
-/// or build pick back to the default.
+/// or build pick back to the default. A pick on a row turned off keeps it
+/// after all, with what is picked.
 extension AppModel {
     /// Picks the card `runner` reports and queues the change when it
     /// differs from what is on disk. Shared with ``pick(_:for:)``.
     func queueCardPick(for runner: Runner, from before: PickState) {
+        takeBackTurnedOff(ResultKey(.wine, runner.path))
         queuePick(in: .wine, of: runner, from: before)
         queueDXMTForIdentity(of: runner)
     }
@@ -28,6 +30,7 @@ extension AppModel {
     public func pickGPTKVersion(_ id: String?, for runner: Runner) {
         guard pageWaits(of: runner) == nil, id != gptkPickerChoice(of: runner) else { return }
         let before = pickState(of: ResultKey(.gptk, runner.path))
+        takeBackTurnedOff(ResultKey(.gptk, runner.path))
         setGPTKPick(id, for: runner)
         queuePick(in: .gptk, of: runner, from: before)
     }
@@ -37,6 +40,7 @@ extension AppModel {
     public func pickDXMTBuild(_ id: String?, for runner: Runner) {
         guard pageWaits(of: runner) == nil, id != dxmtPickerChoice(of: runner) else { return }
         let before = pickState(of: ResultKey(.dxmt, runner.path))
+        takeBackTurnedOff(ResultKey(.dxmt, runner.path))
         setDXMTPick(id, for: runner)
         queuePick(in: .dxmt, of: runner, from: before)
     }
@@ -47,6 +51,9 @@ extension AppModel {
     /// drops that pick again.
     public func pickDXMTD3D12(_ on: Bool, for runner: Runner) {
         guard canPickDXMTD3D12(for: runner), on != dxmtD3D12Shown(for: runner) else { return }
+        takeBackTurnedOff(ResultKey(.dxmt, runner.path))
+        // With DXMT kept after all, its disk may hold what is asked for.
+        guard on != dxmtD3D12Shown(for: runner) else { return }
         let before = pickState(of: ResultKey(.dxmt, runner.path))
         let held = heldDXMTBuild(of: runner)
         if dxmtPicks[runner.path] == nil, !isSelected(runner.path, in: .dxmt), let held {
@@ -62,6 +69,7 @@ extension AppModel {
     public func chooseDXMTD3D12Build(for runner: Runner) {
         guard pageWaits(of: runner) == nil, dxmtD3D12Build(for: runner) != nil else { return }
         let before = pickState(of: ResultKey(.dxmt, runner.path))
+        takeBackTurnedOff(ResultKey(.dxmt, runner.path))
         takeDXMTD3D12Build(for: runner)
         queuePick(in: .dxmt, of: runner, from: before)
     }

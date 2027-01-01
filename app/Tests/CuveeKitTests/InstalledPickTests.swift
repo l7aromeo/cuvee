@@ -105,11 +105,15 @@ private struct PreviewDXMT: PatchEngine {
     #expect(model.badgeText(of: preview.dxmt, in: .dxmt, of: preview.path, queued: false) == "f0f9000 · v0.80 is older")
 }
 
+/// Its picker shows "Choose a build", so the badge names no build as chosen
+/// before one is.
 @Test @MainActor func anInstalledBuildTheListingDoesNotHoldIsNamedOnItsBadge() async throws {
     let model = await loaded(PreviewDXMT(dxmt: .installed(version: "0123abc")))
     let preview = try preview(model)
     #expect(model.chosenDXMTBuild(for: preview) == (try build("v0.80")))
-    #expect(model.badgeText(of: preview.dxmt, in: .dxmt, of: preview.path, queued: false) == "0123abc · v0.80 chosen")
+    #expect(model.badgeText(of: preview.dxmt, in: .dxmt, of: preview.path, queued: false) == "0123abc")
+    model.pickDXMTBuild(nil, for: preview)
+    #expect(model.badgeText(of: preview.dxmt, in: .dxmt, of: preview.path, queued: true) == "0123abc → v0.80")
 }
 
 @Test @MainActor func aReleasePickedBesideTheInstalledBuildStaysPicked() async throws {

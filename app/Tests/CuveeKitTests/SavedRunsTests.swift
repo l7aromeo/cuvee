@@ -251,7 +251,7 @@ func aLongerLogKeepsItsStartAndEndAroundALineSayingHowManyWentOut(over: Int) thr
         engine: PreviewEngine(scenario: .typical, stepDelay: .zero), sessionStore: MemorySessionStore(),
         termsStore: MemoryTermsStore(accepted: true), isSampleData: true)
     await model.refresh()
-    await model.restore(preview, in: .dxmt)
+    await model.putBack(preview, in: .dxmt)
     let record = try #require(model.history.last)
     var lineID = 0
     let back = SavedRun(record).record(id: record.id, nextLineID: &lineID)
@@ -376,7 +376,7 @@ private func oneRun(on model: AppModel) async {
     await model.savedRunsRead()
     #expect(store.runs == model.history.map(SavedRun.init))
     #expect(store.runs.count == 2)
-    await model.restore(preview, in: .dxmt)
+    await model.putBack(preview, in: .dxmt)
     await model.savedRunsRead()
     #expect(store.runs == model.history.map(SavedRun.init))
     #expect(store.runs.count == 3)
@@ -531,7 +531,7 @@ private struct ChattyEngine: PatchEngine {
     let engine = ChattyEngine(inner: PreviewEngine(scenario: .typical, stepDelay: .zero), lines: SavedRunLimits.lines)
     let model = await model(MemoryRunStore(), engine: engine)
     await oneRun(on: model)
-    await model.restore(preview, in: .dxmt)
+    await model.putBack(preview, in: .dxmt)
     for run in model.history {
         #expect(run.lines.count == SavedRunLimits.lines)
         #expect(run.lines.contains { $0.text.hasSuffix(" lines left out") })

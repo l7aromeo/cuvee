@@ -66,7 +66,7 @@ private func loaded(
 @Test @MainActor func restoreOriginalsIsOneRunWithOneOutcome() async throws {
     let model = await loaded(PreviewEngine(scenario: .typical, stepDelay: .zero))
     let runner = try #require(model.runners.first { $0.path == preview })
-    let restorable = model.sections(of: runner).filter { model.canRestore(runner: runner, in: $0) }
+    let restorable = model.sections(of: runner).filter { model.canTurnOff(.runner(runner), in: $0) }
     #expect(restorable.count >= 2, "restorable: \(restorable)")
     await model.restoreAll(of: runner)
     #expect(finishedLines(model).count == 1)
@@ -86,7 +86,7 @@ private func loaded(
 @Test(waitLimit) @MainActor func cancellingRestoreOriginalsEndsAllOfIt() async throws {
     let model = await loaded(PreviewEngine(scenario: .typical, stepDelay: .milliseconds(60)))
     let runner = try #require(model.runners.first { $0.path == preview })
-    let restorable = model.sections(of: runner).filter { model.canRestore(runner: runner, in: $0) }
+    let restorable = model.sections(of: runner).filter { model.canTurnOff(.runner(runner), in: $0) }
     let last = try #require(restorable.last)
     let all = Task { await model.restoreAll(of: runner) }
     try await until { model.run.isRunning }

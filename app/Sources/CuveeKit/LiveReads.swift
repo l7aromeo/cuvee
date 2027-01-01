@@ -107,7 +107,10 @@ extension AppModel {
                 return runner.blockers.first?.message
             }
         }
-        return runners.filter(isPutBackQueued(on:)).compactMap(\.blockers.first?.message).first
+        let goBack = runners.filter { runner in
+            isPutBackQueued(on: runner) || rowsTurnedOff.contains { $0.target == runner.path }
+        }
+        return goBack.compactMap(\.blockers.first?.message).first
     }
 
     // MARK: - The network and the lists

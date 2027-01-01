@@ -30,7 +30,7 @@ private func model(
 private func twoRuns(on model: AppModel) async {
     model.setSelected(true, zzz, in: .wine)
     await model.apply()
-    await model.restore(preview, in: .dxmt)
+    await model.putBack(preview, in: .dxmt)
 }
 
 @Test @MainActor func eachRunKeepsOnlyTheLinesWrittenWhileItRan() async throws {
@@ -40,7 +40,7 @@ private func twoRuns(on model: AppModel) async {
     await model.apply()
     let second = try #require(model.log.firstIndex { $0.text.hasPrefix("Finished") }) + 1
     let betweenRuns = model.log.count
-    await model.restore(preview, in: .dxmt)
+    await model.putBack(preview, in: .dxmt)
     #expect(model.history.count == 2)
     let lines = model.history.map(\.lines)
     #expect(lines[0] == Array(model.log[first..<second]))

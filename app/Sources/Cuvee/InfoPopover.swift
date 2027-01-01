@@ -1,11 +1,22 @@
 import SwiftUI
 
+/// A button in an info popover: what it says it does, and what it does.
+struct InfoAction {
+    let title: String
+    let says: String
+    let identifier: String
+    let run: () -> Void
+}
+
 /// An info button's text in its popover: whole where the screen has room for
 /// it, else as tall as the screen allows and scrolling. macOS keeps a popover
 /// on the screen, but the end of one taller than that lies behind the Dock.
 struct InfoPopover: View {
+    @Environment(\.dismiss) private var dismiss
     let text: String
     let details: [String]
+    /// A button under those facts, for what is needed next to never.
+    var action: InfoAction? = nil
 
     /// The width a text reads well at.
     private static let width: CGFloat = 340
@@ -25,6 +36,15 @@ struct InfoPopover: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(details.enumerated()), id: \.offset) { _, detail in
                 Text(detail).foregroundStyle(Palette.ink)
+            }
+            if let action {
+                Text(action.says).foregroundStyle(Palette.ink)
+                Button(action.title) {
+                    dismiss()
+                    action.run()
+                }
+                .controlSize(.small)
+                .accessibilityIdentifier(action.identifier)
             }
             Text(text).foregroundStyle(details.isEmpty ? Palette.ink : Palette.secondaryInk)
         }

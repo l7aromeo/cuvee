@@ -130,7 +130,7 @@ private func model(
         model.eligibility(
             of: bottle(parts: parts((.original, nil), (.original, nil))), in: .dxmt,
             on: model.page(Sample.crossOverPreview))
-            == .unavailable("Copies Cuvee's DXMT from CrossOver Preview: tick DXMT in Components first."))
+            == .unavailable("Copies Cuvee's DXMT from CrossOver Preview: turn on DXMT in Components first."))
 }
 
 @Test @MainActor func aCrossOverTickedForDXMTWithABuildLetsTheBottleGo() async {
@@ -191,7 +191,7 @@ private func model(
         model.eligibility(
             of: bottle(parts: parts((.patched, .dxmt), (.patched, .dxmt))), in: .dxmt,
             on: model.page(Sample.crossOverPreview))
-            == .redo("Already has DXMT's NVIDIA DLLs. Ticking it copies them again."))
+            == .redo("Already has DXMT's NVIDIA DLLs."))
 }
 
 // MARK: - The NVIDIA extension
@@ -204,7 +204,7 @@ private func model(
     #expect(
         model.nvidiaExtensionNote(of: bottle(nvidiaExtension: true)) == "NVIDIA extension on in this bottle's settings."
     )
-    #expect(model.nvidiaExtensionNote(of: bottle()) == "Ticking it also turns on DXMT's NVIDIA extension.")
+    #expect(model.nvidiaExtensionNote(of: bottle()) == "Turning it on also turns on DXMT's NVIDIA extension.")
 }
 
 /// A CrossOver with Cuvee's DXMT, the bottles given, no DXMT build listed,
@@ -460,7 +460,7 @@ private final class BottleBridge: CuveeEngine, @unchecked Sendable {
     #expect(model.nvidiaExtensionNote(of: games) == AppModel.nvidiaExtensionOwn)
     #expect(model.canRestore(bottle: games, in: .dxmt))
 
-    await model.restore(games.path, in: .dxmt)
+    await model.putBack(games.path, in: .dxmt)
     games = try #require(model.bottles.first { $0.path == dxmtBottlePath })
     #expect(games.dxmtFiles == .original)
     #expect(model.nvidiaExtensionNote(of: games) == AppModel.nvidiaExtensionOwn)
@@ -475,7 +475,7 @@ private final class BottleBridge: CuveeEngine, @unchecked Sendable {
     await model.apply()
     var games = try #require(model.bottles.first)
     #expect(model.nvidiaExtensionNote(of: games) == AppModel.nvidiaExtensionAdded)
-    await model.restore(dxmtBottlePath, in: .dxmt)
+    await model.putBack(dxmtBottlePath, in: .dxmt)
     games = try #require(model.bottles.first)
     #expect(!games.nvidiaExtension)
 }

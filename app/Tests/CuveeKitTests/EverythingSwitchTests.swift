@@ -324,12 +324,15 @@ private let beyondApples = ComponentState.stock(version: "4.0 beta 5")
     var newer = whole
     newer.gptk = beyondApples
     let (model, _) = await page([newer], bottles(whole: true))
-    #expect(try line(model) == "Everything here is on and up to date.")
+    let stays = "CrossOver's own Game Porting Toolkit is newer than what Cuvee would install, so it stays."
+    #expect(try line(model) == "Everything else is on and up to date. \(stays)")
+    #expect(try !model.rowShown(.gptk, of: .runner(runner(model))))
     try slide(true, model)
     #expect(model.tickedCount == 0)
     let some = [bottle("One", .d3dmetal, whole: true), bottle("Two", .d3dmetal)]
     let (without, _) = await page([newer], some)
-    #expect(try line(without) == "Everything else is on and up to date. 1 can't be turned on; it says why.")
+    #expect(
+        try line(without) == "Everything else is on and up to date. \(stays) 1 can't be turned on; it says why.")
 }
 
 /// Signed out nothing tells that it is newer, so GPTK is ticked with the
@@ -345,8 +348,9 @@ private let beyondApples = ComponentState.stock(version: "4.0 beta 5")
     #expect(try isOn(model))
     #expect(
         try line(model)
-            == "Queued: GPU identity, 5 switches, DXMT and 1 bottle. Apply makes the changes. "
-            + "4 can't be turned on; each says why.")
+            == "Queued: GPU identity, 5 switches, DXMT and 1 bottle. Apply makes the changes. CrossOver's own Game "
+            + "Porting Toolkit is newer than what Cuvee would install, so it stays. 4 can't be turned on; each says why."
+    )
     #expect(!model.plannedJobs().contains { AppModel.section(of: $0) == .gptk })
     // One picked by hand is the user's, older or not.
     model.pickGPTKVersion(earlierGPTK.id, for: try runner(model))
@@ -577,7 +581,7 @@ private let three = Sample.bottleRoot.appending(path: "Three")
 
 /// What the user takes back by hand on a page that was turned on.
 private enum TakenBack: CaseIterable {
-    case bottleRow, queuedSwitch, switchOnDisk
+    case bottleRow, queuedSwitch, switchOnDisk, rowOnDisk
 }
 
 /// Once the user takes one back, nothing is queued by itself any more.
@@ -585,12 +589,15 @@ private enum TakenBack: CaseIterable {
 @MainActor private func aRowTakenBackEndsWhatTheSwitchAskedFor(_ what: TakenBack) async throws {
     var some = fresh
     some.launcherEnv = .patched
+    some.dxmt = whole.dxmt
+    some.dxmtCard = whole.dxmtCard
     let (model, shelf) = await page([some], bottles(whole: false), signedIn: false)
     try slide(true, model)
     switch what {
     case .bottleRow: model.setSelected(false, shelf.bottles[2].path, in: .dxmt, on: Sample.crossOver)
     case .queuedSwitch: model.setSwitchShown(false, .cpuFeatures, for: try runner(model))
     case .switchOnDisk: model.setSwitchShown(false, .launcherEnv, for: try runner(model))
+    case .rowOnDisk: model.setRowShown(false, .dxmt, of: .runner(try runner(model)))
     }
     let count = model.tickedCount
     await model.signedIn(with: PreviewEngine.madeUpSession.cookies)
@@ -833,7 +840,7 @@ private enum TakenBack: CaseIterable {
 /// that would change something of its own.
 private enum PageControl: CaseIterable {
     case card, gptkVersion, dxmtBuild, d3d12, d3d12Build, shaderCacheSize, aSwitch, row, bottleRow, remedy
-    case restoreRow, restoreBottleRow, restoreAll
+    case rowAgain, bottleRowAgain, restoreAll
 
     @MainActor func use(_ model: AppModel, _ page: Runner, _ bottle: Bottle) async {
         switch self {
@@ -844,11 +851,11 @@ private enum PageControl: CaseIterable {
         case .d3d12Build: model.chooseDXMTD3D12Build(for: page)
         case .shaderCacheSize: model.pickShaderCacheSize(ShaderCacheSize(mebibytes: 20_480), for: page)
         case .aSwitch: model.setSwitchShown(false, .cpuFeatures, for: page)
-        case .row: model.setSelected(true, page.path, in: .gptk)
-        case .bottleRow: model.setSelected(true, bottle.path, in: .dxmt, on: page.path)
+        case .row: model.setRowShown(false, .gptk, of: .runner(page))
+        case .bottleRow: model.setRowShown(false, .dxmt, of: .bottle(bottle, on: page))
+        case .rowAgain: model.doRowAgain(.gptk, of: .runner(page))
+        case .bottleRowAgain: model.doRowAgain(.dxmt, of: .bottle(bottle, on: page))
         case .remedy: await model.queue(.gpuIdentity, on: page)
-        case .restoreRow: await model.restore(page.path, in: .dxmt)
-        case .restoreBottleRow: await model.restore(bottle.path, in: .dxmt, on: page.path)
         case .restoreAll: await model.restoreAll(of: page)
         }
     }
@@ -900,14 +907,14 @@ private struct PageState: Equatable {
     let (model, _) = await page([whole], bottles(whole: true))
     #expect(try model.pageWaits(of: runner(model)) == nil)
     #expect(try model.restoreWaits(runner: runner(model)) == nil)
-    #expect(try model.canRestore(runner: runner(model), in: .dxmt))
+    #expect(try model.canTurnOff(.runner(runner(model)), in: .dxmt))
     try slide(false, model)
     let page = try runner(model)
     let why = "Everything on this page is queued to be put back. Turn on the switch at the top to keep it."
     #expect(model.pageWaits(of: page) == why)
     #expect(model.waitsForPutBack(on: page) == why)
     #expect(model.restoreWaits(runner: page) == why)
-    #expect(!model.canRestore(runner: page, in: .dxmt))
+    #expect(!model.canTurnOff(.runner(page), in: .dxmt))
     #expect(model.switchHint(.cpuFeatures, for: page) == why)
     #expect(model.dxmtD3D12Hint(for: page) == why)
     #expect(model.eligibility(of: page, in: .wine) == .unavailable(why))

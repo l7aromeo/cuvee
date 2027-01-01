@@ -20,10 +20,11 @@ extension AppModel {
     }
 
     /// The card `runner`'s DXMT NVAPI tells once the queued changes are
-    /// made: the picked card when its DXMT row is ticked, else the card it
-    /// tells now.
+    /// made: the picked card when its DXMT row is ticked, none of Cuvee's when
+    /// it is turned off, else the card it tells now.
     func nvapiCardAfterApply(of runner: Runner) -> Card? {
-        isSelected(runner.path, in: .dxmt) ? card(for: runner) : runner.dxmtCard
+        if goesBack(.dxmt, runner.path) { return nil }
+        return isSelected(runner.path, in: .dxmt) ? card(for: runner) : runner.dxmtCard
     }
 
     /// Ticks what brings Cuvee's DXMT along to the card `runner`'s ticked
@@ -32,11 +33,13 @@ extension AppModel {
     /// whose copy would then tell another card, unless another page ticked
     /// it. Each tick belongs to that GPU identity tick
     /// and goes with it, or once its card no longer changes. Rows the user
-    /// ticked, and a build they picked, stay as they are.
+    /// ticked or turned off, and a build they picked, stay as they are.
     func queueDXMTForIdentity(of runner: Runner) {
         guard isSelected(runner.path, in: .wine) else { return }
         let owned = PickState(identityOf: runner.path)
-        if dxmtPicks[runner.path] == nil, !isSelected(runner.path, in: .dxmt), let held = heldDXMTBuild(of: runner) {
+        if dxmtPicks[runner.path] == nil, !isSelected(runner.path, in: .dxmt), !goesBack(.dxmt, runner.path),
+            let held = heldDXMTBuild(of: runner)
+        {
             setDXMTPick(held.id, for: runner)
             if nvapiCardChange(of: runner) != nil, eligibility(of: runner, in: .dxmt).changesDisk {
                 selection[.dxmt, default: []].insert(runner.path)
@@ -46,7 +49,7 @@ extension AppModel {
             }
         }
         for bottle in bottles(in: .dxmt)
-        where bottle.runner == runner.kind && !isSelected(bottle.path, in: .dxmt)
+        where bottle.runner == runner.kind && !isSelected(bottle.path, in: .dxmt) && !goesBack(.dxmt, bottle.path)
             && bottleNVAPICardChange(of: bottle, from: runner) != nil
             && eligibility(of: bottle, in: .dxmt, on: runner).changesDisk
         {
@@ -63,13 +66,14 @@ extension AppModel {
     public var dxmtKeepsEarlierCard: [String] {
         runners.compactMap { runner in
             guard isSelected(runner.path, in: .wine), !isSelected(runner.path, in: .dxmt),
-                Self.isCuveeInstall(runner.dxmt), let told = runner.dxmtCard, told != card(for: runner)
+                !goesBack(.dxmt, runner.path), Self.isCuveeInstall(runner.dxmt), let told = runner.dxmtCard,
+                told != card(for: runner)
             else { return nil }
             let why =
                 unavailableReason(.dxmt) ?? dxmtBuilds.failure ?? runner.blockers.first?.message
                 ?? (heldDXMTBuild(of: runner) == nil
                     ? "DXMT's builds do not list the build it holds."
-                    : "its DXMT row is not ticked.")
+                    : "its DXMT row is not queued.")
             return "\(runner.name)'s DXMT NVAPI keeps telling the \(told.title): \(why)"
         }
     }

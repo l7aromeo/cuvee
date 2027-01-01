@@ -12,12 +12,14 @@ enum SwitchChoice: Sendable, Hashable {
 }
 
 /// The button beside the badge of a switch whose patch is in place but not
-/// whole or not this version's.
+/// whole, not this version's or not what is picked.
 public struct SwitchUpdate: Sendable, Hashable {
     /// What it says: what it queues, or that it takes that back.
     public let title: String
     /// Why it cannot be pressed now; nil when it can.
     public let hint: String?
+    /// What it queues, in a sentence, where its title leaves that open.
+    public var does: String? = nil
 }
 
 /// The switches of a CrossOver's Fixes and features row, each a patch of
@@ -91,11 +93,7 @@ extension AppModel {
     /// games may use it, and Restore Originals puts CrossOver's own files
     /// back.
     func switchInPlace(_ section: PatchSection, _ runner: Runner) -> Bool {
-        switch switchState(section, of: runner) {
-        case .patched?, .partlyPatched?, .patchedUnsigned?, .patchedEarlierIdentity?: true
-        // This version can't take out lines another version wrote.
-        case .original?, .unsupported?, .anotherVersion?, .missing?, nil: false
-        }
+        switchState(section, of: runner)?.isInPlace ?? false
     }
 
     /// True where `section`'s patch is in place but not whole or not this
@@ -120,9 +118,11 @@ extension AppModel {
     }
 
     /// What the window shows: the queued change while one is, otherwise
-    /// what the disk holds.
+    /// what the disk holds. All are off while the page is queued to go back
+    /// whole.
     func switchChoiceShown(_ section: PatchSection, for runner: Runner) -> SwitchChoice {
-        isSelected(runner.path, in: section) ? switchTarget(section, of: runner) : switchOnDisk(section, runner)
+        if isPutBackQueued(on: runner) { return .off }
+        return isSelected(runner.path, in: section) ? switchTarget(section, of: runner) : switchOnDisk(section, runner)
     }
 
     /// The switch's position.

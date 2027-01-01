@@ -96,16 +96,18 @@ public enum GPTKListing: Sendable, Equatable {
     }
 }
 
-/// Whether a row's checkbox can be ticked, and if not, why.
+/// Whether a row can be ticked, and if not, why. A ticked row is queued for
+/// what it makes: its change, an update, or the same again. Its switch ticks
+/// it, as do a pick, the buttons beside it and the switch for everything.
 public enum Eligibility: Sendable, Equatable {
     case available
     /// Holds something other than its pickers ask for: a version or card
     /// other than the one chosen. The phrase says what the change does, as
     /// the row says it once queued: "Queued to <phrase>."
     case change(String)
-    /// Already in the state the patch would produce. It can still be ticked:
-    /// Apply then does the work again from scratch, keeping the vendor's
-    /// original as it was. The sentence says both.
+    /// Already in the state the patch would produce, as the sentence says.
+    /// It can still be ticked: Apply then does the work again from scratch,
+    /// keeping the vendor's original as it was.
     case redo(String)
     /// Cannot be patched, with the reason shown beside the row.
     case unavailable(String)
@@ -114,7 +116,7 @@ public enum Eligibility: Sendable, Equatable {
     /// state, with the way to change it.
     case keeps(String)
 
-    /// True when the checkbox can be ticked.
+    /// True when the row can be ticked.
     public var canTick: Bool {
         switch self {
         case .available, .change, .redo: true
@@ -348,8 +350,10 @@ public final class AppModel {
     public var selection: [PatchSection: Set<URL>] = [:] {
         // A page belongs to a bottle's tick and goes with it, as a switch's
         // choice does with its runner's.
+        // A row ticked is not turned off any more, whoever ticked it.
         didSet {
             switchChoices = switchChoices.filter { selection[$0.key.section, default: []].contains($0.key.target) }
+            rowsTurnedOff = rowsTurnedOff.filter { !selection[$0.section, default: []].contains($0.target) }
             for section in Self.pagedSections {
                 let ticked = selection[section, default: []]
                 bottlePages[section] = bottlePages[section]?.filter { ticked.contains($0.key) }
@@ -371,6 +375,9 @@ public final class AppModel {
     /// The pages queued to have everything Cuvee changed put back. See
     /// PutBack.swift.
     var pagesPutBack: Set<URL> = []
+    /// The rows queued to go back to what their vendor ships, a bottle's with
+    /// the page it was turned off on. See RowSwitches.swift.
+    var rowsTurnedOff: Set<ResultKey> = []
 
     /// The kept session once the Keychain has given it back; nil before
     /// then, as when signed out. ``sessionCheck`` tells the two apart.
@@ -1159,8 +1166,7 @@ public final class AppModel {
                 if let held = patchedOtherCard(of: runner) {
                     return .change("report the \(card(for: runner).title) instead of the \(held.title)")
                 }
-                return .redo(
-                    "Already reports the \(card(for: runner).title). Ticking it patches it again from scratch.")
+                return .redo("Already reports the \(card(for: runner).title).")
             case .unsupported(let reason): return .unavailable(wineUnsupported(of: runner)?.line ?? reason)
             case .anotherVersion(let reason): return .unavailable(reason)
             case .missing: return .unavailable("Its Wine libraries were not found.")
@@ -1212,7 +1218,7 @@ public final class AppModel {
         case .frameGeneration, .framePacing: return .unavailable(Self.frameGenerationNoBottles)
         case .wine:
             switch bottle.identity {
-            case .set: return .redo("Identity already set. Ticking it sets it again.")
+            case .set: return .redo("Identity already set.")
             case .notApplicable(let reason): return .unavailable(reason)
             case .ownValues, .partial, .notSet: return .available
             }
@@ -1235,7 +1241,7 @@ public final class AppModel {
             }
             switch bottle.gptkFiles {
             case nil: return componentEligibility(bottle.gptk, wanted: bottleGPTKVersion(from: source))
-            case .patched: return .redo("Already has GPTK's files. Ticking it copies them again.")
+            case .patched: return .redo("Already has GPTK's files.")
             default: return .available
             }
         case .dxmt:
@@ -1262,7 +1268,7 @@ public final class AppModel {
             case nil: return componentEligibility(bottle.dxmt, wanted: bottleDXMTBuildName(from: source))
             case .patched:
                 if let change = bottleNVAPICardChange(of: bottle, from: source) { return .change(change) }
-                return .redo("Already has DXMT's NVIDIA DLLs. Ticking it copies them again.")
+                return .redo("Already has DXMT's NVIDIA DLLs.")
             default: return .available
             }
         }
@@ -1287,7 +1293,7 @@ public final class AppModel {
     public static let nvidiaExtensionOwn = "NVIDIA extension on in this bottle's settings."
     /// The engine's note when a bottle's own value keeps the extension off.
     public nonisolated static let nvidiaExtensionTurnedOff = "NVIDIA extension turned off in this bottle's settings"
-    public static let nvidiaExtensionWillBeAdded = "Ticking it also turns on DXMT's NVIDIA extension."
+    public static let nvidiaExtensionWillBeAdded = "Turning it on also turns on DXMT's NVIDIA extension."
 
     private func componentEligibility(_ state: ComponentState, wanted: String?) -> Eligibility {
         switch state {
@@ -1295,7 +1301,7 @@ public final class AppModel {
         case .unsupported(let reason): .unavailable(reason)
         case .installed(let version):
             switch wanted {
-            case version?: .redo("Already has \(version). Ticking it installs it again from scratch.")
+            case version?: .redo("Already has \(version).")
             case let wanted?: .change("install \(wanted) in place of \(version)")
             case nil: .available
             }
@@ -1304,30 +1310,18 @@ public final class AppModel {
         }
     }
 
-    /// True when Restore can run on the row now: it has something to put
-    /// back and nothing holds the runner.
-    public func canRestore(runner: Runner, in section: PatchSection) -> Bool {
-        restoreWaits(runner: runner) == nil && hasRestore(runner: runner, in: section)
-    }
-
-    /// Why Restore waits on the runner, or on its page that is queued to go
-    /// back whole, which the row says beside its Restore button; nil when
-    /// nothing holds it.
+    /// Why putting an original back waits on the runner, or on its page that
+    /// is queued to go back whole; nil when nothing holds it.
     public func restoreWaits(runner: Runner) -> String? {
         runner.blockers.first?.message ?? waitsForPutBack(on: runner)
     }
 
-    /// True when the row has something Restore can put back, whether or not
-    /// something holds the runner now: the row keeps its Restore button and
-    /// says why it waits.
+    /// True when the row has an original that can be put back, whether or not
+    /// something holds the runner now.
     public func hasRestore(runner: Runner, in section: PatchSection) -> Bool {
         guard unavailableReason(section) == nil else { return false }
         switch section {
-        case .wine:
-            switch runner.wine {
-            case .patched, .patchedEarlierIdentity, .partlyPatched, .patchedUnsigned: return true
-            default: return false
-            }
+        case .wine: return runner.wine.isInPlace
         case .gptk: return Self.isCuveeInstall(runner.gptk) && runner.gptkOriginalKept != false
         case .dxmt: return Self.isCuveeInstall(runner.dxmt)
         case .wineloader, .launcherEnv, .cpuFeatures, .videoDecoder, .shaderCache, .rayTracing, .frameGeneration,
@@ -1339,7 +1333,7 @@ public final class AppModel {
     public func canRestore(bottle: Bottle, in section: PatchSection) -> Bool {
         guard unavailableReason(section) == nil, bottle.unreadable == nil else { return false }
         switch section {
-        // The engine judges each by what its Restore does, so the window
+        // The engine judges each by what putting it back does, so the window
         // never offers one that would change nothing.
         case .wine: return bottle.identityRestorable
         case .gptk: return bottle.restorable.contains(.gptk)
@@ -1396,7 +1390,10 @@ public final class AppModel {
     private func sayWhatWasDropped(namedAs names: [URL: String]) {
         let listed = Set(runners.map(\.path) + bottles.map(\.path))
         var seen = Set<URL>()
-        let queued = PatchSection.allCases.map { selection[$0, default: []] } + [pagesPutBack]
+        let turnedOff = PatchSection.allCases.map { section in
+            Set(rowsTurnedOff.filter { $0.section == section }.map(\.target))
+        }
+        let queued = PatchSection.allCases.map { selection[$0, default: []] } + [pagesPutBack] + turnedOff
         let dropped = queued.flatMap { $0.sorted { $0.path < $1.path } }.filter { !listed.contains($0) }
         let gone = dropped.filter { seen.insert($0).inserted }
         guard !gone.isEmpty else { return }
@@ -1412,6 +1409,8 @@ public final class AppModel {
     /// runner or bottle: drops what can no longer be done and what the disk
     /// already holds, and each pick that went with it.
     func settleQueue() {
+        // First, since a row that hangs on one turned off waits for it.
+        settleTurnedOff()
         pruneSelection()
         forgetD3D12ChoiceUnlessQueued()
         settlePickTicks()
@@ -1420,8 +1419,8 @@ public final class AppModel {
     }
 
     /// Drops ticks on rows that can no longer be patched, so Apply never acts
-    /// on a row whose checkbox the user cannot see ticked, and on switches
-    /// the disk already holds as queued.
+    /// on a row that does not read as queued, and on switches the disk already
+    /// holds as queued.
     func pruneSelection() {
         dropSwitchChoicesOnDisk()
         for section in PatchSection.allCases {
@@ -1434,11 +1433,11 @@ public final class AppModel {
         }
     }
 
-    /// The jobs Apply would run: each page put back first, then for the
-    /// ticked rows GPTK's and DXMT's installs, then the GPU identity. The
-    /// identity is applied to what the installs leave, so its outcome still
-    /// holds when the run ends: a D3DMetal GPTK installs, a DXMT bottle whose
-    /// NVIDIA extension the DXMT job turns on.
+    /// The jobs Apply would run: each page put back first, then each row
+    /// turned off, then for the ticked rows GPTK's and DXMT's installs, then
+    /// the GPU identity. The identity is applied to what the installs leave,
+    /// so its outcome still holds when the run ends: a D3DMetal GPTK installs,
+    /// a DXMT bottle whose NVIDIA extension the DXMT job turns on.
     public func plannedJobs() -> [Job] {
         let wine = selection[.wine, default: []]
         let identity = runners.filter { wine.contains($0.path) }.map { runner in
@@ -1448,7 +1447,8 @@ public final class AppModel {
             let queued = selection[section, default: []]
             return runners(in: section).filter { queued.contains($0.path) }.compactMap { switchJob(section, of: $0) }
         }
-        return plannedPutBacks.map(\.job) + plannedGPTKJobs + plannedDXMTJobs + identity + switches
+        return plannedPutBacks.map(\.job) + plannedTurnedOff.map(\.job) + plannedGPTKJobs + plannedDXMTJobs + identity
+            + switches
     }
 
     /// The GPTK version Apply would install into `runner`, as Apple's
@@ -1534,11 +1534,14 @@ public final class AppModel {
         )
     }
 
+    /// What the footer says while nothing is queued: how to queue a change.
+    public static let nothingQueued = "Turn something on or off, or pick a version, to queue a change."
+
     /// Why Apply cannot run right now, or nil when it can: nothing is
-    /// ticked, or every ticked row is one that cannot go now.
+    /// queued, or every queued row is one that cannot go now.
     public var applyBlockedReason: String? {
         if run.isRunning { return "Working…" }
-        if tickedCount == 0 { return "Tick what you want to patch." }
+        if tickedCount == 0 { return Self.nothingQueued }
         if let held = heldReason { return held }
         guard plannedJobs().isEmpty else { return nil }
         if let gptk = gptkBlockedReason { return gptk }
@@ -1708,10 +1711,10 @@ public final class AppModel {
         letGoOfLastRun()
     }
 
-    /// Number of rows ticked across all sections, and of pages put back,
-    /// each of which is one change.
+    /// Number of changes queued: the rows ticked or turned off across all
+    /// sections, and the pages put back, each of which is one change.
     public var tickedCount: Int {
-        selection.values.reduce(pagesPutBack.count) { $0 + $1.count }
+        selection.values.reduce(pagesPutBack.count + rowsTurnedOff.count) { $0 + $1.count }
     }
 
     /// How many changes are queued and for which runners, so a page that
@@ -1720,7 +1723,7 @@ public final class AppModel {
     public var queuedSummary: String {
         let count = tickedCount
         guard count > 0 else { return "No changes queued" }
-        let ticked = Set(selection.values.joined()).union(pagesPutBack)
+        let ticked = Set(selection.values.joined()).union(pagesPutBack).union(rowsTurnedOff.map(\.target))
         var owners = runners.filter { ticked.contains($0.path) }.map(\.name)
         let bottles = ticked.filter { target in !runners.contains { $0.path == target } }
         // A bottle's GPTK or DXMT change says whose build it copies, in
@@ -2370,13 +2373,16 @@ public final class AppModel {
         if dxmtLeftOutReason != nil { leftOut[.dxmt] = selection[.dxmt] }
         let ticked = selection
         let putBacks = plannedPutBacks
+        let turnedOff = plannedTurnedOff
         // Whatever this run leaves is the user's to queue again.
         pagesTurnedOn = []
         awaitingLicence = []
         // Settled as soon as the jobs end, before the check of the disk that
         // follows, so the footer never shows a run's outcome beside the
         // changes it just made as still queued.
-        let pageOf = { (job: Job) in putBacks.first { $0.job == job }?.page }
+        let pageOf = { (job: Job) in
+            putBacks.first { $0.job == job }?.page ?? turnedOff.first { $0.job == job }?.row.page
+        }
         await perform(jobs, labels: jobs.map(Self.section(of:)), asksForSignIn: true, pageOf: pageOf) { [self] in
             // A change the cancel or a missing App Management kept from
             // running is still to do, picks and all. Only rows the user
@@ -2395,6 +2401,7 @@ public final class AppModel {
                 }
             }
             pagesPutBack = Set(stopped.map(\.page))
+            rowsTurnedOff = Set(turnedOff.map(\.row).filter { results[$0].map(Self.leftToDo) == true })
             pickTicks = pickTicks.filter { isSelected($0.key.target, in: $0.key.section) }
             forgetD3D12ChoiceUnlessQueued()
         }
@@ -2460,19 +2467,6 @@ public final class AppModel {
         cancellation.cancel()
         isCancelling = true
         appendLog("Cancelling")
-    }
-
-    /// Puts back one row's original.
-    public func restore(_ target: URL, in section: PatchSection) async {
-        guard !run.isRunning, !pagesPutBack.contains(target), let job = restoreJob(target, in: section) else { return }
-        await perform([job], labels: [section], asksForSignIn: true)
-    }
-
-    /// Puts back what `bottle`'s row in `section` changed, from the page of
-    /// the CrossOver at `page`, whose row then tells how it went.
-    public func restore(_ bottle: URL, in section: PatchSection, on page: URL) async {
-        guard !run.isRunning, !pagesPutBack.contains(page), let job = restoreJob(bottle, in: section) else { return }
-        await perform([job], labels: [section], asksForSignIn: true, pageOf: { _ in page })
     }
 
     /// Puts back everything on `runner`'s page that Restore Originals can,
@@ -2830,14 +2824,14 @@ public final class AppModel {
     /// The step that gets a CrossOver `copier`'s build for its bottles: its
     /// row in Components, by the title the row has there.
     static func componentsStep(_ copier: DLLCopier) -> String {
-        "tick \(copier == .gptk ? "Game Porting Toolkit" : "DXMT") in Components first."
+        "turn on \(copier == .gptk ? "Game Porting Toolkit" : "DXMT") in Components first."
     }
 
     /// What a bottle's GPTK or DXMT row says of the DLLs CrossOver put back
     /// over its copies; nil when CrossOver put none back.
-    /// The step is the one that works now: ticking the row, else getting a
-    /// CrossOver Cuvee's build first; none while the row waits on something
-    /// else, which its reason says.
+    /// The step is the one that works now: the button beside the row's badge,
+    /// else getting a CrossOver Cuvee's build first; none while the row waits
+    /// on something else, which its reason says.
     /// `page` is the CrossOver whose page shows the row, whose build the
     /// row copies.
     public func putBackLine(of bottle: Bottle, in section: PatchSection, on page: Runner?) -> String? {
@@ -2855,7 +2849,7 @@ public final class AppModel {
         let happened = "CrossOver put its own \(labels.formatted(.list(type: .and))) back when it updated this bottle."
         if !hasOrGets { return "\(happened) To copy \(copier.title)'s again, \(Self.componentsStep(copier))" }
         guard eligibility(of: bottle, in: section, on: page).canTick else { return happened }
-        return "\(happened) Ticking the row copies \(copier.title)'s again."
+        return "\(happened) \(Self.switchUpdatePartly) copies \(copier.title)'s again."
     }
 
     /// The lines a bottle's GPTK or DXMT row shows on the page of `page`
@@ -2873,10 +2867,11 @@ public final class AppModel {
         return notes
     }
 
-    /// True when `crossOver` has Cuvee's DXMT, or is ticked to get it with
-    /// a build chosen: its page's bottles can take its DXMT.
+    /// True when `crossOver` has Cuvee's DXMT and keeps it, or is ticked to
+    /// get it with a build chosen: its page's bottles can take its DXMT.
     func hasOrGetsCuveesDXMT(_ crossOver: Runner) -> Bool {
-        crossOver.kind == .crossover && (Self.isCuveeInstall(crossOver.dxmt) || getsABuild(crossOver))
+        crossOver.kind == .crossover
+            && (Self.isCuveeInstall(crossOver.dxmt) && !goesBack(.dxmt, crossOver.path) || getsABuild(crossOver))
     }
 
     /// True when a runner is ticked to get a DXMT build in the next Apply.
@@ -2886,11 +2881,13 @@ public final class AppModel {
         isSelected(runner.path, in: .dxmt) && chosenDXMTBuild(for: runner) != nil
     }
 
-    /// True when `crossOver` has Cuvee's GPTK installed, or is ticked to
-    /// get it in the next Apply: its page's bottles can take its GPTK.
+    /// True when `crossOver` has Cuvee's GPTK installed and keeps it, or is
+    /// ticked to get it in the next Apply: its page's bottles can take its
+    /// GPTK.
     func hasOrGetsCuveesGPTK(_ crossOver: Runner) -> Bool {
         crossOver.kind == .crossover
-            && (Self.isCuveeInstall(crossOver.gptk) || isSelected(crossOver.path, in: .gptk))
+            && (Self.isCuveeInstall(crossOver.gptk) && !goesBack(.gptk, crossOver.path)
+                || isSelected(crossOver.path, in: .gptk))
     }
 
     /// Result of a target the engine never reported on: it was not checked,

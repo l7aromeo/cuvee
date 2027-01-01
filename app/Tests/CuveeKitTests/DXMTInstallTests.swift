@@ -324,7 +324,7 @@ private final class NotingEngine: PatchEngine {
         [
             CuveeKit.Runner(
                 kind: .crossover, name: "CrossOver", path: crossOver, version: nil, wine: .original,
-                dxmt: .stock(version: nil))
+                dxmt: .installed(version: "v0.72"))
         ]
     }
     func inspectRunner(at url: URL) async throws -> CuveeKit.Runner { throw CuveeKit.EngineError.notImplemented("") }
@@ -350,7 +350,7 @@ private final class NotingEngine: PatchEngine {
     let note = "Direct3D 12 was not put in: Yaagl's Wine has no place for it."
     let model = AppModel(engine: NotingEngine([[note]]), sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
-    await model.restore(crossOver, in: .dxmt)
+    await model.putBack(crossOver, in: .dxmt)
     #expect(model.resultNotes[ResultKey(.dxmt, crossOver)] == [note])
     // The other sections' rows hear nothing of it.
     #expect(model.resultNotes[ResultKey(.wine, crossOver)] == nil)
@@ -360,9 +360,9 @@ private final class NotingEngine: PatchEngine {
     let model = AppModel(
         engine: NotingEngine([["First run."], []]), sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
-    await model.restore(crossOver, in: .dxmt)
+    await model.putBack(crossOver, in: .dxmt)
     #expect(model.resultNotes[ResultKey(.dxmt, crossOver)] == ["First run."])
-    await model.restore(crossOver, in: .dxmt)
+    await model.putBack(crossOver, in: .dxmt)
     #expect(model.resultNotes[ResultKey(.dxmt, crossOver)] == nil)
 }
 

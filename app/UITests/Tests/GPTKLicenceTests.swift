@@ -5,7 +5,6 @@ import XCTest
 /// the sample's Apple serves a made-up licence with `--sample-licence`.
 final class GPTKLicenceTests: UITestCase {
     static let runner = "CrossOver Preview"
-    static let gptk = "Game Porting Toolkit"
     /// The start of the sheet's title, which ends in the build's version.
     static let title = "Apple's licence for GPTK "
     /// The line under the title.
@@ -18,7 +17,7 @@ final class GPTKLicenceTests: UITestCase {
     /// The log's line for an agreement.
     static let agreed = "Agreed to Apple's licence for GPTK "
 
-    /// Ticks the runner's GPTK row and applies, accepting Apple's terms,
+    /// Applies the GPTK queued for the runner, accepting Apple's terms,
     /// which sample mode asks for once per launch, and returns the licence
     /// sheet once the image is downloaded.
     private func applyToTheLicence(in app: XCUIApplication, acceptingTerms: Bool) -> XCUIElement {
@@ -38,9 +37,9 @@ final class GPTKLicenceTests: UITestCase {
     func testTheLicenceIsAskedBeforeTheInstallAndCancelLeavesGPTKOutUntilAgreed() throws {
         let app = try launchListed([Self.atMinimum, "--sample-licence"])
         app.buttons.labeled(Self.runner).click()
-        let box = app.checkBoxes.labeled(Self.gptk)
-        XCTAssertTrue(box.waitForExistence(timeout: Self.timeout))
-        clickInView(box, in: app)
+        let toggle = rowSwitch(AccessibilityID.gptkSwitch, in: app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: Self.timeout))
+        clickInView(toggle, in: app)
 
         var sheet = applyToTheLicence(in: app, acceptingTerms: true)
         XCTAssertTrue(sheet.staticTexts.showing(Self.line).exists)
@@ -52,7 +51,7 @@ final class GPTKLicenceTests: UITestCase {
             NSPredicate(format: "value BEGINSWITH %@ AND value ENDSWITH %@", Self.declined, Self.declinedEnd)
         ).firstMatch
         XCTAssertTrue(reason.waitForExistence(timeout: Self.timeout), "no reason GPTK was left out")
-        XCTAssertEqual(box.value as? Int, 1, "the GPTK row was unticked")
+        XCTAssertEqual(toggle.value as? Int, 1, "the GPTK row turned off")
 
         // Apply shows it again, from the image kept, and Return agrees
         // there even once the licence's text is clicked into, as a user

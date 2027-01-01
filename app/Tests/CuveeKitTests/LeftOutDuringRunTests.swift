@@ -53,8 +53,9 @@ private final class HeldEngine: PatchEngine {
     #expect(!leftOut.isEmpty)
     #expect(model.leftOutReasons == leftOut)
 
-    // A Restore of the same runner's Wine keeps the identity row ticked.
-    let restore = Task { await model.restore(crossOver, in: .wine) }
+    // Restore Originals runs at once and keeps the identity row ticked.
+    let page = try #require(model.runners.first)
+    let restore = Task { await model.restoreAll(of: page) }
     try await until { model.run.isRunning }
     #expect(model.leftOutReasons.isEmpty)
 

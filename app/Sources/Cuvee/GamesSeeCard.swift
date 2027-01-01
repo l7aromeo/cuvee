@@ -27,7 +27,7 @@ struct GamesSeeCard: View {
             }
             .font(PageType.secondary)
         case .failed(let message)?:
-            Note(text: message, symbol: "exclamationmark.triangle", tint: .orange).padding(.leading, -22)
+            Note(text: message, symbol: "exclamationmark.triangle", tint: .orange)
         case .loaded(let games)?:
             content(games)
         }
@@ -307,7 +307,7 @@ private struct RemedyLine: View {
     /// What the button does, or why it waits.
     private var queueHelp: String {
         if case .unavailable(let why)? = model.eligibility(of: remedy, on: runner) { return why }
-        return "Ticks the row, so Apply makes this change."
+        return "Queues this change; Apply makes it."
     }
 
     /// The button's words: a card is picked as well as queued.

@@ -166,9 +166,11 @@ extension AppModel {
     }
 
     /// What `runner`'s switch shows: what is on disk until a DXMT change
-    /// is queued for it, then what that change will do.
+    /// is queued for it, then what that change will do. Off while DXMT goes
+    /// back, and Direct3D 12 with it.
     public func dxmtD3D12Shown(for runner: Runner) -> Bool {
-        isSelected(runner.path, in: .dxmt) ? installsDXMTD3D12(for: runner) : runner.dxmtHasD3D12
+        if goesBack(.dxmt, runner.path) || isPutBackQueued(on: runner) { return false }
+        return isSelected(runner.path, in: .dxmt) ? installsDXMTD3D12(for: runner) : runner.dxmtHasD3D12
     }
 
     /// The listed build `runner` holds, read from its own folder.

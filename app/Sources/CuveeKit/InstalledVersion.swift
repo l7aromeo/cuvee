@@ -103,7 +103,8 @@ extension AppModel {
 
     /// The words on the GPTK or DXMT badge of the row of `target`: what it
     /// has, read from its own folder, and beside a version Cuvee installed,
-    /// how that stands to the one its picker chose.
+    /// how that stands to the one its picker chose, unless it still waits
+    /// for a choice.
     public func badgeText(
         of state: ComponentState, in section: PatchSection, of target: URL, on page: URL? = nil, queued: Bool
     ) -> String {
@@ -111,7 +112,12 @@ extension AppModel {
         case .notApplicable, .absent: "Not installed"
         case .stock(let version): version.map { "Shipped \($0)" } ?? "As shipped"
         case .installed(let installed):
-            installedVersion(installed, in: section, of: target, on: page, queued: queued).text
+            if section == .dxmt, let runner = runners.first(where: { $0.path == target }), awaitsDXMTBuild(for: runner)
+            {
+                installed
+            } else {
+                installedVersion(installed, in: section, of: target, on: page, queued: queued).text
+            }
         case .unsupported: "Not supported"
         case .present(let version): version.map { "Present: \($0)" } ?? "Present"
         case .unknown: "Not checked"

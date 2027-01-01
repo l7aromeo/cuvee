@@ -209,7 +209,7 @@ private func withBottleCopies() async throws -> AppModel {
 
 @Test @MainActor func restoringABottlesDXMTForgetsItsCopysCard() async throws {
     let model = try await withBottleCopies()
-    await model.restore(dxmtBottle, in: .dxmt)
+    await model.putBack(dxmtBottle, in: .dxmt)
     #expect(try bottle(model).dxmtCard == nil)
 }
 
@@ -257,7 +257,7 @@ private func withBottleCopies() async throws -> AppModel {
     model.setSelected(false, dxmtBottle, in: .dxmt, on: Sample.crossOverPreview)
     #expect(
         model.dxmtKeepsEarlierCard
-            == ["CrossOver Preview's DXMT NVAPI keeps telling the RTX 5090: its DXMT row is not ticked."])
+            == ["CrossOver Preview's DXMT NVAPI keeps telling the RTX 5090: its DXMT row is not queued."])
     await model.apply()
     #expect(try runner(model).card == .rtx4080)
     #expect(try runner(model).dxmtCard == .rtx5090)

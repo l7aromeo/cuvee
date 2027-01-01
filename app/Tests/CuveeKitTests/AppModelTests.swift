@@ -253,7 +253,7 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
         Issue.record("a patched runner must be offered again, saying so")
         return
     }
-    #expect(model.canRestore(runner: preview, in: .wine))
+    #expect(model.canTurnOff(.runner(preview), in: .wine))
 }
 
 @Test @MainActor func unsupportedBuildIsNotOffered() async throws {
@@ -265,7 +265,7 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     #expect(
         model.eligibility(of: runner, in: .wine)
             == .unavailable("CrossOver 26 26.1's Wine: not supported yet, left as shipped."))
-    #expect(!model.canRestore(runner: runner, in: .wine))
+    #expect(!model.canTurnOff(.runner(runner), in: .wine))
 }
 
 @Test @MainActor func neverOpenedBundleAsksToBeOpenedFirst() async throws {
@@ -301,7 +301,7 @@ private let dxmtBottle = Sample.bottleRoot.appending(path: "DXMT")
     let preview = try #require(model.runners.first { $0.path == Sample.crossOverPreview })
     #expect(
         model.eligibility(of: preview, in: .gptk)
-            == .redo("Already has 4.0 beta 3. Ticking it installs it again from scratch."))
+            == .redo("Already has 4.0 beta 3."))
     model.gptkPicks[Sample.crossOverPreview] = Sample.gptkVersions[1].id
     #expect(
         model.eligibility(of: preview, in: .gptk)
@@ -437,7 +437,7 @@ private struct CommitsFirstEngine: PatchEngine {
 @Test @MainActor func restoreRunsAJobForThatRow() async throws {
     let (model, _, _) = model(.typical)
     await model.refresh()
-    await model.restore(Sample.crossOverPreview, in: .wine)
+    await model.putBack(Sample.crossOverPreview, in: .wine)
     #expect(model.results[ResultKey(.wine, Sample.crossOverPreview)] == .done)
     #expect(model.runners.first { $0.path == Sample.crossOverPreview }?.wine == .original)
 }
@@ -497,26 +497,11 @@ private struct CommitsFirstEngine: PatchEngine {
     #expect(bottles == [d3dMetalBottle])
 }
 
-@Test @MainActor func restoringABottleRowSendsItAsABottle() async {
-    let engine = ScriptedRunEngine(.typical, script: finishesEverything)
-    let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
-    await model.refresh()
-    await model.restore(d3dMetalBottle, in: .gptk)
-    await model.restore(dxmtBottle, in: .dxmt)
-    await model.restore(Sample.crossOverPreview, in: .gptk)
-    #expect(
-        engine.jobs == [
-            .restoreGPTK(runners: [], bottles: [d3dMetalBottle]),
-            .restoreDXMT(runners: [], bottles: [dxmtBottle]),
-            .restoreGPTK(runners: [Sample.crossOverPreview], bottles: []),
-        ])
-}
-
 @Test @MainActor func restoringWineTakesTheBottlesOfThatRunnersFamily() async {
     let engine = ScriptedRunEngine(.typical, script: finishesEverything)
     let model = AppModel(engine: engine, sessionStore: MemorySessionStore(), isSampleData: true)
     await model.refresh()
-    await model.restore(Sample.crossOverPreview, in: .wine)
+    await model.putBack(Sample.crossOverPreview, in: .wine)
     #expect(
         engine.jobs == [.restoreWineIdentity(runner: Sample.crossOverPreview, bottles: [d3dMetalBottle, dxmtBottle])])
 }

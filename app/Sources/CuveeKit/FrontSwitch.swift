@@ -110,7 +110,8 @@ extension AppModel {
 
     /// What changing `found` on `runner` to `choice` does, which is `turnOn`
     /// or `turnOff`; unavailable, with why, where it cannot. Turning a patch
-    /// off always can, also where it reaches no bottle any more. Where only a
+    /// off always can, also where it reaches no bottle any more; turning it on
+    /// waits while GPTK is queued to go back. Where only a
     /// D3DMetal is missing, a GPTK install in the same Apply lets it turn on:
     /// the install runs first, and the engine then judges the D3DMetal it put
     /// in. `held` is a reason of the switch's own why it cannot turn on.
@@ -125,6 +126,7 @@ extension AppModel {
         }
         guard choice != .off else { return .change(turnOff) }
         if let held { return .unavailable(held) }
+        if goesBack(.gptk, runner.path) { return .unavailable(Self.frontWaitsForGPTK) }
         guard let leftOut = found.unavailable else { return .change(turnOn) }
         guard found.onlyNeedsD3DMetal, let version = gptkInstalled(into: runner) else { return .unavailable(leftOut) }
         return .change(Self.frontTurnOn(turnOn, after: version))
@@ -141,6 +143,10 @@ extension AppModel {
         "\(turnOn), once GPTK \(version) is installed"
     }
     nonisolated public static let frontNotFound = "Its ntdll.so was not found."
+    /// Why such a switch can't be turned on while the D3DMetal it would need
+    /// goes: which one CrossOver's own is shows only once that is back.
+    nonisolated static let frontWaitsForGPTK =
+        "The Game Porting Toolkit is queued to go back. Turn it on again, or apply that first."
     /// The row's line where a switch waited on a GPTK install in the same run
     /// that did not finish: nothing was asked of the engine.
     static let waitedOnGPTK = "Not changed: it waited on the GPTK install, which did not finish."

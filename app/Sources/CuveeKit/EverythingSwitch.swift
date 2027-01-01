@@ -39,9 +39,9 @@ enum PagePart: Hashable {
 /// page greys out stays too, and its line says how many there are.
 ///
 /// It reads on once nothing that can be on is off or behind, what is queued
-/// counted. Turned off, it takes back what is queued on its page; with
-/// everything applied there is nothing to take back, and it queues putting
-/// everything back (PutBack.swift).
+/// counted, so a row turned off turns it off too. Turned off itself, it takes
+/// back what is queued on its page; with everything applied there is nothing
+/// to take back, and it queues putting everything back (PutBack.swift).
 extension AppModel {
     // MARK: - What it shows
 
@@ -87,6 +87,7 @@ extension AppModel {
             && [.off, .queued].contains(standings[.section(.gptk)])
         let switchesWaiting = gptkWaits ? Self.switchSections.filter { lacksOnlyGPTK($0, runner) }.count : 0
         let greyedOut = parts(.greyedOut).count - switchesWaiting
+        let newer = [PatchSection.gptk, .dxmt].filter { shipsNewer($0, runner) }
         var lines: [String] = []
         if let off = names(.off) {
             let nothingIsOn = Set(standings.values).isDisjoint(with: [.behind, .queued, .on])
@@ -100,8 +101,15 @@ extension AppModel {
                 return Self.nothingToTurnOn
             } else {
                 let current = versionsAreCurrent(of: runner) ? " and up to date" : ""
-                lines.append("Everything \(greyedOut == 0 ? "here" : "else") is on\(current).")
+                lines.append("Everything \(greyedOut == 0 && newer.isEmpty ? "here" : "else") is on\(current).")
             }
+        }
+        if !newer.isEmpty {
+            // Its row reads off, so the page says why it stays so.
+            let (own, stay) = newer.count == 1 ? ("is", "it stays") : ("are", "they stay")
+            lines.append(
+                "\(runner.kind.title)'s own \(Self.sentenceList(newer.map(\.title))) \(own) newer than what Cuvee would "
+                    + "install, so \(stay).")
         }
         if greyedOut > 0 {
             lines.append("\(greyedOut) can't be turned on; \(greyedOut == 1 ? "it says" : "each says") why.")
@@ -149,12 +157,13 @@ extension AppModel {
         pruneSelection()
     }
 
-    /// Ticks each row of `runner`'s page that is off or behind. GPTK and DXMT
-    /// come first, since bottles and switches wait on them, and GPU identity
-    /// last: a DXMT row not ticked by then keeps its build and only changes
-    /// its card along with it.
+    /// Keeps each row of `runner`'s page that was turned off, and ticks each
+    /// that is off or behind. GPTK and DXMT come first, since bottles and
+    /// switches wait on them, and GPU identity last: a DXMT row not ticked by
+    /// then keeps its build and only changes its card along with it.
     private func queueEverything(on runner: Runner) {
         guard runner.blockers.isEmpty else { return }
+        for row in rowsTurnedOff(on: runner) { takeBackTurnedOff(row) }
         let rows = rowsToTurnOn(on: runner)
         for section in Self.pagedSections where rows.contains(ResultKey(section, runner.path)) {
             setSelected(true, runner.path, in: section)
@@ -250,6 +259,7 @@ extension AppModel {
     /// to do.
     private func identityStanding(of runner: Runner, leftToDo: Bool) -> Standing {
         if isSelected(runner.path, in: .wine) { return .queued }
+        if rowsTurnedOff.contains(ResultKey(.wine, runner.path)) { return .off }
         switch eligibility(of: runner, in: .wine) {
         case .unavailable, .keeps: return .greyedOut
         case .available: return runner.wine == .original ? .off : .behind
@@ -262,8 +272,8 @@ extension AppModel {
     /// its own row would change its build as well: a GPU identity tick
     /// brings it along with the build it has.
     private func bringsDXMTAlong(_ runner: Runner) -> Bool {
-        guard dxmtPicks[runner.path] == nil, !isSelected(runner.path, in: .dxmt), let told = runner.dxmtCard,
-            let held = heldDXMTBuild(of: runner)
+        guard dxmtPicks[runner.path] == nil, !isSelected(runner.path, in: .dxmt), !goesBack(.dxmt, runner.path),
+            let told = runner.dxmtCard, let held = heldDXMTBuild(of: runner)
         else { return false }
         return told != card(for: runner) && held.id != chosenDXMTBuild(for: runner)?.id
     }
@@ -274,6 +284,7 @@ extension AppModel {
     /// than the picker's has no standing, since the page would go back too.
     private func componentStanding(_ section: PatchSection, of runner: Runner, leftToDo: Bool) -> Standing? {
         if isSelected(runner.path, in: section) { return .queued }
+        if rowsTurnedOff.contains(ResultKey(section, runner.path)) { return .off }
         let eligibility = eligibility(of: runner, in: section)
         guard eligibility.canTick else { return .greyedOut }
         guard Self.isCuveeInstall(section == .gptk ? runner.gptk : runner.dxmt) else {
@@ -291,7 +302,7 @@ extension AppModel {
 
     /// The GPTK or DXMT `runner` has beside the picker's; nil where its
     /// version is not known.
-    private func heldBesidePicker(_ section: PatchSection, _ runner: Runner) -> InstalledVersion? {
+    func heldBesidePicker(_ section: PatchSection, _ runner: Runner) -> InstalledVersion? {
         Self.heldVersion(section == .gptk ? runner.gptk : runner.dxmt)
             .map { installedVersion($0, in: section, of: runner.path, queued: false) }
     }
@@ -366,6 +377,9 @@ extension AppModel {
         of bottle: Bottle, in section: PatchSection, on runner: Runner, leftToDo: Bool
     ) -> Standing {
         if let page = page(of: bottle.path, in: section) { return page.path == runner.path ? .queued : .on }
+        if let off = rowsTurnedOff.first(where: { $0.section == section && $0.target == bottle.path }) {
+            return off.page == runner.path ? .off : .on
+        }
         let files = section.copier.flatMap(bottle.files(of:))
         switch eligibility(of: bottle, in: section, on: runner) {
         case .unavailable: return files == .patched ? .on : .greyedOut
@@ -381,7 +395,7 @@ extension AppModel {
     /// Apply still does, such as a new bottle's card. A card, another DXMT
     /// build and a bottle's own setting are the user's, so they are left out,
     /// and so is what another page's queued GPU identity does.
-    private func rowsLeftToDo(on runner: Runner) -> Set<ResultKey> {
+    func rowsLeftToDo(on runner: Runner) -> Set<ResultKey> {
         var remedies = gamesSee[runner.path]?.value?.remedies ?? []
         // While runners pick different cards, a bottle they share cannot be
         // right for each.
@@ -418,7 +432,7 @@ extension AppModel {
         return sentenceList((rows + [counted(bottles, "bottle", "bottles").map { inBottles + $0 }]).compactMap { $0 })
     }
 
-    private static func counted(_ count: Int, _ one: String, _ many: String) -> String? {
+    static func counted(_ count: Int, _ one: String, _ many: String) -> String? {
         count == 0 ? nil : "\(count) \(count == 1 ? one : many)"
     }
 

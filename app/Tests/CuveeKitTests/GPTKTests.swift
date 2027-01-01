@@ -503,14 +503,14 @@ func progressIsAFractionOnlyWhenTheSizeIsKnown(_ progress: DownloadProgress, _ f
     await typical.refresh()
     let notKept = try #require(typical.runners.first { $0.path == preview })
     #expect(notKept.gptkOriginalKept == false)
-    #expect(!typical.canRestore(runner: notKept, in: .gptk))
+    #expect(!typical.canTurnOff(.runner(notKept), in: .gptk))
 
     var kept = notKept
     kept.gptkOriginalKept = true
-    #expect(typical.canRestore(runner: kept, in: .gptk))
+    #expect(typical.canTurnOff(.runner(kept), in: .gptk))
     var unreported = notKept
     unreported.gptkOriginalKept = nil
-    #expect(typical.canRestore(runner: unreported, in: .gptk))
+    #expect(typical.canTurnOff(.runner(unreported), in: .gptk))
 }
 
 // MARK: - The sample engine

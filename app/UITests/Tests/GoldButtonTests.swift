@@ -15,7 +15,7 @@ final class GoldButtonTests: UITestCase {
 
     func testApplysTextCanBeRead() throws {
         let app = try launchListed()
-        try tickGPUIdentity(of: PlanFlowTests.unpatched, in: app)
+        try turnOnGPUIdentity(of: PlanFlowTests.unpatched, in: app)
         let apply = app.buttons.labeled("Apply")
         XCTAssertTrue(wait(until: { apply.isEnabled }), "Apply stays off")
         let colours = try coloursInside(apply)

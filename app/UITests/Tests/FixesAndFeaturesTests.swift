@@ -55,9 +55,6 @@ final class FixesAndFeaturesTests: UITestCase {
     static let all = [wineloader, launcherEnv, cpuFeatures, videoDecoder, shaderCache, rayTracing, frameGeneration]
 
     static let crossOver = "CrossOver"
-    /// The titles of the rows around Fixes and features.
-    static let gpuIdentity = "GPU identity"
-    static let gptk = "Game Porting Toolkit"
     /// The row's own title.
     static let rowTitle = "Fixes and features"
     /// How far apart two left edges may be and still count as one: frames
@@ -86,18 +83,27 @@ final class FixesAndFeaturesTests: UITestCase {
     }
 
     /// Each switch stands before its text, so they share one left edge
-    /// however long their texts are, and DXMT's Direct3D 12 shares it too.
+    /// however long their texts are, and the other components' switches share
+    /// it too. Direct3D 12 is a part of DXMT: its switch stands under the texts.
     func testEverySwitchStartsAtTheSameEdge() throws {
         let app = try launchListed()
         let row = try openRow(of: Self.preview, in: app)
-        let direct3D12 = app.descendants(matching: .any).identified(AccessibilityID.dxmtD3D12Switch)
-        XCTAssertTrue(direct3D12.waitForExistence(timeout: Self.timeout), "no Direct3D 12 switch")
-        let edge = direct3D12.frame.minX
-        for item in Self.all {
-            let toggle = row.descendants(matching: .any).identified(item.toggle)
+        let identity = rowSwitch(AccessibilityID.identitySwitch, in: app)
+        XCTAssertTrue(identity.waitForExistence(timeout: Self.timeout), "no GPU identity switch")
+        let edge = identity.frame.minX
+        let components = [("Game Porting Toolkit", AccessibilityID.gptkSwitch), ("DXMT", AccessibilityID.dxmtSwitch)]
+        for (name, toggle) in Self.all.map({ ($0.name, $0.toggle) }) + components {
             XCTAssertEqual(
-                toggle.frame.minX, edge, accuracy: Self.edgeSlack, "\(item.name) starts at an edge of its own")
+                rowSwitch(toggle, in: app).frame.minX, edge, accuracy: Self.edgeSlack,
+                "\(name) starts at an edge of its own")
         }
+        let direct3D12 = rowSwitch(AccessibilityID.dxmtD3D12Switch, in: app)
+        XCTAssertTrue(direct3D12.waitForExistence(timeout: Self.timeout), "no Direct3D 12 switch")
+        // What stands under a switch's name starts where the name does.
+        let chips = row.descendants(matching: .any).identified(AccessibilityID.wineloaderReach)
+        XCTAssertEqual(
+            direct3D12.frame.minX, chips.frame.minX, accuracy: Self.edgeSlack,
+            "Direct3D 12 does not start where the texts do")
     }
 
     func testAllAreOnAndPatchedWhereCuveeChangedThem() throws {
@@ -692,7 +698,8 @@ final class FixesAndFeaturesTests: UITestCase {
     func testYaaglHasNoneOfTheSwitches() throws {
         let app = try launchListed(["--sample=twoCrossOvers"], runners: Self.twoCrossOversRunners)
         app.buttons.labeled("Yaagl OS").click()
-        XCTAssertTrue(app.checkBoxes.labeled(Self.gpuIdentity).waitForExistence(timeout: Self.timeout))
+        XCTAssertTrue(
+            rowSwitch(AccessibilityID.identitySwitch, in: app).waitForExistence(timeout: Self.timeout))
         for item in Self.all {
             XCTAssertFalse(app.descendants(matching: .any).identified(item.toggle).exists, "Yaagl has \(item.name)")
         }
@@ -837,17 +844,15 @@ final class FixesAndFeaturesTests: UITestCase {
         let row = app.descendants(matching: .any).identified(AccessibilityID.fixesAndFeaturesRow)
         XCTAssertTrue(row.waitForExistence(timeout: Self.timeout), "no Fixes and features row", line: line)
         // Right below GPU identity and above Game Porting Toolkit, where
-        // the runner has one, by where each starts on the page. The first
-        // checkbox of each name is the runner's: Components comes before
-        // Bottles.
-        let gpuIdentity = app.checkBoxes.labeled(Self.gpuIdentity)
-        let gptk = app.checkBoxes.labeled(Self.gptk)
+        // the runner has one, by where each starts on the page.
+        let gpuIdentity = rowSwitch(AccessibilityID.identitySwitch, in: app)
+        let gptk = rowSwitch(AccessibilityID.gptkSwitch, in: app)
         XCTAssertLessThan(gpuIdentity.frame.minY, row.frame.minY, "not below GPU identity", line: line)
         if gptk.exists {
             XCTAssertLessThan(row.frame.minY, gptk.frame.minY, "not above Game Porting Toolkit", line: line)
         }
-        // Its title starts where GPU identity's checkbox does, as a peer
-        // of that row rather than nested under it.
+        // Its title starts where GPU identity's switch does, as a peer of
+        // that row rather than nested under it.
         let title = row.staticTexts.showing(Self.rowTitle)
         XCTAssertEqual(
             title.frame.minX, gpuIdentity.frame.minX, accuracy: Self.edgeSlack,
@@ -856,7 +861,8 @@ final class FixesAndFeaturesTests: UITestCase {
     }
 
     /// Checks `item`'s switch and badge in `row`, and that the switch sits
-    /// below the title, indented past it; returns the switch.
+    /// below the title, in the column of the other rows' switches; returns
+    /// the switch.
     @discardableResult
     private func expect(
         _ item: Switch, in row: XCUIElement, of runner: String, on: Bool, badge: String, line: UInt = #line
@@ -865,7 +871,8 @@ final class FixesAndFeaturesTests: UITestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: Self.timeout), "\(item.name) is not in the row", line: line)
         let title = row.staticTexts.showing(Self.rowTitle)
         XCTAssertLessThan(title.frame.maxY, toggle.frame.minY + Self.edgeSlack, "not below the title", line: line)
-        XCTAssertGreaterThan(toggle.frame.minX, title.frame.minX, "not indented past the title", line: line)
+        XCTAssertEqual(
+            toggle.frame.minX, title.frame.minX, accuracy: Self.edgeSlack, "not in the rows' column", line: line)
         XCTAssertEqual(toggle.label, item.name, "the switch is not named for VoiceOver", line: line)
         XCTAssertEqual(toggle.value as? Int, on ? 1 : 0, "\(runner)'s \(item.name)", line: line)
         let shown = row.descendants(matching: .any).identified(item.badge)

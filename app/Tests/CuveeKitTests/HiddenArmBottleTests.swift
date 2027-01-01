@@ -137,5 +137,5 @@ private func pages(_ model: AppModel) throws -> (release: CuveeKit.Runner, previ
     #expect(
         model.eligibility(of: arm, in: .gptk, on: try pages(model).preview)
             == .unavailable(
-                "Copies Cuvee's GPTK from CrossOver Preview: tick Game Porting Toolkit in Components first."))
+                "Copies Cuvee's GPTK from CrossOver Preview: turn on Game Porting Toolkit in Components first."))
 }

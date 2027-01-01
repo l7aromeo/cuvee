@@ -68,13 +68,24 @@ see [Build from source](#build-from-source).
 
 ## How each part works
 
+### A part and its switch
+
+Each part of a runner's page is a switch. On means that Cuvee's change is on
+the disk, or goes there with the next Apply; off means the runner's own
+files. Turning a switch back takes back what it queued.
+
+- Where the change is from an earlier version, only partly there or not
+  signed, the switch reads on and a button beside it puts that right.
+- Picking another version, build or card queues it, with *Undo* beside it.
+- A part that is whole can be done again from scratch: its ⓘ has the button.
+
 ### Turning everything on
 
 The switch at the top of a runner's page turns on everything below it: GPU
 identity, the Fixes and features switches, the Game Porting Toolkit, DXMT
 and the bottles. A line under it names the parts.
 
-- It queues what you could tick by hand, so nothing changes until Apply.
+- It queues what you could turn on by hand, so nothing changes until Apply.
   What is there from an earlier version is updated.
 - It never changes the card, a version or a setting you picked, and never
   goes back to an older version. What is greyed out stays as it is.
@@ -125,11 +136,11 @@ A game that asks there finds no NVIDIA card and hides features such as DLSS.
 - D3DMetal keeps a list of games that get the Apple GPU while DLSS is off.
   Cuvee leaves the list alone and names those games in the Log; with DLSS on
   and the bottle's card applied, they are told the card like every game.
-- A bottle ticked on a CrossOver's page takes that CrossOver's GPTK.
+- Turned on from a CrossOver's page, a bottle takes that CrossOver's GPTK.
 - From 4.0 beta 4, D3DMetal holds Intel and Arm code; both are given the
   card.
 - Arm bottles get GPTK's Arm DLLs where their CrossOver's Arm Wine loads
-  D3DMetal, with Apple's CrossArchitecture beside it. Restore Original
+  D3DMetal, with Apple's CrossArchitecture beside it. Turning GPTK off
   puts back CrossOver's own copy of both.
 - Elsewhere D3DMetal does not run in Arm bottles, as CrossOver's Graphics
   menu shows, so GPTK leaves them alone.
@@ -153,8 +164,8 @@ A game that asks there finds no NVIDIA card and hides features such as DLSS.
 - Each DXMT bottle gets DXMT's `nvapi64.dll` and `nvngx.dll`, and
   `DXMT_ENABLE_NVEXT=1` where it sets none: games see no NVAPI without it.
 - Each CrossOver's page shows the shared bottles as that CrossOver runs
-  them. A bottle ticked on a page takes that CrossOver's DXMT, even with no
-  new build.
+  them. Turned on from a page, a bottle takes that CrossOver's DXMT, even
+  with no new build.
 - Older DXMT builds, such as CrossOver 26's, have an NVAPI that names no
   card. Installing Cuvee's DXMT replaces it.
 
@@ -371,20 +382,19 @@ Cuvee changes files inside software you installed. Read this before using it.
   bottle's variables. The block reads which variables the app started with.
 - **Bottles.** It changes `cxbottle.conf` (the card, `D3DM_ENABLE_METALFX`,
   `DXMT_ENABLE_NVEXT`), adds Cuvee's root certificate to `user.reg`, and puts
-  DLLs into `system32`. Restore Original takes out only what Cuvee added.
-- **Restore.** *Restore Original* on a row, and *Restore Originals* for the
-  whole page, its bottles too, run at once; they are not queued for Apply.
-  Only *Put everything back*, which the switch at the top of a page queues,
-  waits for it. All put back what was there before Cuvee, never an earlier
-  patch, however often you applied since, and each row then says what is
-  back. A bottle keeps Cuvee's files while another CrossOver has Cuvee's
-  GPTK or DXMT; its row says which one. A row's own button leaves the other
-  rows as they are: with CrossOver's own GPTK back, for one, GPU identity is
-  no longer in its D3DMetal, and What games are told lists that as left to
-  do. Cuvee keeps an original once, before its first change, and takes a file
-  for one only when it knows it as the vendor's: a file Cuvee or another tool
-  changed is never kept. An original goes back only onto the build it came
-  from.
+  DLLs into `system32`. Turning its row off takes out only what Cuvee added.
+- **Restore.** Turning a part off, and *Put everything back*, which the
+  switch at the top of a page queues, wait for Apply. *Restore Originals*,
+  for the whole page and its bottles, runs at once. All put back what was
+  there before Cuvee, never an earlier patch, however often you applied
+  since, and each row then says what is back. A bottle keeps Cuvee's files
+  while another CrossOver has Cuvee's GPTK or DXMT; its row says which one.
+  A part turned off leaves the others as they are: with CrossOver's own GPTK
+  back, for one, GPU identity is no longer in its D3DMetal, and What games
+  are told lists that as left to do. Cuvee keeps an original once, before
+  its first change, and takes a file for one only when it knows it as the
+  vendor's: a file Cuvee or another tool changed is never kept. An original
+  goes back only onto the build it came from.
 - **Signing.** Those DLLs are signed by Cuvee's own certificate chain. Its
   key is made on this Mac when first needed and kept in Cuvee's secrets
   file, sealed with a key that only your Keychain holds, never synced.

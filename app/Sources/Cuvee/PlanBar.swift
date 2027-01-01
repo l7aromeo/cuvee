@@ -54,7 +54,7 @@ struct PlanBar: View {
                 }
             }
         case .finished(let tally) where model.showsOutcome:
-            // The run's whole outcome first; rows it left out stay ticked
+            // The run's whole outcome first; rows it left out stay queued
             // and are named under it.
             VStack(alignment: .leading, spacing: 1) {
                 Label(
@@ -74,7 +74,7 @@ struct PlanBar: View {
                     .font(PageType.body.weight(.medium))
                     .foregroundStyle(model.tickedCount > 0 ? Palette.goldInk : Palette.ink)
                 if model.tickedCount == 0 {
-                    Text("Pick a version or tick a component to queue a change.")
+                    Text(AppModel.nothingQueued)
                         .font(PageType.secondary)
                         .foregroundStyle(Palette.secondaryInk)
                 } else {

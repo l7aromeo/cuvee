@@ -57,12 +57,41 @@ extension UITestCase {
         return app
     }
 
-    /// Opens `runner`'s page and ticks its GPU identity row.
-    func tickGPUIdentity(of runner: String, in app: XCUIApplication) throws {
+    /// The switch of a row on the runner's page by its identifier; of a
+    /// bottle's, the first such bottle's.
+    func rowSwitch(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).identified(identifier)
+    }
+
+    /// Opens `runner`'s page and turns its GPU identity on.
+    func turnOnGPUIdentity(of runner: String, in app: XCUIApplication) throws {
         app.buttons.labeled(runner).click()
-        let box = app.checkBoxes.labeled("GPU identity")
-        XCTAssertTrue(box.waitForExistence(timeout: Self.timeout))
-        clickInView(box, in: app)
+        let toggle = rowSwitch(AccessibilityID.identitySwitch, in: app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: Self.timeout))
+        XCTAssertEqual(toggle.value as? Int, 0, "\(runner)'s GPU identity is on already")
+        clickInView(toggle, in: app)
+        XCTAssertTrue(wait { toggle.value as? Int == 1 }, "the switch did not turn on")
+    }
+
+    /// Opens `runner`'s page, whose GPU identity is on and whole, and queues
+    /// doing it again from its info.
+    func patchGPUIdentityAgain(of runner: String, in app: XCUIApplication) throws {
+        app.buttons.labeled(runner).click()
+        queueAgain(from: app.buttons.labeled("About GPU identity"), by: "Patch Again", in: app)
+        XCTAssertTrue(
+            app.buttons.labeled("Undo GPU identity").waitForExistence(timeout: Self.timeout), "nothing was queued")
+    }
+
+    /// Queues doing a row that is on and whole again, by the button that the
+    /// text behind its `info` button ends with.
+    func queueAgain(from info: XCUIElement, by button: String, in app: XCUIApplication) {
+        XCTAssertTrue(info.waitForExistence(timeout: Self.timeout))
+        clickInView(info, in: app)
+        let again = app.buttons.identified(AccessibilityID.rowAgain)
+        XCTAssertTrue(again.waitForExistence(timeout: Self.timeout), "the info does not offer to do it again")
+        XCTAssertEqual(again.label, button)
+        again.click()
+        XCTAssertTrue(again.waitForNonExistence(timeout: Self.timeout), "the info stays open")
     }
 
     /// Scrolls the runner's page until `element` lies wholly in it, then
@@ -129,7 +158,7 @@ extension XCUIElement {
 
 extension XCUIElementQuery {
     /// The first element whose label is exactly `label`: a button's or a
-    /// checkbox's name.
+    /// switch's name.
     func labeled(_ label: String) -> XCUIElement {
         matching(NSPredicate(format: "label == %@", label)).firstMatch
     }

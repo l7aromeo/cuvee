@@ -318,7 +318,7 @@ private func others(_ section: PatchSection) -> [PatchSection] {
         model.setSwitchShown(false, section, for: try runner(model))
         await model.apply()
     } else {
-        await model.restore(preview, in: section)
+        await model.putBack(preview, in: section)
     }
     #expect(model.rowNotes(at: ResultKey(section, preview)).first == "Off again, as CrossOver ships it.")
     model.setSwitchShown(true, section, for: try runner(model))

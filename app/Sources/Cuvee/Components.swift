@@ -39,7 +39,7 @@ enum RunnerText {
     }
 }
 
-/// What a family's bottles say of the GPU identity: they are not ticked on
+/// What a family's bottles say of the GPU identity: they are not turned on
 /// their own but follow the install patched, so the GPU identity row tells
 /// of them.
 @MainActor
@@ -106,14 +106,12 @@ struct GPTKVersionPicker: View {
         case .idle:
             if model.sessionCheck == .waitingForKeychain, let status = model.accountStatus {
                 Note(text: status, symbol: "key", tint: .secondary)
-                    .padding(.leading, -22)
             } else if model.sessionCheck == .done, model.appleSession == nil {
                 HStack {
                     Note(
                         text: "Sign in with your Apple Developer account to list Apple's versions.",
                         symbol: "person.crop.circle.badge.questionmark", tint: .secondary
                     )
-                    .padding(.leading, -22)
                     Spacer()
                     Button("Sign In…") { model.requestSignIn() }
                         .controlSize(.small)
@@ -125,7 +123,6 @@ struct GPTKVersionPicker: View {
         case .signInNeeded(let message):
             HStack {
                 Note(text: message, symbol: "person.crop.circle.badge.exclamationmark", tint: .orange)
-                    .padding(.leading, -22)
                 Spacer()
                 Button("Sign In Again…") { model.requestSignIn() }
                     .controlSize(.small)
@@ -161,7 +158,7 @@ struct GPTKVersionPicker: View {
 
     private func failure(_ message: String, symbol: String, tint: Color) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Note(text: message, symbol: symbol, tint: tint).padding(.leading, -22)
+            Note(text: message, symbol: symbol, tint: tint)
             Spacer()
             Button("Try Again") { Task { await model.loadGPTKVersions() } }
                 .controlSize(.small)
@@ -321,7 +318,7 @@ struct DXMTControls: View {
             switch runner.kind {
             case .crossover: d3d12
             case .yaagl:
-                Note(text: AppModel.yaaglD3D12, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+                Note(text: AppModel.yaaglD3D12, symbol: "info.circle", tint: .secondary)
             }
         }
     }
@@ -341,7 +338,7 @@ struct DXMTControls: View {
         } lines: {
             if case .unavailable(let reason) = model.dxmtD3D12Eligibility(for: runner) {
                 HStack(alignment: .firstTextBaseline) {
-                    Note(text: reason, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+                    Note(text: reason, symbol: "info.circle", tint: .secondary)
                     Spacer()
                     if let build = model.dxmtD3D12Build(for: runner) {
                         Button("Use \(build.shortName) from main") { model.chooseDXMTD3D12Build(for: runner) }
@@ -375,7 +372,6 @@ struct DXMTControls: View {
                 Note(
                     text: "Could not list DXMT's builds. \(message)", symbol: "wifi.exclamationmark", tint: .orange
                 )
-                .padding(.leading, -22)
                 Spacer()
                 Button("Try Again") { Task { await model.loadDXMTBuilds() } }
                     .controlSize(.small)
@@ -451,11 +447,10 @@ extension String {
 }
 
 /// A CrossOver's Fixes and features row: fixes for games that CrossOver's
-/// own files make possible, each a switch. No checkbox: its title starts
-/// where the other rows' checkboxes do, so it reads as their peer, and
-/// stands alone. Each switch sits under it at the other rows' control
-/// indent, as Direct3D 12 sits under DXMT, with its own info, its own badge
-/// saying what the engine read from disk, and its own line under it.
+/// own files make possible, each a switch. It has no switch of its own: its
+/// title heads them, and they stand in the column the other rows' switches
+/// stand in, each with its own info, its own badge saying what the engine
+/// read from disk, and its own line under it.
 struct FixesAndFeaturesRow: View {
     @Bindable var model: AppModel
     let runner: Runner
@@ -476,12 +471,9 @@ struct FixesAndFeaturesRow: View {
                 .padding(.vertical, 2)
             ForEach(sections, id: \.self) { section in
                 let row = RunnerSwitch(model: model, runner: runner, section: section)
-                Group {
-                    // Pacing belongs to multi frame generation, so it sits
-                    // under that one's text.
-                    if section == .framePacing { UnderSwitchTitle { row } } else { row }
-                }
-                .padding(.leading, 22)
+                // Pacing belongs to multi frame generation, so it sits under
+                // that one's text.
+                if section == .framePacing { UnderSwitchTitle { row } } else { row }
             }
         }
         .padding(.horizontal, 16)
@@ -635,13 +627,7 @@ struct RunnerSwitch: View {
         ) {
             badge.accessibilityIdentifier(ids.badge)
             if let update = model.switchUpdate(section, for: runner) {
-                Button(update.title) { model.toggleSwitchUpdate(section, for: runner) }
-                    .controlSize(.small)
-                    .disabled(update.hint != nil)
-                    .help(update.hint ?? "")
-                    .accessibilityLabel("\(update.title) \(title)")
-                    .accessibilityHint(update.hint ?? "")
-                    .accessibilityIdentifier(AccessibilityID.switchUpdate)
+                UpdateButton(update: update, subject: title) { model.toggleSwitchUpdate(section, for: runner) }
             }
         } lines: {
             if let spoken = model.switchReachSpoken(section, of: runner) {
@@ -655,32 +641,29 @@ struct RunnerSwitch: View {
             }
             if section == .framePacing {
                 ForEach(model.framePacingNotes(for: runner), id: \.self) { note in
-                    Note(text: note, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+                    Note(text: note, symbol: "info.circle", tint: .secondary)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier(AccessibilityID.framePacingNote)
                 }
             }
             if section == .frameGeneration {
                 ForEach(model.frameGenerationNotes(for: runner), id: \.self) { note in
-                    Note(text: note, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+                    Note(text: note, symbol: "info.circle", tint: .secondary)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier(AccessibilityID.frameGenerationNote)
                 }
             }
-            // A note insets its symbol past a checkbox; here the symbol
-            // lines up with the title.
             if let line {
-                line.padding(.leading, -22)
-                    .accessibilityElement(children: .contain)
+                line.accessibilityElement(children: .contain)
                     .accessibilityIdentifier(ids.line)
             }
             ForEach(model.switchWarnings(section, for: runner), id: \.self) { warning in
-                Note(text: warning, symbol: "exclamationmark.triangle", tint: .orange).padding(.leading, -22)
+                Note(text: warning, symbol: "exclamationmark.triangle", tint: .orange)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(warningIdentifier)
             }
             ForEach(model.switchLeftAsShipped(section, of: runner), id: \.self) { left in
-                Note(text: left, symbol: "info.circle", tint: .secondary).padding(.leading, -22)
+                Note(text: left, symbol: "info.circle", tint: .secondary)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(AccessibilityID.switchLeftAsShipped)
             }
