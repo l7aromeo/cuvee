@@ -77,16 +77,21 @@ extension UITestCase {
     /// doing it again from its info.
     func patchGPUIdentityAgain(of runner: String, in app: XCUIApplication) throws {
         app.buttons.labeled(runner).click()
-        let info = app.buttons.labeled("About GPU identity")
+        queueAgain(from: app.buttons.labeled("About GPU identity"), by: "Patch Again", in: app)
+        XCTAssertTrue(
+            app.buttons.labeled("Undo GPU identity").waitForExistence(timeout: Self.timeout), "nothing was queued")
+    }
+
+    /// Queues doing a row that is on and whole again, by the button that the
+    /// text behind its `info` button ends with.
+    func queueAgain(from info: XCUIElement, by button: String, in app: XCUIApplication) {
         XCTAssertTrue(info.waitForExistence(timeout: Self.timeout))
         clickInView(info, in: app)
         let again = app.buttons.identified(AccessibilityID.rowAgain)
-        XCTAssertTrue(again.waitForExistence(timeout: Self.timeout), "the info does not offer to patch again")
-        XCTAssertEqual(again.label, "Patch Again")
+        XCTAssertTrue(again.waitForExistence(timeout: Self.timeout), "the info does not offer to do it again")
+        XCTAssertEqual(again.label, button)
         again.click()
         XCTAssertTrue(again.waitForNonExistence(timeout: Self.timeout), "the info stays open")
-        XCTAssertTrue(
-            app.buttons.labeled("Undo GPU identity").waitForExistence(timeout: Self.timeout), "nothing was queued")
     }
 
     /// Scrolls the runner's page until `element` lies wholly in it, then

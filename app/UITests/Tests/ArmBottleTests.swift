@@ -72,15 +72,14 @@ final class ArmBottleTests: UITestCase {
     }
 
     /// A bottle shared by both CrossOvers, which takes the DXMT of the page
-    /// it is turned on from, and what the other page and the footer say of it.
+    /// it is queued on, and what the other page and the footer say of it.
     static let queuedOnPreview = "Queued on CrossOver Preview's page, with its DXMT."
     static let withPreviewsDXMT = "1 bottle with CrossOver Preview's DXMT"
 
-    func testABottleTurnedOnFromOnePageStaysThereAndTheOtherPageSaysWhere() throws {
+    func testABottleQueuedOnOnePageStaysThereAndTheOtherPageSaysWhere() throws {
         let app = try launchListed(["--sample=armBottles"], runners: Self.runners)
         app.buttons.labeled(Self.preview).click()
-        let intel = try freeBottleRow(in: app)
-        clickInView(intel, in: app)
+        queueAgain(from: try infoOfIntelDXMT(in: app), by: "Copy Again", in: app)
         XCTAssertTrue(
             app.staticTexts.containing(Self.withPreviewsDXMT).waitForExistence(timeout: Self.timeout),
             "the footer does not name whose DXMT the bottle takes")
@@ -101,13 +100,18 @@ final class ArmBottleTests: UITestCase {
         XCTAssertTrue(app.staticTexts.containing(Self.withPreviewsDXMT).exists, "the footer lost the change")
     }
 
-    /// The first bottle's DXMT row on the page that is off and can be turned
-    /// on. An Arm bottle's keeps CrossOver's own DXMT, and cannot.
-    private func freeBottleRow(in app: XCUIApplication) throws -> XCUIElement {
+    /// The info button of the Intel bottle's DXMT row, the one bottle's that
+    /// is on and can be turned: the Arm bottle keeps CrossOver's own DXMT. The
+    /// CrossOver's row has a button of the same name, so it is the one level
+    /// with the bottle's switch.
+    private func infoOfIntelDXMT(in app: XCUIApplication) throws -> XCUIElement {
         let rows = app.descendants(matching: .any).matching(identifier: AccessibilityID.bottleDXMTSwitch)
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: Self.timeout), "no bottle has a DXMT row")
-        let row = (0..<rows.count).map { rows.element(boundBy: $0) }.first { $0.isEnabled && $0.value as? Int == 0 }
-        return try XCTUnwrap(row, "no bottle's DXMT row can be turned on")
+        let on = (0..<rows.count).map { rows.element(boundBy: $0) }.first { $0.isEnabled && $0.value as? Int == 1 }
+        let level = try XCTUnwrap(on, "no bottle has Cuvee's DXMT").frame.midY
+        let infos = app.buttons.matching(NSPredicate(format: "label == %@", "About DXMT")).allElementsBoundByIndex
+        let nearest = infos.min { abs($0.frame.midY - level) < abs($1.frame.midY - level) }
+        return try XCTUnwrap(nearest, "no DXMT row has an info button")
     }
 
     /// The sample's recent builds of main by the start of their titles:

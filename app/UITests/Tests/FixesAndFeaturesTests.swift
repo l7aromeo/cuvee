@@ -83,18 +83,27 @@ final class FixesAndFeaturesTests: UITestCase {
     }
 
     /// Each switch stands before its text, so they share one left edge
-    /// however long their texts are, and DXMT's Direct3D 12 shares it too.
+    /// however long their texts are, and the other components' switches share
+    /// it too. Direct3D 12 is a part of DXMT: its switch stands under the texts.
     func testEverySwitchStartsAtTheSameEdge() throws {
         let app = try launchListed()
         let row = try openRow(of: Self.preview, in: app)
-        let direct3D12 = app.descendants(matching: .any).identified(AccessibilityID.dxmtD3D12Switch)
-        XCTAssertTrue(direct3D12.waitForExistence(timeout: Self.timeout), "no Direct3D 12 switch")
-        let edge = direct3D12.frame.minX
-        for item in Self.all {
-            let toggle = row.descendants(matching: .any).identified(item.toggle)
+        let identity = rowSwitch(AccessibilityID.identitySwitch, in: app)
+        XCTAssertTrue(identity.waitForExistence(timeout: Self.timeout), "no GPU identity switch")
+        let edge = identity.frame.minX
+        let components = [("Game Porting Toolkit", AccessibilityID.gptkSwitch), ("DXMT", AccessibilityID.dxmtSwitch)]
+        for (name, toggle) in Self.all.map({ ($0.name, $0.toggle) }) + components {
             XCTAssertEqual(
-                toggle.frame.minX, edge, accuracy: Self.edgeSlack, "\(item.name) starts at an edge of its own")
+                rowSwitch(toggle, in: app).frame.minX, edge, accuracy: Self.edgeSlack,
+                "\(name) starts at an edge of its own")
         }
+        let direct3D12 = rowSwitch(AccessibilityID.dxmtD3D12Switch, in: app)
+        XCTAssertTrue(direct3D12.waitForExistence(timeout: Self.timeout), "no Direct3D 12 switch")
+        // What stands under a switch's name starts where the name does.
+        let chips = row.descendants(matching: .any).identified(AccessibilityID.wineloaderReach)
+        XCTAssertEqual(
+            direct3D12.frame.minX, chips.frame.minX, accuracy: Self.edgeSlack,
+            "Direct3D 12 does not start where the texts do")
     }
 
     func testAllAreOnAndPatchedWhereCuveeChangedThem() throws {

@@ -67,7 +67,8 @@ final class PlanFlowTests: UITestCase {
         let toggle = rowSwitch(AccessibilityID.identitySwitch, in: app)
         XCTAssertTrue(wait { toggle.isEnabled && toggle.value as? Int == 1 }, "a patched row does not read on")
         let goes = app.staticTexts.showing("Queued to report the Apple GPU again, putting back Yaagl's own files.")
-        for (on, footer) in [(0, Self.queued), (1, "No changes queued"), (0, Self.queued)] {
+        // With nothing queued the footer says how the last run ended.
+        for (on, footer) in [(0, Self.queued), (1, Self.changed), (0, Self.queued)] {
             clickInView(toggle, in: app)
             XCTAssertTrue(wait { toggle.value as? Int == on }, "the switch does not turn")
             XCTAssertTrue(app.staticTexts.showing(footer).waitForExistence(timeout: Self.timeout), "no \(footer)")
